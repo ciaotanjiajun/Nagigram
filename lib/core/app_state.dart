@@ -218,6 +218,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _onAccountChanged() {
+    direct.onAccountChanged();
     direct.maybeApplyOnReady();
     notifyListeners();
   }
@@ -237,9 +238,15 @@ class AppState extends ChangeNotifier {
     acc.start(apiId, apiHash, key);
     if (acc.handle <= 0) {
       acc.setInitError(core.lastError());
-    } else if (direct.enabled && direct.best != null) {
-      unawaited(direct.applyCachedToAccount(acc));
+    } else if (direct.fallbackActive && direct.best != null) {
+      // 本次启动已确认直连不可用并切到免代理：后续新账号直接复用当前线路
+      unawaited(direct.applyActiveToAccount(acc));
+    } else {
+      // 默认优先直连：清掉 TDLib 数据库里可能残留的上次代理启用状态
+      unawaited(direct.resetToDirect(acc));
     }
+    // 启动即开始观察直连状态：连续 wait_phone 期间若 4.5 秒仍连不上，也会静默回退免代理
+    direct.onAccountChanged();
     notifyListeners();
     return acc;
   }

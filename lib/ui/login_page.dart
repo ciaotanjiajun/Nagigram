@@ -23,6 +23,13 @@ class _LoginPageState extends State<LoginPage> {
   bool _busy = false;
   String? _formError;
 
+  /// 登录方式选择：默认优先扫码登录（第三方 Telegram 客户端习惯流程）。
+  /// 用户主动点过「改用手机号登录」后，_phoneChosen = true，不再自动切回扫码。
+  bool _phoneChosen = false;
+
+  /// 首次进入 wait_phone 时只自动发起一次扫码请求，避免反复触发。
+  bool _autoQrDone = false;
+
   @override
   void initState() {
     super.initState();
@@ -100,7 +107,12 @@ class _LoginPageState extends State<LoginPage> {
       setState(() => _formError = 'api_hash 格式不正确（通常为 32 位十六进制字符串）');
       return;
     }
-    await _run(() => widget.state.applyApi(id, hash));
+    await _run(() async {
+      // 保存凭据后重新走默认的扫码登录流程
+      _phoneChosen = false;
+      _autoQrDone = false;
+      await widget.state.applyApi(id, hash);
+    });
   }
 
   Future<void> _submitPhone() async {
@@ -152,6 +164,16 @@ class _LoginPageState extends State<LoginPage> {
         final errText = _formError ?? acc?.lastError;
         final compact = MediaQuery.sizeOf(context).width < 460;
 
+        // 未登录且已配置 API 凭据：TDLib 进入 wait_phone 后自动发起扫码登录，
+        // 不再把用户拦在手机号输入页；想用手机号可在扫码页点「改用手机号登录」。
+        if (step == 'phone' && (state.demo || state.hasApi) && !_phoneChosen && !_autoQrDone) {
+          _autoQrDone = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _run(() => widget.state.startQrLogin());
+          });
+        }
+
         return Scaffold(
           body: Center(
             child: SingleChildScrollView(
@@ -178,14 +200,14 @@ class _LoginPageState extends State<LoginPage> {
                     children: [
                       Row(
                         children: [
-                          Container(
-                            width: 52,
-                            height: 52,
-                            decoration: BoxDecoration(
-                              color: scheme.primary,
-                              borderRadius: BorderRadius.circular(16),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: Image.asset(
+                              'assets/app_icon.png',
+                              width: 52,
+                              height: 52,
+                              fit: BoxFit.cover,
                             ),
-                            child: Icon(Icons.send_rounded, color: scheme.onPrimary, size: 28),
                           ),
                           const SizedBox(width: 14),
                           Column(
@@ -207,8 +229,6 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 14),
-                      _ProxyMiniBar(state: state),
                       const SizedBox(height: 22),
                       ..._buildStep(context, state, acc, step, errText),
                       const SizedBox(height: 22),
@@ -270,8 +290,8 @@ class _LoginPageState extends State<LoginPage> {
     switch (step) {
       case 'api':
         return [
-          title('配置 API 凭据'),
-          desc('本客户端不内置 api_id。请用你的 Telegram 账号登录 my.telegram.org → API development tools，创建应用后把 api_id 与 api_hash 填在这里。凭据只保存在本机。'),
+          title('登录 Telegram'),
+          desc('首次使用需先配置 API 凭据：用你的 Telegram 账号登录 my.telegram.org → API development tools 创建应用，把 api_id 与 api_hash 填在这里（只保存在本机）。保存后将直接进入扫码登录，也可以改用手机号登录。'),
           TextField(
             controller: _apiIdCtrl,
             keyboardType: TextInputType.number,
@@ -293,7 +313,7 @@ class _LoginPageState extends State<LoginPage> {
           ),
           if (errText != null) errorBox(errText),
           const SizedBox(height: 20),
-          busyButton('保存并继续', _submitApi),
+          busyButton('保存并扫码登录', _submitApi),
           const SizedBox(height: 10),
           SelectableText(
             '申请地址：https://my.telegram.org',
@@ -329,7 +349,13 @@ class _LoginPageState extends State<LoginPage> {
                 child: const Text('修改 api_id / api_hash'),
               ),
               TextButton.icon(
-                onPressed: _busy ? null : () => _run(() => state.startQrLogin()),
+                onPressed: _busy
+                    ? null
+                    : () {
+                        _autoQrDone = true;
+                        _phoneChosen = false;
+                        _run(() => state.startQrLogin());
+                      },
                 icon: const Icon(Icons.qr_code_2_rounded, size: 18),
                 label: const Text('扫码登录'),
               ),
@@ -374,7 +400,12 @@ class _LoginPageState extends State<LoginPage> {
                 child: const Text('重新发送验证码'),
               ),
               TextButton(
-                onPressed: _busy ? null : () => state.restartAccount(),
+                onPressed: _busy
+                    ? null
+                    : () {
+                        _phoneChosen = true;
+                        state.restartAccount();
+                      },
                 child: const Text('修改手机号'),
               ),
             ],
@@ -402,7 +433,12 @@ class _LoginPageState extends State<LoginPage> {
           busyButton('登录', _submitPassword),
           const SizedBox(height: 6),
           TextButton(
-            onPressed: _busy ? null : () => state.restartAccount(),
+            onPressed: _busy
+                ? null
+                : () {
+                    _phoneChosen = true;
+                    state.restartAccount();
+                  },
             child: const Text('返回手机号登录'),
           ),
         ];
@@ -471,7 +507,12 @@ class _LoginPageState extends State<LoginPage> {
             busyButton('刷新二维码', () => state.startQrLogin()),
           const SizedBox(height: 4),
           TextButton(
-            onPressed: _busy ? null : () => _run(() => state.leaveQrLogin()),
+            onPressed: _busy
+                ? null
+                : () {
+                    _phoneChosen = true;
+                    _run(() => state.leaveQrLogin());
+                  },
             child: const Text('改用手机号登录'),
           ),
         ];
@@ -565,59 +606,5 @@ class _LoginPageState extends State<LoginPage> {
           ],
         ];
     }
-  }
-}
-/// 登录页上的「免代理直连」小开关：还没进设置页时也能先打开内置 MTProxy。
-class _ProxyMiniBar extends StatelessWidget {
-  const _ProxyMiniBar({required this.state});
-
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: state.direct,
-      builder: (context, _) {
-        final d = state.direct;
-        return Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                d.enabled ? Icons.wifi_tethering_rounded : Icons.wifi_tethering_error_rounded,
-                size: 18,
-                color: d.enabled ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('免代理直连（内置 MTProxy）', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                    Text(
-                      d.enabled ? d.statusText : '连不上 Telegram？打开后自动选最快公共节点',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, height: 1.35, color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              if (d.enabled && d.running)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 6),
-                  child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-                ),
-              Switch(value: d.enabled, onChanged: (v) => d.setEnabled(v)),
-            ],
-          ),
-        );
-      },
-    );
   }
 }

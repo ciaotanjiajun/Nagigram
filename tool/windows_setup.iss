@@ -1,9 +1,9 @@
 #define AppName "Nagigram"
 ; 版本号口径：CalVer 日期版 / 序号版（见 src\lib\core\app_version.dart）
-; 日期版只有日期（2026.12.24）；序号版在日期后加 .N（N = 当天第 N 版，如 2026.12.24.4）。
+; 日期版只有日期（2026.12.24）；序号版在日期后加 .N（N = 当天第 N 版，如 2026.12.24.5）。
 #define AppVersion "2026.12.24"
-#define AppFull "2026.12.24.4"
-#define AppVer4 "2026.12.24.4"
+#define AppFull "2026.12.24.5"
+#define AppVer4 "2026.12.24.5"
 #define AppExeName "Nagigram.exe"
 #define SrcDir "D:\Telegram\程序"
 

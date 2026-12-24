@@ -143,14 +143,14 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       Padding(
                         padding: const EdgeInsets.only(top: 18, bottom: 6),
-                        child: Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: scheme.primary,
-                            borderRadius: BorderRadius.circular(14),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: Image.asset(
+                            'assets/app_icon.png',
+                            width: 42,
+                            height: 42,
+                            fit: BoxFit.cover,
                           ),
-                          child: Icon(Icons.send_rounded, color: scheme.onPrimary, size: 23),
                         ),
                       ),
                       Expanded(

@@ -396,6 +396,8 @@ class TdAccount extends ChangeNotifier {
         break;
       case 'authorizationStateWaitOtherDeviceConfirmation':
         authState = 'wait_other';
+        // TDLib 已进入等待扫码确认：即使先前的请求调用已超时，也必须停在扫码页
+        qrMode = true;
         qrLink = (state['link'] as String?) ?? '';
         _core.log('wait_other qrMode=$qrMode link=${qrLink.length > 24 ? qrLink.substring(0, 24) : qrLink}...');
         break;
@@ -416,9 +418,12 @@ class TdAccount extends ChangeNotifier {
         break;
       case 'authorizationStateClosing':
         authState = 'closing';
+        qrMode = false;
         break;
       case 'authorizationStateClosed':
         authState = 'closed';
+        qrMode = false;
+        qrLink = '';
         break;
       default:
         authState = t;
@@ -529,6 +534,14 @@ class TdAccount extends ChangeNotifier {
       await invokeChecked('requestQrCodeAuthentication', {'other_user_ids': <int>[]}, const Duration(seconds: 20));
       notifyListeners();
     } catch (e) {
+      // 直连不可用时 TDLib 会把请求排在网络恢复之后，Dart 侧可能先超时；
+      // 此时不要退出扫码页：后续静默切换到免代理线路后，TDLib 会推送
+      // authorizationStateWaitOtherDeviceConfirmation（含新二维码 link）。
+      if (e is TgApiException && e.code == 408) {
+        _core.log('qr request still pending (timeout), keep waiting for TDLib push state=$authState');
+        notifyListeners();
+        return;
+      }
       qrMode = false;
       qrLink = '';
       notifyListeners();

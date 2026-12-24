@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Android 8–11 静态日间配色：浅紫底 #EADDFF + 深灰紫纸飞机 #625B71，
+    <!-- Android 8–11 静态日间配色：浅紫底 #EADDFF + 深藕荷纸飞机 #625B71，
          与 Windows、Linux 的品牌图标同一套 Material 3 配色；
          Android 12+ 由 values-v31 / values-night-v31 覆盖为系统莫奈动态取色。 -->
     <color name="ic_launcher_background">#FFEADDFF</color>

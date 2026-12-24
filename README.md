@@ -1,6 +1,6 @@
 # Nagigram
 
-**跨平台第三方 Telegram 客户端「Nagigram」**：支持 **Windows、Android 与 Linux 三端** | 内置**免代理直连（MTProxy）**、**扫码登录**、消息翻译、广告过滤、隐私检测、多账号与频道 Timeline。
+**跨平台第三方 Telegram 客户端「Nagigram」**：支持 **Windows、Android 与 Linux 三端** | 自动网络路由「优先直连，连不上后台静默启用免代理 MTProxy」、**扫码登录**、消息翻译、广告过滤、隐私检测、多账号与频道 Timeline。
 
 基于 **Flutter**「Dart 负责界面与业务逻辑」与 **Rust**「进程内调度、配置、广告过滤与窗口集成」构建，两者以 FFI 直连；协议与本地数据库由 **TDLib 1.8.72** 负责，三端同构；界面采用 **Material 3** 设计语言与**莫奈取色**；宿主核心零第三方 Rust crate、界面层零第三方 Dart 包。支持 **Windows、Android「arm64」与 Linux「amd64」**，手机与桌面共用同一套业务与界面代码。
 
@@ -8,7 +8,7 @@
 > ### 免责与使用声明
 >
 > 1. **非官方客户端**：本项目是独立开发的第三方 Telegram 客户端，与 Telegram 官方及 Turrit 均无隶属、合作或授权关系，不冒充官方客户端。
-> 2. **凭据由用户自备**：本项目**不内置、不硬编码**任何 Telegram 官方 `api_id / api_hash`，请在 [my.telegram.org](https://my.telegram.org) 自行申请，凭据只保存在本机数据目录。
+> 2. **凭据由用户自备**：Telegram 协议要求所有客户端（官方与第三方）都携带开发者注册的 `api_id / api_hash`；第三方客户端通常把自家凭据内置在安装包中，所以用户可以直接扫码。本项目**暂未内置开发者凭据**，也不使用网上公开的官方客户端凭据「实测会被 TDLib 拒绝」，请在 [my.telegram.org](https://my.telegram.org) 自行申请，凭据只保存在本机数据目录；后续若内置自有凭据会在更新说明中写明。
 > 3. **第三方 MTProxy 节点**：免代理直连使用社区公开维护的 MTProxy 节点列表，本项目不运营、不托管任何中继服务器，无法保证公共节点的长期稳定性与隐私安全；可随时在设置页改用自建或可信节点。
 > 4. **内容与商标**：消息、媒体与商标版权归各自权利人所有；使用本客户端即表示你自行遵守 Telegram 服务条款与所在地法律法规。
 
@@ -21,7 +21,7 @@
     - [登录方式](#登录方式)
     - [多账号](#多账号)
     - [数据目录](#数据目录)
-  - [免代理直连（内置 MTProxy）](#免代理直连内置-mtproxy)
+  - [自动网络路由（优先直连，静默免代理）](#自动网络路由优先直连静默免代理)
   - [下载与安装](#下载与安装)
     - [关于发布者与代码签名](#关于发布者与代码签名)
   - [更新](#更新)
@@ -37,8 +37,8 @@
 
 ## 特性概览
 
-- **登录与账号**：标准 TDLib 登录流程「api 凭据 → 手机号 → 验证码 → 两步验证」，也支持**扫码登录**：自研二维码编码与渲染「`lib/core/qr_code.dart` + `lib/ui/qr_view.dart`，零第三方包，经 OpenCV 解码验证」，由 TDLib `requestQrCodeAuthentication` 生成登录二维码，手机 Telegram 扫码确认即登录；登录页可在手机号与扫码之间切换；无效 `api_id` 直接给出中文错误提示。
-- **免代理直连（内置 MTProxy）**：参考 Pexiov「免代理直连」思路，无需自备代理：自动拉取社区公开 MTProxy 节点列表「FakeTLS 优先」，逐个调用 TDLib `testProxy` 实测到 Telegram 数据中心的连通性与延迟，选出最快线路后 `addProxy` / `enableProxy` 应用到账号；关闭开关即 `disableProxy` 恢复直连；设置页提供三步自检进度、候选节点测速结果与自定义 MTProxy 输入。
+- **登录与账号**：保存 `api_id / api_hash` 后**自动进入扫码登录**「自研二维码编码与渲染 `lib/core/qr_code.dart` + `lib/ui/qr_view.dart`，零第三方包，经 OpenCV 解码验证」，由 TDLib `requestQrCodeAuthentication` 生成登录二维码，手机 Telegram 扫码确认即登录；扫码页可切回手机号登录「`wait_phone → wait_code → wait_password`」，两步验证与邮箱验证按账号实际情况出现；登录页不再有网络代理开关；无效 `api_id` 直接给出中文错误提示。
+- **自动网络路由（免代理直连）**：与音乐 App 同思路，**优先直连，连不上再自动免代理，全程静默**：启动时先 `disableProxy` 走直连；账号持续 4.5 秒处于 `connectionStateConnecting / WaitingForNetwork` 时，后台拉取社区公开 MTProxy 节点列表「FakeTLS 优先」，分批调用 TDLib `testProxy` 实测并选最快线路，自动 `addProxy` / `enableProxy` 应用到账号；失败 25 秒后自动重试；每次启动重新优先直连。**没有手动开关、不弹窗、设置页也不显示网络卡片**，回退状态仅本次会话有效、不持久化。
 - **会话与聊天**：会话列表支持搜索与四类筛选「全部 / 未读 / 私聊 / 群组 / 频道」，未读数角标、连接状态「含「连接代理中」」、日期分组与时间格式化；聊天气泡展示文本并支持发送文本。
 - **媒体消息**：图片「`messagePhoto` 取最大尺寸并下载渲染，说明文字独立翻译」、文件「文件名 / 大小的文件卡片，下载后用系统默认程序打开」、语音「语音条，下载后交给系统播放器」、视频「视频卡片，下载后交给系统播放器」与贴纸「自动下载无气泡展示」；下载失败均显示原因与重试入口。
 - **消息翻译**：逐条「翻译」+ 设置页可选自动翻译；默认 `clients5.google.com`，失败自动回退 `translate.googleapis.com`，可填写自建 gtx 兼容反代地址；9 种目标语言；界面明确提示消息文本会发送到所选第三方翻译服务。
@@ -46,18 +46,18 @@
 - **隐私检测**：查询手机号可见性、最后上线时间、头像可见性、语音视频通话、通过手机号找到我 5 项隐私设置并给出 40–100 评分，可一键改为「所有人 / 联系人 / 不允许」「真实调用 `setUserPrivacySettingRules`」。
 - **频道 Timeline**：聚合已加入频道「最多 12 个」各自最近消息，按时间倒序合成信息流「每页最多 40 条」，支持图片预览、单条翻译、刷新、底部「加载更多」游标分页，以及点卡片标题跳转到对应频道会话。
 - **多账号**：左下角头像打开账号切换弹窗，支持切换、添加与移除「移除需确认，至少保留一个账号」；每个账号拥有独立 TDLib client 与 `accounts\<key>\` 数据目录，当前账号与账号列表持久化在 `config.kv`。
-- **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，Material 3 动态取色；品牌标识与音乐项目同款 **Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机「Flutter `MaterialIcons` `send_rounded` 轮廓程序化绘制」，不使用渐变或油画风；Windows `.ico`、Linux hicolor 各尺寸图标与 Android 8–11 静态图标统一使用该母版，Android 12+ 保留系统动态取色 `values-v31`。
+- **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，Material 3 动态取色；品牌标识与音乐项目同款 **Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机，由统一脚本从同一 1024 母版生成「纸飞机按实际像素外接框精确居中，不再偏左下」，**Windows `.ico`、Android 图标与 Linux hicolor 各尺寸三端共用同一套母版与几何**；Android 8–11 使用传统 mipmap PNG，Android 12+ 使用矢量前景 `drawable/ic_launcher_foreground.xml`「`foreground` 与 `monochrome` 共用，`fillColor` 引用主题色」，`values-v31` / `values-night-v31` 跟随系统动态取色 `@android:color/system_*`；登录页与桌面侧栏的应用内标识也使用同一 `assets/app_icon.png`。
 - **三端支持与响应式布局**：Windows、Android 与 Linux 使用同一套 Material 3 界面；桌面「Windows / Linux」为左侧 NavigationRail 两栏「会话列表 + 聊天」，手机「Android」为底部 NavigationBar 单栏，列表与聊天页切换带返回键与系统返回手势；登录页尊重顶部安全区与底部手势区。
-- **演示模式**：`NAGIGRAM_DEMO=1` 使用内置示例数据预览完整界面「含真实免代理测速」，`NAGIGRAM_DEMO=qr` 停在扫码登录页预览；演示数据写入独立目录，不污染真实账号数据。
+- **演示模式**：`NAGIGRAM_DEMO=1` 使用内置示例数据预览完整界面，`NAGIGRAM_DEMO=qr` 自动进入扫码登录页预览；演示数据写入独立目录，不污染真实账号数据。
 - **当前阶段**：短视频、网盘为占位页并明确标注「下一阶段」；应用内媒体播放器、下载加速与音乐播放列表尚未开始，媒体消息下载后交给系统默认程序打开。
 
 ## 账号与登录
 
 ### 登录方式
 
-- 启动后在登录页填写自己在 [my.telegram.org](https://my.telegram.org) 申请的 `api_id` 与 `api_hash`，凭据写入本机 `config.kv`，不随仓库分发、不上传任何服务器；
-- 手机号登录走 TDLib 标准授权状态机：`wait_phone → wait_code → wait_password`，两步验证与邮箱验证按账号实际情况出现；
-- 扫码登录走 TDLib `requestQrCodeAuthentication`，收到 `authorizationStateWaitOtherDeviceConfirmation.link`「`tg://login?token=...`」后用自研 QR 编码器渲染二维码，手机 Telegram 扫码确认即进入主界面；二维码过期或需要重新获取时可在登录页刷新。
+- 首次启动在登录页填写自己在 [my.telegram.org](https://my.telegram.org) 申请的 `api_id` 与 `api_hash`「凭据写入本机 `config.kv`，不随仓库分发、不上传任何服务器」；点「保存并扫码登录」后直接进入扫码页；
+- **扫码登录**：走 TDLib `requestQrCodeAuthentication`，收到 `authorizationStateWaitOtherDeviceConfirmation.link`「`tg://login?token=...`」后用自研 QR 编码器渲染二维码，手机 Telegram 扫码确认即进入主界面；二维码过期或需要重新获取时可在登录页刷新；直连不可用时即使请求先超时也会停在扫码页等待，后台静默切到免代理后自动出码；
+- **手机号登录**：在扫码页点「改用手机号登录」切回 `wait_phone → wait_code → wait_password`，两步验证与邮箱验证按账号实际情况出现。
 
 ### 多账号
 
@@ -72,17 +72,18 @@
 - Linux：`${XDG_DATA_HOME:-~/.local/share}/Nagigram/`
 - 演示模式使用独立目录 `NagigramDemo`「Windows `%LOCALAPPDATA%\NagigramDemo\`」，与真实数据隔离。
 
-## 免代理直连（内置 MTProxy）
+## 自动网络路由（优先直连，静默免代理）
 
-Pexiov 的「免代理直连」基于 Android 17 平台 ECH「TLS 加密 SNI」直连 Cloudflare 前置域名；Telegram 使用 MTProto，不是 TLS/HTTPS，无法照搬 ECH。Nagigram 采用 Telegram 生态中的等价方案：**内置公开、自动更新的 MTProxy 节点列表 + TDLib 原生连通性实测 + 自动选最快线路**。
+Nagigram 采用与音乐 App 一致的网络策略：**能直连就直连，直连不上才在后台静默启用免代理线路，用户不需要任何操作**。Telegram 使用 MTProto，无法照搬浏览器 ECH；这里采用 Telegram 生态中的等价方案：**内置公开、自动更新的 MTProxy 节点列表 + TDLib 原生连通性实测 + 自动选最快线路**。
 
+- **优先直连**：每次启动对账号调用 `disableProxy` 清理上次会话可能残留的代理设置，先走直连；免代理启用状态只保留在本次运行内存中，不持久化；
+- **静默回退**：监听账号 `connectionState`，连续 4.5 秒处于 `connectionStateConnecting` 或 `connectionStateWaitingForNetwork` 时，自动在后台开始探测；连接恢复 `connectionStateReady / Updating` 会取消计时器；全程无弹窗、无开关，设置页不展示网络卡片；
 - **节点来源**：`0xRadikal/Free-Telegram-Proxy` 的 `top100.txt` 与 `faketls/tg.txt`，以及 `SoliSpirit/mtproto` 的 `verified.txt`；去重后优先 FakeTLS 节点「以 `ee` 开头且密钥长度大于 34」，最多测试前 16 个候选；
-- **测速**：逐个调用 TDLib `testProxy`「`proxyTypeMtproto`，dc_id=2，超时 4.5 秒」，每批 4 个并发，凑够 2 个可用线路即停止并选最快的一条；
-- **应用**：先 `getProxies` 查找同节点，存在则 `enableProxy`，否则 `addProxy(enable: true)`；关闭开关时对全部真实账号 `disableProxy`；已登录账号就绪时由 `maybeApplyOnReady` 自动补应用；
-- **持久化**：`direct_proxy_enabled`、`direct_proxy_manual`、`direct_proxy_best`、`direct_proxy_best_ms`、`direct_proxy_tested_at` 写入 `config.kv`；
-- **自定义节点**：设置页可填 `tg://proxy?server=...&port=...&secret=...`、`https://t.me/proxy?...` 或 `host:port:secret` 格式的手动节点，保存后优先使用；
-- **自检与界面**：设置页「网络 · 免代理直连」卡片显示开关、当前线路、重新测速按钮、三步自检结果与候选节点测速 chips；登录页顶部提供迷你开关；连接状态新增「连接代理中」；
-- **说明**：公共节点由第三方维护，仅做流量转发，不保证长期稳定与隐私安全；未登录或演示模式下使用临时探测 client 完成 `testProxy` 测速，真实账号的 `addProxy` / `enableProxy` 需登录就绪后生效。
+- **测速**：分批并发调用 TDLib `testProxy`「`proxyTypeMtproto`，dc_id=2，超时 4.5 秒」，每批 4 个，凑够 2 个可用线路即停止并选最快的一条；
+- **应用与重试**：先 `getProxies` 查找同节点，存在则 `enableProxy`，否则 `addProxy(enable: true)`，应用到全部非演示账号；回退期间新启动的账号与刚就绪的账号会自动补应用；探测失败 25 秒后自动重试，直到连上或直连恢复；
+- **持久化**：`direct_proxy_manual`、`direct_proxy_best`、`direct_proxy_best_ms`、`direct_proxy_tested_at` 写入 `config.kv`，`direct_proxy_enabled` 仅保留作兼容并始终写 `false`；
+- **高级选项**：默认无需配置；如需固定自建节点，可在 `config.kv` 写 `direct_proxy_manual=tg://proxy?server=...&port=...&secret=...`「支持 `https://t.me/proxy?...` 或 `host:port:secret`」，自动回退时优先使用；
+- **说明**：公共节点由第三方维护，仅做流量转发，不保证长期稳定与隐私安全；演示模式下使用临时 `_netprobe` client 完成 `testProxy` 测速，直连不可用但账号尚未授权时同样用临时 client 测速，等账号可应用时自动补上 `addProxy / enableProxy`。
 
 ## 下载与安装
 
@@ -111,7 +112,7 @@ Pexiov 的「免代理直连」基于 Android 17 平台 ECH「TLS 加密 SNI」�
 
 各版本的更新内容与下载见 GitHub [Releases](https://github.com/ciaotanjiajun/Nagigram/releases)。
 
-- **版本口径**：与音乐仓库一致的日期制 CalVer：正式版为 `日期`「如 `2026.12.24`」，测试版为 `日期.当天第N版`「如 `2026.12.24.4`」；`pubspec.yaml` 写 `日期+YYYYMMDD0N`；
+- **版本口径**：与音乐仓库一致的日期制 CalVer：正式版为 `日期`「如 `2026.12.24`」，测试版为 `日期.当天第N版`「如 `2026.12.24.5`」；`pubspec.yaml` 写 `日期+YYYYMMDD0N`；
 - **发布规则**：每次修复版本先发布为 GitHub Pre-release「测试版」，正式版只由每日定时任务把最后一个预发布转换而成，不自行发布正式版；版本类型只通过 tag 与 GitHub Pre-release 标记区分；
 - **当前**：本版本尚未内置应用内自动更新器，新版本请到 Releases 页面下载对应平台资产覆盖安装；Windows 安装包会先静默卸载旧版再安装。
 
