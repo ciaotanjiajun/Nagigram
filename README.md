@@ -1,146 +1,256 @@
 # Nagigram
 
-**Nagigram** 是一个用 **Rust 核心 + Flutter 界面** 从零实现的第三方 Telegram 客户端，支持 **Windows / Android / Linux** 三端。
-参考 Turrit 的功能方向，协议和本地数据库由 **TDLib 1.8.72** 负责，Rust 负责进程内调度、配置、广告过滤与窗口，Flutter 只做界面层，二者通过 FFI 通信；全部核心代码零第三方 crate / 零第三方 Dart 包。
+**跨平台第三方 Telegram 客户端「Nagigram」**：支持 **Windows、Android 与 Linux 三端** | 内置**免代理直连（MTProxy）**、**扫码登录**、消息翻译、广告过滤、隐私检测、多账号与频道 Timeline。
 
-> 非官方客户端，与 Telegram 官方无关联，不冒充官方；不内置 `api_id / api_hash`，请使用自己在 [my.telegram.org](https://my.telegram.org) 申请的凭据，凭据只保存在本机。
+基于 **Flutter**「Dart 负责界面与业务逻辑」与 **Rust**「进程内调度、配置、广告过滤与窗口集成」构建，两者以 FFI 直连；协议与本地数据库由 **TDLib 1.8.72** 负责，三端同构；界面采用 **Material 3** 设计语言与**莫奈取色**；宿主核心零第三方 Rust crate、界面层零第三方 Dart 包。支持 **Windows、Android「arm64」与 Linux「amd64」**，手机与桌面共用同一套业务与界面代码。
 
-当前版本：**2026.12.24.4**（日期制 CalVer：`日期` 为正式版，`日期.当天第N版` 为测试版）
+> [!IMPORTANT]
+> ### 免责与使用声明
+>
+> 1. **非官方客户端**：本项目是独立开发的第三方 Telegram 客户端，与 Telegram 官方及 Turrit 均无隶属、合作或授权关系，不冒充官方客户端。
+> 2. **凭据由用户自备**：本项目**不内置、不硬编码**任何 Telegram 官方 `api_id / api_hash`，请在 [my.telegram.org](https://my.telegram.org) 自行申请，凭据只保存在本机数据目录。
+> 3. **第三方 MTProxy 节点**：免代理直连使用社区公开维护的 MTProxy 节点列表，本项目不运营、不托管任何中继服务器，无法保证公共节点的长期稳定性与隐私安全；可随时在设置页改用自建或可信节点。
+> 4. **内容与商标**：消息、媒体与商标版权归各自权利人所有；使用本客户端即表示你自行遵守 Telegram 服务条款与所在地法律法规。
 
----
+## 目录
 
-## 功能
+- [Nagigram](#nagigram)
+  - [目录](#目录)
+  - [特性概览](#特性概览)
+  - [账号与登录](#账号与登录)
+    - [登录方式](#登录方式)
+    - [多账号](#多账号)
+    - [数据目录](#数据目录)
+  - [免代理直连（内置 MTProxy）](#免代理直连内置-mtproxy)
+  - [下载与安装](#下载与安装)
+    - [关于发布者与代码签名](#关于发布者与代码签名)
+  - [更新](#更新)
+  - [编译与开发](#编译与开发)
+    - [环境要求](#环境要求)
+    - [常用命令](#常用命令)
+    - [源码结构](#源码结构)
+    - [发版前 README 检查](#发版前-readme-检查)
+  - [运行要求](#运行要求)
+  - [开源引用](#开源引用)
+  - [免责声明](#免责声明)
+  - [开源许可](#开源许可)
 
-| 模块 | 状态 | 说明 |
-| --- | --- | --- |
-| 登录（api 凭据 → 手机号 → 验证码 → 两步验证） | 已实现 | 真实 TDLib 流程 |
-| **扫码登录** | 已实现 | 自研 QR 编码器（`lib/core/qr_code.dart` + `lib/ui/qr_view.dart`，零第三方包），TDLib `requestQrCodeAuthentication` 生成登录二维码，手机 Telegram 扫码确认即登录；登录页可在手机号 / 扫码之间切换 |
-| 会话列表与聊天 | 已实现 | 搜索、筛选（全部/未读/私聊/群组/频道）、未读数、时间格式化、消息气泡、发送文本 |
-| 图片消息 | 已实现 | `messagePhoto` 解析最佳尺寸，TDLib `downloadFile` 下载后渲染，支持说明文字与翻译 |
-| 文件消息 | 已实现 | 文件卡片（图标、名称、大小），下载后用系统默认程序打开 |
-| 语音 / 视频 / 贴纸消息 | 已实现 | 语音条、视频卡片、贴纸展示；下载后用系统播放器打开 |
-| 消息翻译 | 已实现 | 逐条「翻译」+ 可选自动翻译；Google `clients5` 默认，失败回退 `translate.googleapis`，可填自建地址；9 种目标语言 |
-| 广告过滤 | 已实现 | Rust 侧关键词匹配（不区分大小写），命中折叠隐藏，可在设置页编辑规则 |
-| 隐私检测 | 已实现 | 读取 5 项隐私设置并评分，可一键改为 所有人 / 联系人 / 不允许 |
-| 频道 Timeline | 已实现 | 聚合已加入频道最近帖子，图片预览、翻译、加载更多分页、跳转频道 |
-| 多账号 | 已实现 | 左下角头像切换账号、添加/移除账号；每个账号独立 TDLib client 与 `accounts/<key>/` 数据目录 |
-| 主题 | 已实现 | 跟随系统 / 浅色 / 深色（Material 3 动态取色） |
-| **免代理直连（内置 MTProxy）** | 已实现 | 仿 Pexiov「免代理直连」思路：无需自备代理，自动拉取公开 MTProxy 节点（FakeTLS 优先），逐个调用 TDLib `testProxy` 实测到 Telegram 数据中心的连通性与延迟，选最快线路后 `addProxy` / `enableProxy` 应用到账号，关闭时 `disableProxy` 恢复直连；支持自定义 `tg://proxy?...` / `host:port:secret` 节点与三步自检结果展示 |
-| 短视频 / 网盘 | 占位页 | 明确标注「下一阶段」 |
-| 响应式布局 | 已实现 | 桌面（Windows/Linux）左侧 NavigationRail 两栏（会话列表 + 聊天）；手机（Android）底部 NavigationBar 单栏，列表 ⇄ 聊天页带返回键与系统返回手势 |
+## 特性概览
 
-### 免代理直连说明
+- **登录与账号**：标准 TDLib 登录流程「api 凭据 → 手机号 → 验证码 → 两步验证」，也支持**扫码登录**：自研二维码编码与渲染「`lib/core/qr_code.dart` + `lib/ui/qr_view.dart`，零第三方包，经 OpenCV 解码验证」，由 TDLib `requestQrCodeAuthentication` 生成登录二维码，手机 Telegram 扫码确认即登录；登录页可在手机号与扫码之间切换；无效 `api_id` 直接给出中文错误提示。
+- **免代理直连（内置 MTProxy）**：参考 Pexiov「免代理直连」思路，无需自备代理：自动拉取社区公开 MTProxy 节点列表「FakeTLS 优先」，逐个调用 TDLib `testProxy` 实测到 Telegram 数据中心的连通性与延迟，选出最快线路后 `addProxy` / `enableProxy` 应用到账号；关闭开关即 `disableProxy` 恢复直连；设置页提供三步自检进度、候选节点测速结果与自定义 MTProxy 输入。
+- **会话与聊天**：会话列表支持搜索与四类筛选「全部 / 未读 / 私聊 / 群组 / 频道」，未读数角标、连接状态「含「连接代理中」」、日期分组与时间格式化；聊天气泡展示文本并支持发送文本。
+- **媒体消息**：图片「`messagePhoto` 取最大尺寸并下载渲染，说明文字独立翻译」、文件「文件名 / 大小的文件卡片，下载后用系统默认程序打开」、语音「语音条，下载后交给系统播放器」、视频「视频卡片，下载后交给系统播放器」与贴纸「自动下载无气泡展示」；下载失败均显示原因与重试入口。
+- **消息翻译**：逐条「翻译」+ 设置页可选自动翻译；默认 `clients5.google.com`，失败自动回退 `translate.googleapis.com`，可填写自建 gtx 兼容反代地址；9 种目标语言；界面明确提示消息文本会发送到所选第三方翻译服务。
+- **广告过滤**：Rust 侧完成关键词匹配「不区分大小写、按行分隔」，命中消息折叠为「已按广告过滤规则隐藏 · 显示」，可随时展开；设置页可开关并编辑规则。
+- **隐私检测**：查询手机号可见性、最后上线时间、头像可见性、语音视频通话、通过手机号找到我 5 项隐私设置并给出 40–100 评分，可一键改为「所有人 / 联系人 / 不允许」「真实调用 `setUserPrivacySettingRules`」。
+- **频道 Timeline**：聚合已加入频道「最多 12 个」各自最近消息，按时间倒序合成信息流「每页最多 40 条」，支持图片预览、单条翻译、刷新、底部「加载更多」游标分页，以及点卡片标题跳转到对应频道会话。
+- **多账号**：左下角头像打开账号切换弹窗，支持切换、添加与移除「移除需确认，至少保留一个账号」；每个账号拥有独立 TDLib client 与 `accounts\<key>\` 数据目录，当前账号与账号列表持久化在 `config.kv`。
+- **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，Material 3 动态取色；品牌标识与音乐项目同款 **Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机「Flutter `MaterialIcons` `send_rounded` 轮廓程序化绘制」，不使用渐变或油画风；Windows `.ico`、Linux hicolor 各尺寸图标与 Android 8–11 静态图标统一使用该母版，Android 12+ 保留系统动态取色 `values-v31`。
+- **三端支持与响应式布局**：Windows、Android 与 Linux 使用同一套 Material 3 界面；桌面「Windows / Linux」为左侧 NavigationRail 两栏「会话列表 + 聊天」，手机「Android」为底部 NavigationBar 单栏，列表与聊天页切换带返回键与系统返回手势；登录页尊重顶部安全区与底部手势区。
+- **演示模式**：`NAGIGRAM_DEMO=1` 使用内置示例数据预览完整界面「含真实免代理测速」，`NAGIGRAM_DEMO=qr` 停在扫码登录页预览；演示数据写入独立目录，不污染真实账号数据。
+- **当前阶段**：短视频、网盘为占位页并明确标注「下一阶段」；应用内媒体播放器、下载加速与音乐播放列表尚未开始，媒体消息下载后交给系统默认程序打开。
 
-Pexiov 的「免代理直连」用的是 Android 17 平台 ECH（TLS 加密 SNI）直连 Cloudflare 前置的域名；Telegram 的 MTProto 不是 TLS/HTTPS，不能照搬 ECH。Nagigram 采用 Telegram 生态里的等价做法：**内置公开、自动更新的 MTProxy 节点列表 + TDLib 原生连通性实测 + 自动选最快线路**。
+## 账号与登录
 
-- 节点来源：`0xRadikal/Free-Telegram-Proxy`（`top100.txt`、`faketls/tg.txt`）与 `SoliSpirit/mtproto`（`verified.txt`）
-- 测速：TDLib `testProxy`（`proxyTypeMtproto`，dc_id=2），每批 4 个并发，最多测 16 个候选，凑够 2 个可用即停并选最快
-- 应用：`getProxies` 复用已有节点 → `enableProxy`，否则 `addProxy(enable: true)`；关闭时 `disableProxy`
-- 持久化：`direct_proxy_enabled`、`direct_proxy_manual`、`direct_proxy_best`、`direct_proxy_best_ms`、`direct_proxy_tested_at`（写入 `config.kv`）
-- 说明：公共节点由第三方维护，仅做流量转发，不保证长期稳定与隐私安全；可随时填写自己的 MTProxy 替换
+### 登录方式
 
----
+- 启动后在登录页填写自己在 [my.telegram.org](https://my.telegram.org) 申请的 `api_id` 与 `api_hash`，凭据写入本机 `config.kv`，不随仓库分发、不上传任何服务器；
+- 手机号登录走 TDLib 标准授权状态机：`wait_phone → wait_code → wait_password`，两步验证与邮箱验证按账号实际情况出现；
+- 扫码登录走 TDLib `requestQrCodeAuthentication`，收到 `authorizationStateWaitOtherDeviceConfirmation.link`「`tg://login?token=...`」后用自研 QR 编码器渲染二维码，手机 Telegram 扫码确认即进入主界面；二维码过期或需要重新获取时可在登录页刷新。
 
-## 下载与产物
+### 多账号
 
-仓库 Release 提供三端构建产物（文件名首字母大写、显式标注架构）：
+- 账号列表保存在 `config.kv` 的 `account_keys`，当前账号保存在 `active_account`；
+- 真实模式下每个账号独立启动一个 TDLib client，数据库与文件位于数据目录的 `accounts\<key>\` 下，切换账号只切换界面绑定的账号对象，不注销服务器会话；
+- 添加账号后进入登录页，可随时「返回原账号」取消添加；移除账号只从本机列表移除并销毁 client，不注销服务器会话、不删除本地缓存。
 
-| 平台 | 产物 |
+### 数据目录
+
+- Windows：`%LOCALAPPDATA%\Nagigram\`「`config.kv` 配置与账号列表、`logs\app.log` 应用日志、`logs\tdlib.log` TDLib 日志、`accounts\<key>\` 各账号数据、`demo\` 演示素材」
+- Android：`/data/user/0/im.rinagi.telegram_client/files/Nagigram/`
+- Linux：`${XDG_DATA_HOME:-~/.local/share}/Nagigram/`
+- 演示模式使用独立目录 `NagigramDemo`「Windows `%LOCALAPPDATA%\NagigramDemo\`」，与真实数据隔离。
+
+## 免代理直连（内置 MTProxy）
+
+Pexiov 的「免代理直连」基于 Android 17 平台 ECH「TLS 加密 SNI」直连 Cloudflare 前置域名；Telegram 使用 MTProto，不是 TLS/HTTPS，无法照搬 ECH。Nagigram 采用 Telegram 生态中的等价方案：**内置公开、自动更新的 MTProxy 节点列表 + TDLib 原生连通性实测 + 自动选最快线路**。
+
+- **节点来源**：`0xRadikal/Free-Telegram-Proxy` 的 `top100.txt` 与 `faketls/tg.txt`，以及 `SoliSpirit/mtproto` 的 `verified.txt`；去重后优先 FakeTLS 节点「以 `ee` 开头且密钥长度大于 34」，最多测试前 16 个候选；
+- **测速**：逐个调用 TDLib `testProxy`「`proxyTypeMtproto`，dc_id=2，超时 4.5 秒」，每批 4 个并发，凑够 2 个可用线路即停止并选最快的一条；
+- **应用**：先 `getProxies` 查找同节点，存在则 `enableProxy`，否则 `addProxy(enable: true)`；关闭开关时对全部真实账号 `disableProxy`；已登录账号就绪时由 `maybeApplyOnReady` 自动补应用；
+- **持久化**：`direct_proxy_enabled`、`direct_proxy_manual`、`direct_proxy_best`、`direct_proxy_best_ms`、`direct_proxy_tested_at` 写入 `config.kv`；
+- **自定义节点**：设置页可填 `tg://proxy?server=...&port=...&secret=...`、`https://t.me/proxy?...` 或 `host:port:secret` 格式的手动节点，保存后优先使用；
+- **自检与界面**：设置页「网络 · 免代理直连」卡片显示开关、当前线路、重新测速按钮、三步自检结果与候选节点测速 chips；登录页顶部提供迷你开关；连接状态新增「连接代理中」；
+- **说明**：公共节点由第三方维护，仅做流量转发，不保证长期稳定与隐私安全；未登录或演示模式下使用临时探测 client 完成 `testProxy` 测速，真实账号的 `addProxy` / `enableProxy` 需登录就绪后生效。
+
+## 下载与安装
+
+到 [Releases](https://github.com/ciaotanjiajun/Nagigram/releases) 取最新版本：
+
+| 资产 | 说明 |
 | --- | --- |
-| Windows x64 | `Nagigram-Setup-<version>-x64.exe`（安装包，含桌面快捷方式与静默升级卸载，推荐）；`Nagigram-Windows-<version>-x64.zip`（便携包，解压后运行 `Nagigram.exe`） |
-| Android arm64 | `Nagigram-Android-<version>-arm64.apk` |
-| Linux amd64 | `Nagigram-Linux-<version>-amd64.deb`、`Nagigram-Linux-Portable-<version>-amd64.tar.gz` |
+| `Nagigram-Setup-<version>-x64.exe` | Windows x64 安装版「推荐」：Inno Setup 7 安装包，中文向导，创建开始菜单与可选桌面快捷方式，重复安装自动静默卸载旧版 |
+| `Nagigram-Windows-<version>-x64.zip` | Windows x64 便携版：解压到任意目录后直接运行 `Nagigram.exe` |
+| `Nagigram-Android-<version>-arm64.apk` | Android arm64-v8a 安装包 |
+| `Nagigram-Linux-<version>-amd64.deb` | Linux amd64 安装包，适用于 glibc 2.35 及以上的 x86_64 桌面发行版，安装后提供 `nagigram` 命令、桌面菜单项与图标 |
+| `Nagigram-Linux-Portable-<version>-amd64.tar.gz` | Linux amd64 便携版：完整运行目录打包，保留可执行权限，解压后为单一顶层目录 |
 
-Android 正式签名使用软件通用 release 证书（`CN=Rinagi`，SHA-256 指纹 `93:7E:7B:A4:A4:61:60:E4:E6:1C:62:91:F9:6C:D3:F4:B6:28:BE:7A:30:5A:37:44:89:6B:21:77:3C:57:80:50`，与 Music 同一张证书），密钥不入库。
+- 全部资产文件名首字母大写为 `Nagigram`，并显式标注实际构建架构：Windows 用 `x64`，Android 用 `arm64`，Linux 用 `amd64`；Android 只发布 APK，不提供便携包。
+- Windows 安装包支持静默安装「`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`」与 `/DIR=<目录>` 指定安装位置；默认按当前用户安装「`PrivilegesRequired=lowest`」，也可在向导中提权为所有用户安装。
+- Windows 安装版与便携版使用同一份运行目录，包含 `Nagigram.exe`、`telegram_core.dll`、`tdjson.dll` 及其依赖 DLL、Flutter 运行库与 `data/`；便携版无需安装即可运行。
+- Linux 使用 `sudo apt install ./Nagigram-Linux-<version>-amd64.deb` 安装；`Depends` 声明的 GTK、GLU、`xdg-utils` 等依赖由包管理器自动解析。
+- Linux 便携版解压运行：`tar -xzf Nagigram-Linux-Portable-<version>-amd64.tar.gz`，进入解压出的单一顶层目录后执行 `./nagigram`。
 
----
+### 关于发布者与代码签名
 
-## 构建
+- **Windows**：安装包与 `Nagigram.exe` 的版本信息中，发布者「AppPublisher | CompanyName」为 `Rinagi`，版权为 `Copyright (C) 2026 Rinagi`。当前未购买商业 Authenticode 代码签名证书，安装包与 exe 均为未签名「NotSigned」状态，首次运行时 SmartScreen 会提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。
+- **Android**：release 构建使用共享的 Android 通用正式 keystore 签名「PKCS12 | alias `android` | APK Signature Scheme v2」，密钥、口令与模板统一保存在私有仓库 `ciaotanjiajun/Software-Secrets`；不使用 debug 签名兜底，`android/key.properties` 缺失或 keystore 文件不存在时构建直接失败。当前证书 SHA-256 指纹为 `93:7E:7B:A4:A4:61:60:E4:E6:1C:62:91:F9:6C:D3:F4:B6:28:BE:7A:30:5A:37:44:89:6B:21:77:3C:57:80:50`，与 Music 同一张证书。
 
-### 依赖
+## 更新
 
-- Flutter 3.50.x（stable）
-- Rust 1.100.x
-- **TDLib 1.8.72**（三端同一版本，二进制不入库，需按平台放到对应位置）：
-  - Windows：`third_party/tdlib/windows-x64/tdjson.dll` 及依赖 dll，运行时与 `Nagigram.exe` 同目录
-  - Linux：`third_party/tdlib/linux-x64/libtdjson.so`（PyPI `tdjson==1.8.72` manylinux wheel 内 `tdjson.libs/libtdjson-*.so.1.8.72`），运行时放 `lib/libtdjson.so`
-  - Android：`android/app/src/main/jniLibs/arm64-v8a/libtdjson.so`（`FaiBah/TDLibAndroidPrebuilt` `v1.8.72-ba53e6a-JSON` 的 `tdjson-JSON-arm64-v8a.zip`）
+各版本的更新内容与下载见 GitHub [Releases](https://github.com/ciaotanjiajun/Nagigram/releases)。
 
-### Windows
+- **版本口径**：与音乐仓库一致的日期制 CalVer：正式版为 `日期`「如 `2026.12.24`」，测试版为 `日期.当天第N版`「如 `2026.12.24.4`」；`pubspec.yaml` 写 `日期+YYYYMMDD0N`；
+- **发布规则**：每次修复版本先发布为 GitHub Pre-release「测试版」，正式版只由每日定时任务把最后一个预发布转换而成，不自行发布正式版；版本类型只通过 tag 与 GitHub Pre-release 标记区分；
+- **当前**：本版本尚未内置应用内自动更新器，新版本请到 Releases 页面下载对应平台资产覆盖安装；Windows 安装包会先静默卸载旧版再安装。
+
+## 编译与开发
+
+### 环境要求
+
+- **Flutter** 3.50.x「Dart 3.14+」
+- **Rust** 1.100.x「零第三方 crate，离线可构建」
+- **TDLib 1.8.72**「三端同一版本，二进制不入库，需按平台放到对应位置」：
+  - Windows：`third_party/tdlib/windows-x64/tdjson.dll` 及 hash 命名依赖 dll，运行时与 `Nagigram.exe` 同目录
+  - Linux：`third_party/tdlib/linux-x64/libtdjson.so`「PyPI `tdjson==1.8.72` manylinux wheel 内 `tdjson.libs/libtdjson-*.so.1.8.72`」，运行时放 `lib/libtdjson.so`
+  - Android：`android/app/src/main/jniLibs/arm64-v8a/libtdjson.so`「`FaiBah/TDLibAndroidPrebuilt` `v1.8.72-ba53e6a-JSON` 的 `tdjson-JSON-arm64-v8a.zip`」
+- **Windows**：Visual Studio Build Tools「C++ 工作负载」；无 MSVC 环境可使用 GNU target + `rust-lld` + `-C link-self-contained=yes` 构建 Rust 核心；Windows 安装包需要 **Inno Setup 7**「`ISCC.exe`」
+- **Android**：Android SDK「compileSdk 36，minSdk 24」+ NDK 28.2.13676358 + JDK 17「`JAVA_HOME`」，并按 `android/key.properties.example` 填好 release keystore 配置
+- **Linux**：`clang`、`cmake`、`ninja-build`、`pkg-config`、`libgtk-3-dev`、`dpkg-deb`、`python3` + Pillow「打包脚本生成各尺寸图标」
+
+### 常用命令
+
+以下命令从仓库根目录「即本 README 所在目录」开始执行。
+
+#### Windows 端
 
 ```powershell
-cargo build --release --offline --target x86_64-pc-windows-gnu   # 在 src\rust 下，RUSTFLAGS="-C link-self-contained=yes"
-flutter build windows --release
+# 1. Rust 核心（输出 telegram_core.dll）
+cd rust
+cargo build --release
+# 无 MSVC 环境：cargo build --release --offline --target x86_64-pc-windows-gnu
+# 并设置 RUSTFLAGS="-C link-self-contained=yes"，链接器指向 rust-lld
+
+# 2. 应用
+cd ..
+flutter pub get
+flutter build windows --release   # 产物在 build\windows\x64\runner\Release\
+
+# 3. 安装包（Inno Setup 7；脚本内路径按本机目录调整）
+# 源目录指向包含 Nagigram.exe、telegram_core.dll、tdjson.dll 与 data\ 的运行目录
+& "C:\Program Files (x86)\Inno Setup 7\ISCC.exe" tool\windows_setup.iss
 ```
 
-Rust 产物 `telegram_core.dll` 与 `tdjson.dll` 放在 `Nagigram.exe` 同目录。
+把 Rust 动态库 `rust\target\release\telegram_core.dll`「或 `rust\target\x86_64-pc-windows-gnu\release\telegram_core.dll`」与 `tdjson.dll` 及依赖 DLL 放到 exe 同目录即可。
 
-### Android（arm64）
+#### Android 端
 
-```bash
-# 先交叉编译 Rust 核心
-cargo build --release --target aarch64-linux-android   # 输出 libtelegram_core.so → android/app/src/main/jniLibs/arm64-v8a/
-cd android && cp key.properties.example key.properties # 填 keystore 路径与口令
-cd .. && flutter build apk --release --target-platform android-arm64
+```powershell
+# Rust 核心交叉编译为 arm64 动态库，输出 android/app/src/main/jniLibs/arm64-v8a/libtelegram_core.so
+# （需安装 aarch64-linux-android target 与 NDK 28.2 链接器；libtdjson.so 同样放在 jniLibs\arm64-v8a\）
+
+# release APK（arm64-v8a）；需 JAVA_HOME（JDK 17）与 android\key.properties 就位
+flutter pub get
+flutter build apk --release --target-platform android-arm64 --no-pub
+# 产物：build\app\outputs\flutter-apk\app-release.apk
 ```
 
-`android/app/build.gradle.kts` 强制 release 签名：缺少 `android/key.properties` 或 keystore 文件不存在时构建直接报错。
+`android/app/build.gradle.kts` 强制 release 签名：缺少 `android/key.properties` 或 keystore 文件不存在时构建直接报错；`abiFilters` 只保留 `arm64-v8a`。
 
-### Linux（amd64）
+#### Linux 端
+
+Debian | Ubuntu 系可先安装构建依赖：
 
 ```bash
+sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev dpkg-deb python3-pil
+```
+
+```bash
+cd rust
 cargo build --release --target x86_64-unknown-linux-gnu
+cd ..
+flutter pub get
 flutter build linux --release
-# 把 libtelegram_core.so 与 libtdjson.so 复制到 build/linux/x64/release/bundle/lib/
+# 产物：build/linux/x64/release/bundle/
+# 把 rust/target/x86_64-unknown-linux-gnu/release/libtelegram_core.so 与 libtdjson.so 复制到 bundle/lib/
+
+# 打包 .deb 与便携 tar.gz「输出到 ../发布/，并解包校验图标主色 #EADDFF / #625B71、原生库与 desktop 文件」
+bash tool/package_deb.sh
 ```
 
-Deb 打包脚本见 `tool/package_deb.sh`（`dpkg-deb` 生成 `/opt/nagigram` + `/usr/bin/nagigram` + hicolor/pixmaps 图标 + `.desktop`，并校验图标主色 `#EADDFF` / `#625B71`）。
+Linux 打包输出统一命名为 `Nagigram-Linux-<version>-amd64.deb` 与 `Nagigram-Linux-Portable-<version>-amd64.tar.gz`；Windows 端安装包输出 `Nagigram-Setup-<version>-x64.exe`，便携包输出 `Nagigram-Windows-<version>-x64.zip`；Android 只输出 `Nagigram-Android-<version>-arm64.apk`。
 
----
+#### 自检
 
-## 品牌与图标
-
-与 Music 一致的 **Material 3 Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机（`Icons.send_rounded` 轮廓程序化绘制），不使用渐变或油画风。
-图标源 `assets/app_icon.png`（1024×1024）；Windows `.ico`、Android mipmap 自适应图标（含 values-v31 动态取色 `system_*`）与 Linux hicolor 各尺寸图标均由同一母版生成。
-
----
-
-## 目录结构
-
-```
-src/
-├─ lib/
-│  ├─ main.dart                入口
-│  ├─ core/
-│  │  ├─ rust_core.dart        Rust FFI 加载（Windows dll / Linux so / Android）
-│  │  ├─ td_account.dart       单账号 TDLib 状态机
-│  │  ├─ app_state.dart        应用级状态、多账号、配置
-│  │  ├─ direct_proxy.dart     免代理直连（MTProxy 获取 / testProxy 测速 / addProxy 应用）
-│  │  ├─ translator.dart       翻译
-│  │  ├─ qr_code.dart / models.dart / app_version.dart
-│  ├─ ui/
-│  │  ├─ login_page.dart       登录（手机号 / 扫码）
-│  │  ├─ home_page.dart        桌面 NavigationRail / 手机 NavigationBar 响应式外壳
-│  │  ├─ chats_page.dart       会话列表（桌面两栏 / 手机单栏）
-│  │  ├─ chat_view.dart        会话详情
-│  │  ├─ timeline_page.dart    频道 Timeline
-│  │  ├─ settings_page.dart    设置（含免代理直连自检）
-│  │  ├─ privacy_page.dart / account_switcher.dart / theme.dart / qr_view.dart / widgets.dart
-├─ rust/                       telegram_core crate（Cargo.toml + src/lib.rs）
-├─ android/                    Android 工程（Kotlin MainActivity + MethodChannel nagigram/platform）
-├─ linux/                      Linux 工程（CMake + GTK runner）
-├─ windows/                    Windows 工程
-├─ assets/                     app_icon.png 与演示素材
-├─ test/                       Dart 单元测试
-└─ tool/                       FFI 自检与辅助脚本
+```bash
+flutter analyze --no-pub lib test
+flutter test --no-pub
+dart run tool/core_selftest.dart
+dart run tool/qr_check.dart
 ```
 
----
+### 源码结构
 
-## 设计说明
+```
+lib/main.dart                 入口
+lib/core/                     应用级状态、Rust FFI 加载、TDLib 账号状态机、免代理直连、翻译、QR 编码、模型与版本
+lib/ui/                       登录页、响应式外壳、会话列表、聊天页、频道 Timeline、设置、隐私检测、账号切换、主题、QR 视图
+rust/                         telegram_core crate：TDLib 动态加载、账号 client 生命周期、事件轮询、config.kv、广告过滤、窗口标题
+android/|windows/|linux/      三端平台壳（Kotlin MethodChannel / C++ / GTK runner）
+assets/                       app_icon.png 与演示素材「demo_photo.jpg、demo_sticker.png、demo_voice.wav」
+test/                         Dart 单元测试
+tool/                         自检脚本、Linux 打包脚本 package_deb.sh、Windows 安装脚本 windows_setup.iss
+```
 
-- **非官方**：不内置、不硬编码任何 Telegram 官方 `api_id/api_hash`；首次启动在登录页自行填写。
-- **Rust 核心**：`telegram_core` 零第三方 crate，负责加载 `tdjson`、账号 client 生命周期、事件轮询、`config.kv` 配置、广告词匹配、窗口标题（仅 Windows）。通过 `#[cfg]` 区分 Windows / Unix，macOS 未适配。
-- **隐私**：翻译会把你点击翻译的消息文本发送到所配置的翻译服务；广告过滤与隐私检测均在本机完成。
-- **演示模式**：`NAGIGRAM_DEMO=1` 使用内置示例数据浏览完整界面（含免代理真实测速）；`NAGIGRAM_DEMO=qr` 停在扫码登录页预览。
-- **发版规则**：每次修复版本先发布为 GitHub Pre-release（测试版），正式版由每日定时任务将最后一个预发布转换而成。
+### 发版前 README 检查
+
+每次发版前必须检查 README 中以下内容是否受本次改动影响，受影响必须在同一版本更新，并列为发版硬性验收项：
+
+- 平台范围、运行要求与系统集成描述；
+- 下载资产名称、适用平台与安装包命名；
+- 功能状态「已实现 / 占位 / 未开始」描述是否与代码一致；
+- 免代理直连节点来源、TDLib 接口与行为说明；
+- 数据目录、构建依赖与常用命令；
+- 仓库链接、文件路径、资产名与命令是否有效；
+- 版本日期必须等于 Asia/Shanghai 当天日期，不得晚于当天；四段版本同一天序号只能递增、不复用；日期版一天最多一版；Release 标题统一为「Nagigram <版本号>」，版本类型只通过 tag 与 GitHub Pre-release 标记区分。
+
+未完成上述检查不得创建版本 tag 或上传 Release。
+
+## 运行要求
+
+| 平台 | 最低要求 | 推荐配置 |
+| --- | --- | --- |
+| **Windows** | Windows 10 x64 | Windows 10 \| 11 x64 |
+| **Android** | Android 7.0「API 24」以上，arm64-v8a | Android 12+ |
+| **Linux** | Linux x64 \| amd64，glibc 2.35 及以上，支持 `.deb` 的桌面发行版 | Ubuntu 22.04+ \| Debian 12+ \| 同类现代桌面发行版 |
+
+Flutter 只解决 UI 与业务逻辑的跨平台；TDLib 动态库、原生库加载路径、系统文件打开方式与窗口标题这类能力逐平台实现，因此上表按「实际可用」而非「能不能编译」标注。
+
+## 开源引用
+
+- [Flutter](https://flutter.dev) - Google 推出的跨平台 UI 框架
+- [Rust](https://www.rust-lang.org) - 系统级语言，负责核心调度、配置、广告过滤与窗口集成
+- [TDLib](https://github.com/tdlib/td)「Telegram Database Library」1.8.72 - Telegram 协议与本地数据库
+- [Inno Setup](https://jrsoftware.org/isinfo.php) 7 - Windows 安装包制作
+
+## 免责声明
+
+1. **用途限制**：本项目仅供技术研究学习及交流使用，严禁用于任何商业用途或非法牟利行为。
+2. **商标与版权**：文中提及的第三方产品、服务名称及商标，其商标权与著作权均归其合法所有者所有；Telegram 是 Telegram FZ-LLC 的商标。
+3. **第三方节点**：免代理直连使用的公共 MTProxy 节点由第三方社区维护，本项目不运营、不托管任何节点或中继服务器，节点的可用性、安全性与隐私风险由使用者自行判断与承担。
+4. **非官方声明**：本项目与 Telegram 官方及 Turrit 均无隶属或合作关系，不代表官方立场。
+
+## 开源许可
+
+本项目基于 [GPL-3.0](LICENSE) 许可证开源。Copyright © 2026 Rinagi.
