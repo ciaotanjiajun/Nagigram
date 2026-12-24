@@ -1,0 +1,955 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../core/app_state.dart';
+import '../core/models.dart';
+import '../core/td_account.dart';
+import 'translator_labels.dart';
+import 'widgets.dart';
+
+/// 用系统默认程序打开本地文件：Windows 走 cmd start，Linux 走 xdg-open，Android 暂不支持。
+void openWithSystem(String path) {
+  if (Platform.isWindows) {
+    Process.run('cmd', ['/c', 'start', '', path]).catchError((_) => ProcessResult(0, 1, '', ''));
+  } else if (Platform.isLinux) {
+    Process.run('xdg-open', [path]).catchError((_) => ProcessResult(0, 1, '', ''));
+  }
+}
+
+class ChatView extends StatefulWidget {
+  const ChatView({
+    super.key,
+    required this.state,
+    required this.account,
+    required this.chatId,
+    this.onBack,
+  });
+
+  final AppState state;
+  final TdAccount account;
+  final int chatId;
+
+  /// 窄屏（Android 手机）下从会话页返回会话列表；桌面两栏模式为空。
+  final VoidCallback? onBack;
+
+  @override
+  State<ChatView> createState() => _ChatViewState();
+}
+
+class _ChatViewState extends State<ChatView> {
+  final TextEditingController _inputCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  final FocusNode _inputFocus = FocusNode();
+  final Set<int> _autoTried = {};
+  int _lastCount = -1;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.account.openChat(widget.chatId);
+    });
+  }
+
+  @override
+  void dispose() {
+    _inputCtrl.dispose();
+    _scrollCtrl.dispose();
+    _inputFocus.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom({bool animate = false}) {
+    if (!_scrollCtrl.hasClients) return;
+    final target = _scrollCtrl.position.maxScrollExtent;
+    if (animate) {
+      _scrollCtrl.animateTo(target, duration: const Duration(milliseconds: 160), curve: Curves.easeOut);
+    } else {
+      _scrollCtrl.jumpTo(target);
+    }
+  }
+
+  void _afterFrame(List<TgMessage> messages) {
+    if (_lastCount != messages.length) {
+      final grew = _lastCount >= 0 && messages.length > _lastCount;
+      _lastCount = messages.length;
+      if (grew) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(animate: true));
+      }
+    }
+    // 图片消息：还没下载的开始下载（downloadPhoto 内部会去重并触发重建）
+    for (final m in messages) {
+      if (m.isPhoto && m.photoPath.isEmpty && !m.photoLoading && m.photoError == null) {
+        unawaited(widget.account.downloadPhoto(m));
+      }
+      if (m.isSticker && m.stickerPath.isEmpty && !m.stickerLoading && m.stickerError == null) {
+        unawaited(widget.account.downloadSticker(m));
+      }
+    }
+    if (widget.state.autoTranslate) {
+      var started = 0;
+      for (final m in messages) {
+        if (started >= 2) break;
+        if (m.isOutgoing || m.translatableText.isEmpty) continue;
+        if (m.translation != null || m.translationLoading) continue;
+        if (_autoTried.contains(m.id)) continue;
+        if (widget.state.isBlocked(m.text)) continue;
+        _autoTried.add(m.id);
+        started++;
+        unawaited(_translate(m, auto: true));
+      }
+    }
+  }
+
+  Future<void> _translate(TgMessage m, {bool auto = false}) async {
+    if (m.translationLoading) return;
+    if (auto) _autoTried.add(m.id);
+    setState(() {
+      m.translationLoading = true;
+      m.translationError = null;
+    });
+    try {
+      final out = await widget.state.translate(m.translatableText);
+      if (!mounted) return;
+      setState(() {
+        m.translation = out;
+        m.translationLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        m.translationLoading = false;
+        if (!auto) {
+          m.translationError = e.toString().replaceFirst('Exception: ', '');
+        }
+      });
+    }
+  }
+
+  Future<void> _send() async {
+    final text = _inputCtrl.text;
+    if (text.trim().isEmpty || _sending) return;
+    setState(() => _sending = true);
+    _inputCtrl.clear();
+    try {
+      await widget.account.sendText(widget.chatId, text);
+    } catch (e) {
+      if (mounted) {
+        _inputCtrl.text = text;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('发送失败：${e.toString().replaceFirst('Exception: ', '')}')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _sending = false);
+        _inputFocus.requestFocus();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final chat = widget.account.chats[widget.chatId];
+    final messages = widget.account.messagesOf(widget.chatId);
+    if (chat == null) {
+      return Center(
+        child: Text('会话不存在或已删除', style: TextStyle(color: scheme.onSurfaceVariant)),
+      );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _afterFrame(messages);
+    });
+
+    return Column(
+      children: [
+        Container(
+          height: 68,
+          padding: EdgeInsets.fromLTRB(widget.onBack != null ? 4 : 20, 0, 20, 0),
+          child: Row(
+            children: [
+              if (widget.onBack != null)
+                IconButton(
+                  onPressed: widget.onBack,
+                  tooltip: '返回会话列表',
+                  icon: const Icon(Icons.arrow_back_rounded),
+                ),
+              CircleAvatarName(name: chat.title, size: 40),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      chat.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      chat.isChannel ? '频道' : chat.isGroup ? '群组' : '私聊',
+                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.state.autoTranslate)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.translate_rounded, size: 14, color: scheme.onSecondaryContainer),
+                      const SizedBox(width: 5),
+                      Text(
+                        '自动翻译',
+                        style: TextStyle(fontSize: 11.5, color: scheme.onSecondaryContainer, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Expanded(
+          child: messages.isEmpty
+              ? Center(
+                  child: Text(
+                    '暂无消息，发一条打个招呼吧',
+                    style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+                  ),
+                )
+              : ListView.builder(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                  itemCount: messages.length,
+                  itemBuilder: (context, i) {
+                    final m = messages[i];
+                    return _MessageBubble(
+                      key: ValueKey(m.id),
+                      message: m,
+                      state: widget.state,
+                      targetLangLabel: '目标语言',
+                      onTranslate: () => _translate(m),
+                      onReveal: () => setState(() => m.revealed = true),
+                      onRetryPhoto: () {
+                        m.photoError = null;
+                        widget.account.downloadPhoto(m);
+                      },
+                      onDownloadDocument: () {
+                        m.docError = null;
+                        widget.account.downloadDocument(m);
+                      },
+                      onDownloadVoice: () {
+                        m.voiceError = null;
+                        widget.account.downloadVoice(m);
+                      },
+                      onDownloadVideo: () {
+                        m.videoError = null;
+                        widget.account.downloadVideo(m);
+                      },
+                      onRetrySticker: () {
+                        m.stickerError = null;
+                        widget.account.downloadSticker(m);
+                      },
+                    );
+                  },
+                ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45))),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _inputCtrl,
+                  focusNode: _inputFocus,
+                  minLines: 1,
+                  maxLines: 4,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _send(),
+                  decoration: const InputDecoration(
+                    hintText: '输入消息…',
+                    contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton(
+                onPressed: _sending ? null : _send,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(52, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                ),
+                child: _sending
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.send_rounded, size: 20),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({
+    super.key,
+    required this.message,
+    required this.state,
+    required this.targetLangLabel,
+    required this.onTranslate,
+    required this.onReveal,
+    required this.onRetryPhoto,
+    required this.onDownloadDocument,
+    required this.onDownloadVoice,
+    required this.onDownloadVideo,
+    required this.onRetrySticker,
+  });
+
+  final TgMessage message;
+  final AppState state;
+  final String targetLangLabel;
+  final VoidCallback onTranslate;
+  final VoidCallback onReveal;
+  final VoidCallback onRetryPhoto;
+  final VoidCallback onDownloadDocument;
+  final VoidCallback onDownloadVoice;
+  final VoidCallback onDownloadVideo;
+  final VoidCallback onRetrySticker;
+
+  static String _formatBytes(int bytes) {
+    if (bytes <= 0) return '';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Widget _documentView(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
+    final downloaded = message.docPath.isNotEmpty && File(message.docPath).existsSync();
+    final name = message.docName.trim().isEmpty ? '未命名文件' : message.docName.trim();
+    final size = _formatBytes(message.docSize);
+    final String status;
+    if (message.docLoading) {
+      status = '正在下载…';
+    } else if (message.docError != null) {
+      status = '下载失败：${message.docError}';
+    } else if (downloaded) {
+      status = size.isEmpty ? '已下载到本地' : '$size · 已下载到本地';
+    } else {
+      status = size.isEmpty ? '文件' : size;
+    }
+    return Container(
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
+      padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: fg.withValues(alpha: 0.12)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(Icons.insert_drive_file_outlined, size: 22, color: scheme.primary),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  status,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: message.docError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (message.docLoading)
+            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          else if (downloaded)
+            TextButton(
+              onPressed: () => openWithSystem(message.docPath),
+              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: const Text('打开', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            )
+          else
+            TextButton(
+              onPressed: onDownloadDocument,
+              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: Text(message.docError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openExternal(String path) {
+    openWithSystem(path);
+  }
+
+  Widget _stickerView(BuildContext context) {
+    if (message.stickerPath.isNotEmpty) {
+      final file = File(message.stickerPath);
+      if (file.existsSync()) {
+        return Image.file(
+          file,
+          width: 120,
+          height: 120,
+          fit: BoxFit.contain,
+          errorBuilder: (context, error, stack) => _stickerPlaceholder(context, '贴纸加载失败', onRetry: onRetrySticker),
+        );
+      }
+    }
+    if (message.stickerError != null) {
+      return _stickerPlaceholder(context, '贴纸下载失败：${message.stickerError}', onRetry: onRetrySticker);
+    }
+    return _stickerPlaceholder(context, '', loading: true);
+  }
+
+  Widget _stickerPlaceholder(BuildContext context, String label, {bool loading = false, VoidCallback? onRetry}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: 120,
+      height: 120,
+      decoration: BoxDecoration(color: scheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (loading)
+            const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2))
+          else
+            Icon(Icons.emoji_emotions_outlined, size: 26, color: scheme.onSurfaceVariant),
+          if (label.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ],
+          if (onRetry != null)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(minimumSize: const Size(0, 26), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: const Text('重试', style: TextStyle(fontSize: 11.5)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceView(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
+    final downloaded = message.voicePath.isNotEmpty && File(message.voicePath).existsSync();
+    final dur = formatDuration(message.voiceDuration);
+    final size = _formatBytes(message.voiceSize);
+    final String status;
+    if (message.voiceLoading) {
+      status = '正在下载语音…';
+    } else if (message.voiceError != null) {
+      status = '下载失败：${message.voiceError}';
+    } else if (downloaded) {
+      status = size.isEmpty ? '已下载 · 用系统播放器打开' : '$size · 已下载 · 用系统播放器打开';
+    } else {
+      status = size.isEmpty ? '点击下载后播放' : '$size · 点击下载后播放';
+    }
+    return Container(
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
+      padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: fg.withValues(alpha: 0.12)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(color: scheme.primary.withValues(alpha: 0.16), shape: BoxShape.circle),
+            child: Icon(Icons.graphic_eq_rounded, size: 20, color: scheme.primary),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('语音消息 · $dur', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg)),
+                const SizedBox(height: 2),
+                Text(
+                  status,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: message.voiceError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (message.voiceLoading)
+            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          else if (downloaded)
+            TextButton(
+              onPressed: () => _openExternal(message.voicePath),
+              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: const Text('播放', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            )
+          else
+            TextButton(
+              onPressed: onDownloadVoice,
+              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: Text(message.voiceError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _videoView(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
+    final downloaded = message.videoPath.isNotEmpty && File(message.videoPath).existsSync();
+    final name = message.videoName.trim().isEmpty ? '视频' : message.videoName.trim();
+    final dur = formatDuration(message.videoDuration);
+    final size = _formatBytes(message.videoSize);
+    final meta = [dur, if (size.isNotEmpty) size].join(' · ');
+    final String status;
+    if (message.videoLoading) {
+      status = '正在下载视频…';
+    } else if (message.videoError != null) {
+      status = '下载失败：${message.videoError}';
+    } else if (downloaded) {
+      status = '$meta · 已下载到本地';
+    } else {
+      status = meta;
+    }
+    return Container(
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: fg.withValues(alpha: 0.12)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              Container(
+                width: 64,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(color: scheme.primary.withValues(alpha: 0.9), shape: BoxShape.circle),
+                child: Icon(Icons.play_arrow_rounded, size: 20, color: scheme.onPrimary),
+              ),
+            ],
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg)),
+                const SizedBox(height: 2),
+                Text(
+                  status,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: message.videoError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (message.videoLoading)
+            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          else if (downloaded)
+            TextButton(
+              onPressed: () => _openExternal(message.videoPath),
+              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: const Text('打开', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            )
+          else
+            TextButton(
+              onPressed: onDownloadVideo,
+              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: Text(message.videoError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _photoView(BuildContext context) {
+    if (message.photoPath.isNotEmpty) {
+      final file = File(message.photoPath);
+      if (file.existsSync()) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320, maxHeight: 260),
+            child: Image.file(
+              file,
+              width: 320,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stack) =>
+                  _photoPlaceholder(context, Icons.broken_image_outlined, '图片加载失败'),
+            ),
+          ),
+        );
+      }
+    }
+    if (message.photoError != null) {
+      return _photoPlaceholder(
+        context,
+        Icons.broken_image_outlined,
+        '图片下载失败：${message.photoError}',
+        onRetry: onRetryPhoto,
+      );
+    }
+    return _photoPlaceholder(context, Icons.image_outlined, '正在下载图片…', loading: true);
+  }
+
+  Widget _photoPlaceholder(BuildContext context, IconData icon, String label, {bool loading = false, VoidCallback? onRetry}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: 300,
+      height: 170,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (loading)
+            const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+          else
+            Icon(icon, size: 28, color: scheme.onSurfaceVariant),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+          if (onRetry != null)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(minimumSize: const Size(0, 30), padding: const EdgeInsets.symmetric(horizontal: 12)),
+              child: const Text('重试', style: TextStyle(fontSize: 12)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final blocked = state.isBlocked(message.text) && !message.revealed;
+    final outgoing = message.isOutgoing;
+    final fg = outgoing ? scheme.onPrimaryContainer : scheme.onSurface;
+
+    if (blocked) {
+      return Align(
+        alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.shield_outlined, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text('已按广告过滤规则隐藏', style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
+              TextButton(
+                onPressed: onReveal,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('显示', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (message.isSticker) {
+      return Align(
+        alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            crossAxisAlignment: outgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Tooltip(
+                message: message.stickerEmoji.isEmpty ? '贴纸' : '贴纸 ${message.stickerEmoji}',
+                child: _stickerView(context),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                formatTimeHm(message.date),
+                style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Align(
+      alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
+          decoration: BoxDecoration(
+            color: outgoing ? scheme.primaryContainer : scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(16),
+              topRight: const Radius.circular(16),
+              bottomLeft: Radius.circular(outgoing ? 16 : 4),
+              bottomRight: Radius.circular(outgoing ? 4 : 16),
+            ),
+            border: outgoing ? null : Border.all(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (message.isPhoto) ...[
+                _photoView(context),
+                if (message.caption.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    message.caption,
+                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                  ),
+                ],
+              ] else if (message.isDocument) ...[
+                _documentView(context),
+                if (message.caption.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    message.caption,
+                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                  ),
+                ],
+              ] else if (message.isVoice) ...[
+                _voiceView(context),
+                if (message.caption.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    message.caption,
+                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                  ),
+                ],
+              ] else if (message.isVideo) ...[
+                _videoView(context),
+                if (message.caption.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    message.caption,
+                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                  ),
+                ],
+              ] else
+                Text(
+                  message.text,
+                  style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                ),
+              if (message.translation != null) ...[
+                const SizedBox(height: 8),
+                Container(height: 1, color: fg.withValues(alpha: 0.14)),
+                const SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(Icons.translate_rounded, size: 14, color: fg.withValues(alpha: 0.65)),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: SelectableText(
+                        message.translation!,
+                        style: TextStyle(fontSize: 14, height: 1.42, color: fg.withValues(alpha: 0.88)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (message.translationError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '翻译失败：${message.translationError}',
+                    style: TextStyle(fontSize: 12, color: scheme.error),
+                  ),
+                ),
+              if (message.failed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('发送失败', style: TextStyle(fontSize: 12, color: scheme.error)),
+                ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (message.translatableText.isNotEmpty)
+                    if (message.translationLoading)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 11,
+                              height: 11,
+                              child: CircularProgressIndicator(strokeWidth: 1.6, color: fg.withValues(alpha: 0.7)),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              '翻译中…',
+                              style: TextStyle(fontSize: 11.5, color: fg.withValues(alpha: 0.7)),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (message.translation == null)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Tooltip(
+                          message: '翻译为${TranslatorLabels.labelOf(state.targetLang)}',
+                          child: InkWell(
+                            onTap: onTranslate,
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.translate_rounded, size: 13, color: fg.withValues(alpha: 0.72)),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '翻译',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: fg.withValues(alpha: 0.72),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InkWell(
+                          onTap: onTranslate,
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text(
+                              '重新翻译',
+                              style: TextStyle(fontSize: 11.5, color: fg.withValues(alpha: 0.6)),
+                            ),
+                          ),
+                        ),
+                      ),
+                  Text(
+                    formatTimeHm(message.date),
+                    style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.62)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

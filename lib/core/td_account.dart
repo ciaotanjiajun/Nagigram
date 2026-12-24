@@ -1,0 +1,1216 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'models.dart';
+import 'rust_core.dart';
+
+class TgApiException implements Exception {
+  TgApiException(this.code, this.message);
+
+  final int code;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class PrivacyCheckItem {
+  PrivacyCheckItem({
+    required this.setting,
+    required this.label,
+    required this.desc,
+    required this.current,
+    required this.supported,
+    required this.isPublic,
+  });
+
+  final String setting;
+  final String label;
+  final String desc;
+  String current;
+  bool supported;
+  bool isPublic;
+}
+
+/// 单个 Telegram 账号的 TDLib 状态机（一个 handle = 一个 TDLib client）。
+class TdAccount extends ChangeNotifier {
+  TdAccount(this._core);
+
+  final RustCore _core;
+
+  int handle = 0;
+  bool demo = false;
+
+  /// 账号 key（对应数据目录 accounts\<key>\ 与 config 里的 account_keys / active_account）
+  String key = 'main';
+
+  /// starting / wait_tdlib / wait_phone / wait_code / wait_password / wait_email /
+  /// wait_other / wait_registration / ready / logging_out / closing / closed / error
+  String authState = 'starting';
+
+  /// 扫码登录：用户点了「扫码登录」后为 true。二维码内容来自 TDLib 的
+  /// authorizationStateWaitOtherDeviceConfirmation.link（tg://login?token=...），
+  /// TDLib 会以新的 update 推送刷新后的二维码链接。
+  bool qrMode = false;
+  String qrLink = '';
+  Map<String, dynamic>? codeInfo;
+  String? passwordHint;
+  String? lastError;
+  String connectionState = 'connectionStateConnecting';
+  String meName = '';
+  String mePhone = '';
+  int meId = 0;
+  String tdVersion = '';
+
+  /// 演示模式下内置示例图片的本地路径（由 AppState 从 assets 复制到数据目录）
+  String demoPhotoPath = '';
+
+  /// 演示模式下示例贴纸 / 示例语音的本地路径（由 AppState 从 assets 复制到数据目录）
+  String demoStickerPath = '';
+  String demoVoicePath = '';
+
+  /// 演示模式数据目录（下载演示文件时写在它下面）
+  String demoDataDir = '';
+
+  final Map<int, TgChat> chats = {};
+  final Map<int, List<TgMessage>> messages = {};
+  final Map<int, String> userNames = {};
+
+  final Map<String, Completer<Map<String, dynamic>>> _pending = {};
+  int _seq = 0;
+  bool _readyHandled = false;
+  bool _disposed = false;
+
+  bool get isReady => authState == 'ready';
+
+  String get chatCountLabel {
+    final n = chats.values.where((c) => c.inMainList).length;
+    return n == 0 ? '' : '$n 个会话';
+  }
+
+  // ─────────────── lifecycle ───────────────
+
+  int start(int apiId, String apiHash, String accountKey) {
+    lastError = null;
+    authState = 'starting';
+    handle = _core.accountCreate(apiId, apiHash, accountKey);
+    if (handle <= 0) {
+      lastError = _core.lastError();
+      authState = 'error';
+    }
+    notifyListeners();
+    return handle;
+  }
+
+  /// 免代理测速用的临时 TDLib client：不登录、不读写账号配置，仅用于 testProxy。
+  int startProbe() {
+    lastError = null;
+    handle = _core.accountCreate(12345, '0123456789abcdef0123456789abcdef', '_netprobe');
+    if (handle <= 0) lastError = _core.lastError();
+    return handle;
+  }
+
+  void setInitError(String msg) {
+    lastError = msg;
+    authState = 'error';
+    notifyListeners();
+  }
+
+  void disposeAccount() {
+    _disposed = true;
+    final h = handle;
+    handle = 0;
+    for (final c in _pending.values) {
+      if (!c.isCompleted) c.complete({'@type': 'error', 'code': -1, 'message': '账号已关闭'});
+    }
+    _pending.clear();
+    if (h > 0 && !demo) {
+      _core.accountDestroy(h);
+    }
+  }
+
+  // ─────────────── TDLib request / response ───────────────
+
+  Future<Map<String, dynamic>> invoke(String method, [Map<String, dynamic>? params, Duration? timeout]) {
+    if (demo) {
+      return Future.value({'@type': 'ok'});
+    }
+    if (handle <= 0) {
+      return Future.error(TgApiException(0, '账号尚未初始化'));
+    }
+    final extra = 'x${++_seq}';
+    final payload = <String, dynamic>{'@type': method};
+    if (params != null) payload.addAll(params);
+    payload['@extra'] = extra;
+    final completer = Completer<Map<String, dynamic>>();
+    _pending[extra] = completer;
+    final rc = _core.accountSend(handle, jsonEncode(payload));
+    if (rc != 0) {
+      _pending.remove(extra);
+      return Future.error(TgApiException(rc, 'TDLib 请求发送失败（$rc）'));
+    }
+    return completer.future.timeout(timeout ?? const Duration(seconds: 30), onTimeout: () {
+      _pending.remove(extra);
+      throw TgApiException(408, '请求超时：$method');
+    });
+  }
+
+  Future<Map<String, dynamic>> invokeChecked(String method, [Map<String, dynamic>? params, Duration? timeout]) async {
+    final res = await invoke(method, params, timeout);
+    if (res['@type'] == 'error') {
+      throw TgApiException((res['code'] is num) ? (res['code'] as num).toInt() : 0, (res['message'] as String?) ?? '$method 失败');
+    }
+    return res;
+  }
+
+  void handleEvent(Map<String, dynamic> data) {
+    if (_disposed) return;
+    final extra = data['@extra'];
+    if (extra is String && extra.isNotEmpty) {
+      final c = _pending.remove(extra);
+      if (c != null && !c.isCompleted) c.complete(data);
+      return;
+    }
+    final type = data['@type'] as String? ?? '';
+    if (type == 'error') {
+      final code = (data['code'] is num) ? (data['code'] as num).toInt() : 0;
+      lastError = _friendlyError(code, (data['message'] as String?) ?? '未知错误');
+      notifyListeners();
+      return;
+    }
+    _handleUpdate(type, data);
+  }
+
+  String _friendlyError(int code, String raw) {
+    if (raw.contains('Valid api_id must be provided')) {
+      return 'api_id / api_hash 无效：请到 my.telegram.org 用你的 Telegram 账号申请属于你自己的 api_id 与 api_hash';
+    }
+    if (raw.contains('API_ID_INVALID')) {
+      return 'api_id 无效，请检查 my.telegram.org 上的申请结果';
+    }
+    if (raw.contains('API_ID_PUBLISHED_FLOOD')) {
+      return '该 api_id 已被公开使用，请申请自己的 api_id';
+    }
+    return raw.isEmpty ? 'TDLib 错误（$code）' : raw;
+  }
+
+  void _handleUpdate(String type, Map<String, dynamic> d) {
+    switch (type) {
+      case 'updateAuthorizationState':
+        final st = d['authorization_state'];
+        if (st is Map) _applyAuthState(Map<String, dynamic>.from(st));
+        break;
+      case 'updateConnectionState':
+        final st = d['state'];
+        if (st is Map && st['@type'] is String) {
+          connectionState = st['@type'] as String;
+          notifyListeners();
+        }
+        break;
+      case 'updateOption':
+        if (d['name'] == 'version') {
+          final v = d['value'];
+          if (v is Map && v['value'] is String) {
+            tdVersion = v['value'] as String;
+            notifyListeners();
+          }
+        }
+        break;
+      case 'updateNewChat':
+        final raw = d['chat'];
+        if (raw is Map) {
+          final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+          chats[chat.id] = chat;
+          notifyListeners();
+        }
+        break;
+      case 'updateChatTitle':
+        final chat = chats[_int(d['chat_id'])];
+        if (chat != null && d['title'] is String) {
+          chat.title = d['title'] as String;
+          notifyListeners();
+        }
+        break;
+      case 'updateChatLastMessage':
+        final chat = chats[_int(d['chat_id'])];
+        if (chat == null) break;
+        final last = d['last_message'];
+        if (last is Map) {
+          chat.lastText = messageTextFromContent(last['content'] is Map ? Map<String, dynamic>.from(last['content'] as Map) : null);
+          chat.lastDate = _int(last['date']);
+          chat.lastMessageId = _int(last['id']);
+        }
+        final positions = d['positions'];
+        if (positions is List) _applyPositions(chat, positions);
+        notifyListeners();
+        break;
+      case 'updateChatPosition':
+        final chat = chats[_int(d['chat_id'])];
+        final pos = d['position'];
+        if (chat == null || pos is! Map) break;
+        _applyPositions(chat, [pos]);
+        notifyListeners();
+        break;
+      case 'updateChatReadInbox':
+        final chat = chats[_int(d['chat_id'])];
+        if (chat != null && d['unread_count'] is num) {
+          chat.unreadCount = (d['unread_count'] as num).toInt();
+          notifyListeners();
+        }
+        break;
+      case 'updateUser':
+        final u = d['user'];
+        if (u is Map) {
+          final id = _int(u['id']);
+          final first = (u['first_name'] as String?) ?? '';
+          final last = (u['last_name'] as String?) ?? '';
+          final name = '$first $last'.trim();
+          if (id != 0 && name.isNotEmpty) userNames[id] = name;
+        }
+        break;
+      case 'updateNewMessage':
+        final raw = d['message'];
+        if (raw is Map) {
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          if (m.chatId != 0) {
+            _upsertMessage(m);
+            final chat = chats[m.chatId];
+            if (chat != null) {
+              chat.lastText = m.text;
+              chat.lastDate = m.date;
+              chat.lastMessageId = m.id;
+            }
+            notifyListeners();
+          }
+        }
+        break;
+      case 'updateMessageSendSucceeded':
+        final msgRaw = d['message'];
+        final oldId = _int(d['old_message_id']);
+        if (msgRaw is Map) {
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(msgRaw));
+          _replaceMessage(m.chatId, oldId, m);
+          final chat = chats[m.chatId];
+          if (chat != null) {
+            chat.lastText = m.text;
+            chat.lastDate = m.date;
+            chat.lastMessageId = m.id;
+          }
+          notifyListeners();
+        }
+        break;
+      case 'updateMessageSendFailed':
+        final chatId = _int(d['chat_id']);
+        final oldId = _int(d['old_message_id']);
+        final list = messages[chatId];
+        if (list != null) {
+          final i = list.indexWhere((x) => x.id == oldId);
+          if (i >= 0) {
+            list[i].failed = true;
+            list[i].pending = false;
+            notifyListeners();
+          }
+        }
+        break;
+      case 'updateMessageContent':
+        final chatId = _int(d['chat_id']);
+        final msgId = _int(d['message_id']);
+        final content = d['new_content'];
+        final list = messages[chatId];
+        if (list != null && content is Map) {
+          final i = list.indexWhere((x) => x.id == msgId);
+          if (i >= 0) {
+            list[i].text = messageTextFromContent(Map<String, dynamic>.from(content));
+            notifyListeners();
+          }
+        }
+        break;
+      case 'updateDeleteMessages':
+        final chatId = _int(d['chat_id']);
+        final ids = d['message_ids'];
+        final list = messages[chatId];
+        if (list != null && ids is List) {
+          final set = ids.map(_int).toSet();
+          list.removeWhere((m) => set.contains(m.id));
+          notifyListeners();
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  int _int(dynamic v) => v is num ? v.toInt() : (v is String ? int.tryParse(v) ?? 0 : 0);
+
+  void _applyPositions(TgChat chat, List<dynamic> positions) {
+    var foundMain = false;
+    for (final p in positions) {
+      if (p is! Map) continue;
+      final list = p['list'];
+      final listType = (list is Map) ? list['@type'] as String? : null;
+      if (listType == 'chatListMain') {
+        final order = _int(p['order']);
+        if (order != 0) {
+          foundMain = true;
+          chat.inMainList = true;
+          chat.order = order;
+          chat.pinned = p['is_pinned'] == true;
+        } else {
+          chat.inMainList = false;
+        }
+      } else if (listType == 'chatListArchive') {
+        if (chat.inMainList == false) continue;
+        // 归档列表位置不影响主列表标记，交给 Main 位置处理
+      }
+    }
+    // updateChatPosition 只带一条主列表位置且 order=0 → 已移出主列表
+    if (!foundMain && positions.length == 1) {
+      final only = positions.first;
+      if (only is Map && only['list'] is Map && (only['list'] as Map)['@type'] == 'chatListMain') {
+        chat.inMainList = false;
+      }
+    }
+  }
+
+  void _applyAuthState(Map<String, dynamic> state) {
+    final t = (state['@type'] as String?) ?? '';
+    codeInfo = null;
+    passwordHint = null;
+    switch (t) {
+      case 'authorizationStateWaitTdlibParameters':
+        authState = 'wait_tdlib';
+        break;
+      case 'authorizationStateWaitPhoneNumber':
+        authState = 'wait_phone';
+        break;
+      case 'authorizationStateWaitCode':
+        authState = 'wait_code';
+        codeInfo = state['code_info'] is Map ? Map<String, dynamic>.from(state['code_info'] as Map) : null;
+        break;
+      case 'authorizationStateWaitPassword':
+        authState = 'wait_password';
+        passwordHint = state['password_hint'] as String?;
+        break;
+      case 'authorizationStateWaitOtherDeviceConfirmation':
+        authState = 'wait_other';
+        qrLink = (state['link'] as String?) ?? '';
+        _core.log('wait_other qrMode=$qrMode link=${qrLink.length > 24 ? qrLink.substring(0, 24) : qrLink}...');
+        break;
+      case 'authorizationStateWaitEmailAddress':
+      case 'authorizationStateWaitEmailCode':
+        authState = 'wait_email';
+        break;
+      case 'authorizationStateWaitRegistration':
+        authState = 'wait_registration';
+        break;
+      case 'authorizationStateReady':
+        authState = 'ready';
+        qrMode = false;
+        qrLink = '';
+        break;
+      case 'authorizationStateLoggingOut':
+        authState = 'logging_out';
+        break;
+      case 'authorizationStateClosing':
+        authState = 'closing';
+        break;
+      case 'authorizationStateClosed':
+        authState = 'closed';
+        break;
+      default:
+        authState = t;
+    }
+    notifyListeners();
+    if (authState == 'ready' && !_readyHandled) {
+      _readyHandled = true;
+      unawaited(_onReady());
+    } else if (authState == 'wait_phone') {
+      _readyHandled = false;
+    }
+  }
+
+  Future<void> _onReady() async {
+    lastError = null;
+    notifyListeners();
+    try {
+      final me = await invoke('getMe', null, const Duration(seconds: 15));
+      if (me['@type'] == 'user') {
+        meId = _int(me['id']);
+        final first = (me['first_name'] as String?) ?? '';
+        final last = (me['last_name'] as String?) ?? '';
+        meName = '$first $last'.trim();
+        mePhone = (me['phone_number'] as String?) ?? '';
+      }
+    } catch (_) {}
+    try {
+      await invoke('loadChats', {
+        'chat_list': {'@type': 'chatListMain'},
+        'limit': 200,
+      }, const Duration(seconds: 20));
+    } catch (_) {
+      // 404 = 已全部加载，属正常
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  // ─────────────── auth actions ───────────────
+
+  String get codeTypeHint {
+    final t = codeInfo?['type'];
+    final type = (t is Map) ? t['@type'] as String? : null;
+    switch (type) {
+      case 'authenticationCodeTypeTelegramMessage':
+        return '验证码已发送到你的 Telegram 客户端';
+      case 'authenticationCodeTypeSms':
+        return '验证码已通过短信发送';
+      case 'authenticationCodeTypeCall':
+        return '验证码将通过电话语音播报';
+      case 'authenticationCodeTypeFlashCall':
+        return '请接听来电，输入来电显示号码的后几位';
+      case 'authenticationCodeTypeFragment':
+        return '验证码已发送到 Fragment';
+      default:
+        return '验证码已发送';
+    }
+  }
+
+  Future<void> setPhone(String phone) async {
+    await invokeChecked('setAuthenticationPhoneNumber', {
+      'phone_number': phone,
+      'settings': {
+        '@type': 'phoneNumberAuthenticationSettings',
+        'allow_flash_call': false,
+        'is_current_phone_number': true,
+        'allow_sms_retriever_api': false,
+      },
+    });
+  }
+
+  Future<void> checkCode(String code) async {
+    await invokeChecked('checkAuthenticationCode', {'code': code});
+  }
+
+  Future<void> resendCode() async {
+    await invokeChecked('resendAuthenticationCode', null, const Duration(seconds: 15));
+  }
+
+  Future<void> checkPassword(String password) async {
+    await invokeChecked('checkAuthenticationPassword', {'password': password});
+  }
+
+  /// 演示模式扫码页展示的二维码内容（真实模式由 TDLib 下发 tg://login?token=...）
+  static const String demoQrLink =
+      'tg://login?token=TmFnaWdyYW1fRGVtb19RckxvZ2luX1Rva2VuXzIwMjYxMjI0';
+
+  /// 请求扫码登录（需在 wait_phone 状态下调用；演示模式直接模拟下发二维码）。
+  ///
+  /// TDLib 随后会推送 `authorizationStateWaitOtherDeviceConfirmation`，其 `link` 字段即
+  /// 二维码内容；二维码过期时 TDLib 会再次推送同类型 update 带来新链接。手机端确认后
+  /// 授权状态直接变为 `authorizationStateReady`，走和手机号登录相同的 _onReady 流程。
+  Future<void> requestQrLogin() async {
+    qrMode = true;
+    qrLink = '';
+    lastError = null;
+    notifyListeners();
+    _core.log('request qr login demo=$demo state=$authState');
+    if (demo) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (_disposed || !qrMode) return;
+      authState = 'wait_other';
+      qrLink = demoQrLink;
+      _core.log('demo qr link ready');
+      notifyListeners();
+      return;
+    }
+    try {
+      await invokeChecked('requestQrCodeAuthentication', {'other_user_ids': <int>[]}, const Duration(seconds: 20));
+      notifyListeners();
+    } catch (e) {
+      qrMode = false;
+      qrLink = '';
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 演示模式：模拟手机端扫码并确认，直接进入已登录状态（会话数据已预先种好）。
+  void confirmDemoQrLogin() {
+    if (!demo || !qrMode) return;
+    qrMode = false;
+    qrLink = '';
+    lastError = null;
+    authState = 'ready';
+    _core.log('demo qr confirmed -> ready');
+    notifyListeners();
+  }
+
+  /// 演示模式：从扫码页返回手机号登录。
+  void cancelDemoQrLogin() {
+    if (!demo || !qrMode) return;
+    qrMode = false;
+    qrLink = '';
+    authState = 'wait_phone';
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    try {
+      await invoke('logOut', null, const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
+  // ─────────────── chats / messages ───────────────
+
+  List<TgChat> sortedChats({String query = '', String filter = 'all'}) {
+    final q = query.trim().toLowerCase();
+    final list = chats.values.where((c) {
+      if (!c.inMainList) return false;
+      switch (filter) {
+        case 'unread':
+          if (c.unreadCount <= 0) return false;
+          break;
+        case 'private':
+          if (!c.isPrivate) return false;
+          break;
+        case 'group':
+          if (!c.isGroup) return false;
+          break;
+        case 'channel':
+          if (!c.isChannel) return false;
+          break;
+        default:
+          break;
+      }
+      if (q.isNotEmpty && !c.title.toLowerCase().contains(q)) return false;
+      return true;
+    }).toList();
+    list.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      if (a.order != b.order) return b.order.compareTo(a.order);
+      return b.lastDate.compareTo(a.lastDate);
+    });
+    return list;
+  }
+
+  List<TgMessage> messagesOf(int chatId) => messages[chatId] ?? const [];
+
+  Future<void> openChat(int chatId) async {
+    if (demo) return;
+    try {
+      final res = await invokeChecked('getChatHistory', {
+        'chat_id': chatId,
+        'from_message_id': 0,
+        'offset': 0,
+        'limit': 60,
+        'only_local': false,
+      }, const Duration(seconds: 25));
+      final rawMsgs = res['messages'];
+      if (rawMsgs is List) {
+        for (final raw in rawMsgs.reversed) {
+          if (raw is Map) {
+            _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+          }
+        }
+      }
+      final chat = chats[chatId];
+      final list = messages[chatId];
+      if (chat != null && list != null && list.isNotEmpty) {
+        final ids = list.where((m) => !m.isOutgoing).map((m) => m.id).take(40).toList();
+        if (ids.isNotEmpty) {
+          // 标记已读；老版本 TDLib 可能没有该方法，忽略失败
+          unawaited(invoke('viewMessages', {
+            'chat_id': chatId,
+            'message_ids': ids,
+            'force_read': true,
+          }, const Duration(seconds: 8)).then((_) {}, onError: (_) {}));
+        }
+        chat.unreadCount = 0;
+      }
+      notifyListeners();
+    } catch (e) {
+      lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  // ─────────────── media: photos ───────────────
+
+  /// 下载图片消息的最佳尺寸到本地并写回 [TgMessage.photoPath]。
+  /// TDLib 的 downloadFile(synchronous=true) 会等下载完成后才返回 file 对象。
+  Future<void> downloadPhoto(TgMessage m) async {
+    if (!m.isPhoto || m.photoFileId <= 0 || m.photoLoading) return;
+    if (m.photoPath.isNotEmpty && File(m.photoPath).existsSync()) return;
+    m.photoLoading = true;
+    m.photoError = null;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (m.photoPath.isEmpty || !File(m.photoPath).existsSync()) {
+          m.photoError = '演示图片文件不存在';
+        }
+        return;
+      }
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.photoFileId,
+        'priority': 16,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 120));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        m.photoPath = path;
+      } else {
+        m.photoError = '图片下载未完成';
+      }
+    } catch (e) {
+      m.photoError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      m.photoLoading = false;
+      notifyListeners();
+    }
+  }
+
+  // ─────────────── media: documents ───────────────
+
+  /// 下载文件消息到本地并写回 [TgMessage.docPath]；不会自动触发，由用户点「下载」调用。
+  Future<void> downloadDocument(TgMessage m) async {
+    if (!m.isDocument || m.docFileId <= 0 || m.docLoading) return;
+    if (m.docPath.isNotEmpty && File(m.docPath).existsSync()) return;
+    m.docLoading = true;
+    m.docError = null;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        final dir = Directory('${demoDataDir.isEmpty ? Directory.systemTemp.path : demoDataDir}${Platform.pathSeparator}demo');
+        dir.createSync(recursive: true);
+        final safeName = m.docName.trim().isEmpty ? 'demo_document.bin' : m.docName.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+        final file = File('${dir.path}${Platform.pathSeparator}$safeName');
+        file.writeAsStringSync(
+          '这是演示模式生成的占位文件，用来验证文件消息的下载与打开流程。\n文件名：$safeName\n',
+          flush: true,
+        );
+        m.docPath = file.path;
+        return;
+      }
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.docFileId,
+        'priority': 16,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 180));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        m.docPath = path;
+      } else {
+        m.docError = '文件下载未完成';
+      }
+    } catch (e) {
+      m.docError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      m.docLoading = false;
+      notifyListeners();
+    }
+  }
+
+  // ─────────────── media: voice / video / sticker ───────────────
+
+  /// 下载语音消息到本地并写回 [TgMessage.voicePath]；由用户点「下载」调用。
+  Future<void> downloadVoice(TgMessage m) async {
+    if (!m.isVoice || m.voiceFileId <= 0 || m.voiceLoading) return;
+    if (m.voicePath.isNotEmpty && File(m.voicePath).existsSync()) return;
+    m.voiceLoading = true;
+    m.voiceError = null;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (demoVoicePath.isNotEmpty && File(demoVoicePath).existsSync()) {
+          m.voicePath = demoVoicePath;
+        } else {
+          final dir = Directory('${demoDataDir.isEmpty ? Directory.systemTemp.path : demoDataDir}${Platform.pathSeparator}demo')
+            ..createSync(recursive: true);
+          final file = File('${dir.path}${Platform.pathSeparator}demo_voice.wav')
+            ..writeAsStringSync('demo voice placeholder', flush: true);
+          m.voicePath = file.path;
+        }
+        return;
+      }
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.voiceFileId,
+        'priority': 16,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 120));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        m.voicePath = path;
+      } else {
+        m.voiceError = '语音下载未完成';
+      }
+    } catch (e) {
+      m.voiceError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      m.voiceLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// 下载视频消息到本地并写回 [TgMessage.videoPath]；由用户点「下载」调用。
+  Future<void> downloadVideo(TgMessage m) async {
+    if (!m.isVideo || m.videoFileId <= 0 || m.videoLoading) return;
+    if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) return;
+    m.videoLoading = true;
+    m.videoError = null;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final dir = Directory('${demoDataDir.isEmpty ? Directory.systemTemp.path : demoDataDir}${Platform.pathSeparator}demo')
+          ..createSync(recursive: true);
+        final safeName = m.videoName.trim().isEmpty ? 'demo_video.mp4' : m.videoName.trim().replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+        final file = File('${dir.path}${Platform.pathSeparator}$safeName');
+        file.writeAsStringSync('这是演示模式生成的占位视频文件，用来验证视频消息的下载流程。\n文件名：$safeName\n', flush: true);
+        m.videoPath = file.path;
+        return;
+      }
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.videoFileId,
+        'priority': 16,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 240));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        m.videoPath = path;
+      } else {
+        m.videoError = '视频下载未完成';
+      }
+    } catch (e) {
+      m.videoError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      m.videoLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// 下载贴纸缩略图（webp/png）到本地并写回 [TgMessage.stickerPath]；进入会话时自动触发。
+  Future<void> downloadSticker(TgMessage m) async {
+    if (!m.isSticker || m.stickerFileId <= 0 || m.stickerLoading) return;
+    if (m.stickerPath.isNotEmpty && File(m.stickerPath).existsSync()) return;
+    m.stickerLoading = true;
+    m.stickerError = null;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (demoStickerPath.isNotEmpty && File(demoStickerPath).existsSync()) {
+          m.stickerPath = demoStickerPath;
+        } else {
+          m.stickerError = '演示贴纸文件不存在';
+        }
+        return;
+      }
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.stickerFileId,
+        'priority': 16,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 120));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        m.stickerPath = path;
+      } else {
+        m.stickerError = '贴纸下载未完成';
+      }
+    } catch (e) {
+      m.stickerError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      m.stickerLoading = false;
+      notifyListeners();
+    }
+  }
+
+  // ─────────────── channel timeline ───────────────
+
+  /// 聚合已加入频道的最近帖子，按时间倒序（首页，一次性加载）。
+  Future<List<TimelinePost>> fetchTimeline({int perChannel = 12, int limit = 40}) async {
+    final slice = await fetchTimelineSlice(perChannel: perChannel, limit: limit);
+    return slice.posts;
+  }
+
+  /// 分页拉取频道 Timeline：
+  /// - [cursors] 记录每个频道上次加载到的最旧消息 id（没有记录表示该频道从头开始）；
+  /// - 返回本页帖子、更新后的游标，以及已经确认没有更早帖子的频道集合；
+  /// - 真实模式对每个频道调用 getChatHistory(from_message_id=cursor, offset=0, limit=perChannel)；
+  /// - 演示模式首次调用返回全部帖子，之后返回空页并标记所有频道已到底。
+  Future<TimelineSlice> fetchTimelineSlice({
+    Map<int, int> cursors = const {},
+    int perChannel = 12,
+    int limit = 40,
+  }) async {
+    final posts = <TimelinePost>[];
+    final next = <int, int>{...cursors};
+    final exhausted = <int>{};
+
+    if (demo) {
+      for (final c in chats.values.where((c) => c.isChannel)) {
+        if (cursors.containsKey(c.id)) {
+          exhausted.add(c.id);
+          continue;
+        }
+        for (final m in messagesOf(c.id)) {
+          posts.add(TimelinePost(chatId: c.id, chatTitle: c.title, message: m));
+        }
+        next[c.id] = 0; // 只要出现游标就表示该频道在演示模式下已经全部取过
+      }
+      posts.sort((a, b) => b.message.date.compareTo(a.message.date));
+      return TimelineSlice(posts: posts.take(limit).toList(), cursors: next, exhausted: exhausted);
+    }
+
+    final channelList = chats.values.where((c) => c.isChannel && c.inMainList).toList()
+      ..sort((a, b) => b.lastDate.compareTo(a.lastDate));
+    for (final c in channelList.take(12)) {
+      if (exhausted.contains(c.id)) continue;
+      try {
+        final res = await invokeChecked('getChatHistory', {
+          'chat_id': c.id,
+          'from_message_id': cursors[c.id] ?? 0,
+          'offset': 0,
+          'limit': perChannel,
+          'only_local': false,
+        }, const Duration(seconds: 20));
+        final rawMsgs = res['messages'];
+        if (rawMsgs is! List || rawMsgs.isEmpty) {
+          exhausted.add(c.id);
+          continue;
+        }
+        var oldestId = 0;
+        for (final raw in rawMsgs) {
+          if (raw is! Map) continue;
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          if (oldestId == 0 || (m.id > 0 && m.id < oldestId)) oldestId = m.id;
+          if (m.translatableText.trim().isEmpty) continue;
+          posts.add(TimelinePost(chatId: c.id, chatTitle: c.title, message: m));
+        }
+        if (oldestId == 0) {
+          exhausted.add(c.id);
+        } else {
+          next[c.id] = oldestId;
+        }
+      } catch (_) {
+        // 单个频道拉取失败不影响其它频道；不推进它的游标，下次还可以重试
+      }
+    }
+    posts.sort((a, b) => b.message.date.compareTo(a.message.date));
+    return TimelineSlice(posts: posts.take(limit).toList(), cursors: next, exhausted: exhausted);
+  }
+
+  Future<void> sendText(int chatId, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    if (demo) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final m = TgMessage(id: now, chatId: chatId, isOutgoing: true, date: now, text: trimmed);
+      messages.putIfAbsent(chatId, () => []).add(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = trimmed;
+        c.lastDate = now;
+      }
+      notifyListeners();
+      return;
+    }
+    final resp = await invokeChecked('sendMessage', {
+      'chat_id': chatId,
+      'input_message_content': {
+        '@type': 'inputMessageText',
+        'text': {'@type': 'formattedText', 'text': trimmed, 'entities': []},
+      },
+    }, const Duration(seconds: 25));
+    if (resp['@type'] == 'message') {
+      final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
+      _upsertMessage(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = m.date;
+      }
+      notifyListeners();
+    }
+  }
+
+  void _upsertMessage(TgMessage m) {
+    final list = messages.putIfAbsent(m.chatId, () => []);
+    final idx = list.indexWhere((x) => x.id == m.id);
+    if (idx >= 0) {
+      final old = list[idx];
+      if (old.translation != null) m.translation = old.translation;
+      if (m.photoPath.isEmpty && old.photoPath.isNotEmpty) m.photoPath = old.photoPath;
+      if (m.docPath.isEmpty && old.docPath.isNotEmpty) m.docPath = old.docPath;
+      if (m.voicePath.isEmpty && old.voicePath.isNotEmpty) m.voicePath = old.voicePath;
+      if (m.videoPath.isEmpty && old.videoPath.isNotEmpty) m.videoPath = old.videoPath;
+      if (m.stickerPath.isEmpty && old.stickerPath.isNotEmpty) m.stickerPath = old.stickerPath;
+      list[idx] = m;
+    } else {
+      list.add(m);
+      list.sort((a, b) => a.id.compareTo(b.id));
+    }
+  }
+
+  void _replaceMessage(int chatId, int oldId, TgMessage fresh) {
+    final list = messages.putIfAbsent(chatId, () => []);
+    final i = list.indexWhere((x) => x.id == oldId);
+    if (i >= 0) {
+      fresh.translation = list[i].translation;
+      list[i] = fresh;
+      list.sort((a, b) => a.id.compareTo(b.id));
+    } else {
+      _upsertMessage(fresh);
+    }
+  }
+
+  // ─────────────── privacy check ───────────────
+
+  static const privacyDefs = <List<String>>[
+    ['userPrivacySettingShowPhoneNumber', '手机号可见性', '谁能看到你的手机号'],
+    ['userPrivacySettingShowStatus', '最后上线时间', '谁能看到你的在线状态'],
+    ['userPrivacySettingShowProfilePhoto', '头像可见性', '谁能看到你的头像'],
+    ['userPrivacySettingAllowCalls', '语音与视频通话', '谁可以给你打 Telegram 电话'],
+    ['userPrivacySettingAllowFindingByPhoneNumber', '通过手机号找到我', '别人能否凭手机号搜到你'],
+  ];
+
+  Future<List<PrivacyCheckItem>> fetchPrivacyChecks() async {
+    final out = <PrivacyCheckItem>[];
+    for (final d in privacyDefs) {
+      if (demo) {
+        const demoStates = ['所有人', '联系人', '所有人', '联系人', '不允许'];
+        final idx = privacyDefs.indexOf(d);
+        final label = idx >= 0 && idx < demoStates.length ? demoStates[idx] : '所有人';
+        out.add(PrivacyCheckItem(setting: d[0], label: d[1], desc: d[2], current: label, supported: true, isPublic: label == '所有人'));
+        continue;
+      }
+      try {
+        final res = await invokeChecked('getUserPrivacySettingRules', {
+          'setting': {'@type': d[0]},
+        }, const Duration(seconds: 15));
+        final rules = (res['rules'] is List) ? (res['rules'] as List) : const [];
+        final types = rules.whereType<Map>().map((e) => e['@type']?.toString() ?? '').toList();
+        final isPublic = types.contains('userPrivacySettingRuleAllowAll');
+        out.add(PrivacyCheckItem(
+          setting: d[0],
+          label: d[1],
+          desc: d[2],
+          current: _ruleLabel(types),
+          supported: true,
+          isPublic: isPublic,
+        ));
+      } catch (_) {
+        out.add(PrivacyCheckItem(setting: d[0], label: d[1], desc: d[2], current: '不支持查询', supported: false, isPublic: false));
+      }
+    }
+    return out;
+  }
+
+  String _ruleLabel(List<String> types) {
+    if (types.isEmpty) return '未知';
+    if (types.contains('userPrivacySettingRuleAllowAll')) return '所有人';
+    if (types.contains('userPrivacySettingRuleAllowContacts')) return '联系人';
+    if (types.contains('userPrivacySettingRuleRestrictAll')) return '不允许';
+    if (types.contains('userPrivacySettingRuleAllowUsers')) return '指定用户';
+    if (types.contains('userPrivacySettingRuleAllowChatMembers')) return '指定群成员';
+    if (types.contains('userPrivacySettingRuleRestrictContacts')) return '非联系人';
+    return '自定义';
+  }
+
+  Future<void> setPrivacyRule(String setting, String ruleType) async {
+    if (demo) return;
+    await invokeChecked('setUserPrivacySettingRules', {
+      'setting': {'@type': setting},
+      'rules': {
+        '@type': 'userPrivacySettingRules',
+        'rules': [
+          {'@type': ruleType},
+        ],
+      },
+    }, const Duration(seconds: 15));
+  }
+
+  // ─────────────── demo（仅 TELEGRAM_DEMO=1 时用于界面自检/截图） ───────────────
+
+  /// variant 0 = 主示例账号（Alice 等 6 个会话）；variant 1 = 「工作号」示例账号（Bob 等 3 个会话）
+  /// loginPreview = true 时保留种子数据但先停在登录页（手机号步骤），用于演示/验证扫码登录界面。
+  void initDemo({int variant = 0, bool loginPreview = false}) {
+    demo = true;
+    authState = 'ready';
+    connectionState = 'connectionStateReady';
+    meName = variant == 0 ? 'Rinagi' : '工作号 · Rinagi';
+    mePhone = variant == 0 ? '+86 138****0000' : '+86 139****0001';
+    tdVersion = '1.8.72 (demo)';
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    void seed(TgChat chat, List<TgMessage> msgs) {
+      chats[chat.id] = chat;
+      messages[chat.id] = msgs;
+      if (msgs.isNotEmpty) {
+        final last = msgs.reduce((a, b) => a.date >= b.date ? a : b);
+        chat.lastText = last.text;
+        chat.lastDate = last.date;
+        chat.lastMessageId = last.id;
+      }
+    }
+
+    if (variant == 1) {
+      // 「工作号」示例账号：只放自己的工作会话，不与主账号混在一起
+      seed(
+        TgChat(id: 11, title: 'Bob', type: 'private', order: 5000, unreadCount: 1),
+        [
+          TgMessage(id: 1101, chatId: 11, isOutgoing: false, date: now - 2400, text: 'Did you get the design doc I sent?'),
+          TgMessage(id: 1102, chatId: 11, isOutgoing: true, date: now - 2200, text: '刚发你邮箱了，附件是 v2 版。'),
+          TgMessage(id: 1103, chatId: 11, isOutgoing: false, date: now - 1500, text: 'Got it, thanks!'),
+        ],
+      );
+      seed(
+        TgChat(id: 12, title: '设计评审组', type: 'group', order: 4000, unreadCount: 3),
+        [
+          TgMessage(id: 1201, chatId: 12, isOutgoing: false, date: now - 5400, text: '本周设计评审改到周四下午 3 点，会议室 B。'),
+          TgMessage(id: 1202, chatId: 12, isOutgoing: true, date: now - 5200, text: '收到，我把多账号切换的稿子也带上。'),
+          TgMessage(id: 1203, chatId: 12, isOutgoing: false, date: now - 5000, text: '记得把新版图标一起带过去。'),
+        ],
+      );
+      seed(
+        TgChat(id: 13, title: 'Rust 周刊', type: 'channel', order: 3000),
+        [
+          TgMessage(id: 1301, chatId: 13, isOutgoing: false, date: now - 9000, text: '本周 Rust 生态：Tauri 2 稳定版发布，桌面应用选择更多了。'),
+          TgMessage(id: 1302, chatId: 13, isOutgoing: false, date: now - 8000, text: 'Cargo 1.101 预告：并行前端构建进入测试。'),
+        ],
+      );
+      notifyListeners();
+      return;
+    }
+
+    seed(
+      TgChat(id: 1, title: 'Alice', type: 'private', order: 5000, unreadCount: 2),
+      [
+        TgMessage(id: 101, chatId: 1, isOutgoing: false, date: now - 3600, text: 'Hey! Have you tried the new Rust + Flutter Nagigram client?'),
+        TgMessage(id: 102, chatId: 1, isOutgoing: true, date: now - 3500, text: '刚刚把骨架搭好，正在接 TDLib。'),
+        TgMessage(id: 103, chatId: 1, isOutgoing: false, date: now - 1800, text: 'Looks great! Can it translate messages?'),
+        TgMessage(
+          id: 105,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 900,
+          text: '[文件] Rust-Flutter-架构笔记.pdf',
+          isDocument: true,
+          docFileId: 9901,
+          docName: 'Rust-Flutter-架构笔记.pdf',
+          docSize: 1245184,
+        ),
+        TgMessage(id: 104, chatId: 1, isOutgoing: false, date: now - 600, text: '这个翻译按钮好用的话我就长期用了。'),
+        TgMessage(
+          id: 106,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 300,
+          text: '[语音]',
+          isVoice: true,
+          voiceFileId: 9902,
+          voiceDuration: 6,
+          voiceSize: 1059144,
+        ),
+      ],
+    );
+    seed(
+      TgChat(id: 2, title: 'Flutter 中文社区', type: 'group', order: 4000, unreadCount: 5),
+      [
+        TgMessage(id: 201, chatId: 2, isOutgoing: false, date: now - 7200, text: '欢迎加入 Flutter 中文社区，本周六有线上分享：TDLib 从 0 到 1。'),
+        TgMessage(id: 202, chatId: 2, isOutgoing: false, date: now - 7100, text: '🔥 代开发票 低价代办 加微信 abc123（示例广告，可在设置里添加“代开发票”关键词测试广告过滤）'),
+        TgMessage(id: 203, chatId: 2, isOutgoing: false, date: now - 7000, text: 'Rust FFI + Flutter 的组合在桌面端确实很稳。'),
+        TgMessage(id: 204, chatId: 2, isOutgoing: true, date: now - 6900, text: '收到，周六见。'),
+        TgMessage(
+          id: 205,
+          chatId: 2,
+          isOutgoing: false,
+          date: now - 6800,
+          text: '[贴纸]',
+          isSticker: true,
+          stickerFileId: 9903,
+          stickerEmoji: '🐱',
+        ),
+      ],
+    );
+    seed(
+      TgChat(id: 3, title: 'Telegram 官方频道', type: 'channel', order: 3000, unreadCount: 1),
+      [
+        TgMessage(id: 301, chatId: 3, isOutgoing: false, date: now - 86400, text: 'Telegram 客户端更新：新的隐私设置与会话分组体验。'),
+        TgMessage(id: 302, chatId: 3, isOutgoing: false, date: now - 86000, text: 'Channels can now publish richer media posts with faster loading.'),
+        TgMessage(
+          id: 303,
+          chatId: 3,
+          isOutgoing: false,
+          date: now - 85000,
+          text: '[图片] 傍晚的山间小屋',
+          caption: '傍晚的山间小屋，分享给大家',
+          isPhoto: true,
+          photoPath: demoPhotoPath,
+        ),
+        TgMessage(
+          id: 304,
+          chatId: 3,
+          isOutgoing: false,
+          date: now - 84000,
+          text: '[视频] 新版本功能速览',
+          caption: '新版本功能速览：多账号切换与语音、视频、贴纸消息。',
+          isVideo: true,
+          videoFileId: 9904,
+          videoName: 'Telegram-新版本功能速览.mp4',
+          videoSize: 8388608,
+          videoDuration: 42,
+        ),
+      ],
+    );
+    seed(
+      TgChat(id: 6, title: 'Rust 日报', type: 'channel', order: 2500),
+      [
+        TgMessage(id: 601, chatId: 6, isOutgoing: false, date: now - 90000, text: 'Rust 1.100 发布：编译速度与错误提示继续改进。'),
+        TgMessage(id: 602, chatId: 6, isOutgoing: false, date: now - 4000, text: 'Rust + Flutter 桌面开发实践：用零依赖 FFI 把核心逻辑放到 Rust 里。'),
+      ],
+    );
+    seed(
+      TgChat(id: 4, title: '妈妈', type: 'private', order: 2000),
+      [
+        TgMessage(id: 401, chatId: 4, isOutgoing: false, date: now - 172800, text: '晚饭吃了吗？早点休息。'),
+        TgMessage(id: 402, chatId: 4, isOutgoing: true, date: now - 171000, text: '吃了，马上就睡～'),
+      ],
+    );
+    seed(
+      TgChat(id: 5, title: '收藏夹', type: 'private', order: 1000),
+      [
+        TgMessage(id: 501, chatId: 5, isOutgoing: true, date: now - 259200, text: 'Saved Messages：把想收藏的链接先丢到这里。'),
+      ],
+    );
+    if (loginPreview) {
+      authState = 'wait_phone';
+    }
+    notifyListeners();
+  }
+}

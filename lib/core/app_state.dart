@@ -1,0 +1,488 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel, rootBundle;
+
+import 'direct_proxy.dart';
+import 'rust_core.dart';
+import 'td_account.dart';
+import 'translator.dart';
+
+/// 应用级状态：Rust 核心 + 配置 + 多账号（每个账号一个 TdAccount / TDLib client）。
+class AppState extends ChangeNotifier {
+  AppState._(this.core, this.dataDir, this.config);
+
+  final RustCore core;
+  final String dataDir;
+  final Map<String, String> config;
+
+  /// 已添加的账号（顺序即切换列表顺序），持久化在 config 的 account_keys。
+  final List<TdAccount> accounts = [];
+
+  /// 免代理直连控制器（内置 MTProxy：自动取公开节点 → testProxy 测速 → addProxy 应用）。
+  late final DirectConnectController direct;
+
+  /// 不在账号列表里的临时 TDLib client（仅用于 testProxy 测速，见 DirectConnectController）。
+  final List<TdAccount> _probes = [];
+
+  /// 当前激活账号的 key，持久化在 config 的 active_account。
+  String activeKey = 'main';
+
+  /// editApi() 期间记住正在改凭据的账号 key，applyApi() 时用它重建。
+  String _apiEditKey = '';
+
+  bool booting = true;
+  bool demo = false;
+
+  /// 当前账号（activeKey 对应的 TdAccount）。
+  TdAccount? get account {
+    if (accounts.isEmpty) return null;
+    for (final a in accounts) {
+      if (a.key == activeKey) return a;
+    }
+    return accounts.first;
+  }
+
+  // ─────────────── boot ───────────────
+
+  static const MethodChannel _platformChannel = MethodChannel('nagigram/platform');
+
+  /// 各平台默认数据目录：
+  /// Windows %LOCALAPPDATA%、Linux XDG_DATA_HOME（默认 ~/.local/share）、Android 应用 files 目录。
+  static String defaultDataDir(String name, {String? androidFilesDir}) {
+    final sep = Platform.pathSeparator;
+    if (Platform.isWindows) {
+      final base = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
+      return '$base$sep$name';
+    }
+    if (Platform.isAndroid) {
+      final base = (androidFilesDir != null && androidFilesDir.isNotEmpty)
+          ? androidFilesDir
+          : '${Directory.systemTemp.parent.path}${sep}files';
+      return '$base$sep$name';
+    }
+    final xdg = Platform.environment['XDG_DATA_HOME'];
+    final home = Platform.environment['HOME'] ?? Directory.current.path;
+    final share = 'share';
+    final base = (xdg != null && xdg.trim().isNotEmpty) ? xdg.trim() : '$home$sep.local$sep$share';
+    return '$base$sep$name';
+  }
+
+  static Future<AppState> boot() async {
+    final env = Platform.environment;
+    // NAGIGRAM_DEMO=1 演示主界面；NAGIGRAM_DEMO=qr 停在登录页用于预览扫码登录；旧变量 TELEGRAM_DEMO 兼容
+    final demoEnv = (env['NAGIGRAM_DEMO'] ?? env['RINAGIGRAM_DEMO'] ?? env['TELEGRAM_DEMO'] ?? '').trim();
+    final isDemo = demoEnv == '1' || demoEnv == 'qr';
+    final demoQrPreview = demoEnv == 'qr';
+    final envDir = env['TG_DATA_DIR'];
+    final defaultName = isDemo ? 'NagigramDemo' : 'Nagigram';
+    String? androidFilesDir;
+    String? androidLibDir;
+    if (Platform.isAndroid) {
+      try {
+        androidFilesDir = await _platformChannel.invokeMethod<String>('filesDir');
+        androidLibDir = await _platformChannel.invokeMethod<String>('nativeLibraryDir');
+      } catch (_) {}
+    }
+    final dataDir = (envDir != null && envDir.trim().isNotEmpty)
+        ? envDir.trim()
+        : defaultDataDir(defaultName, androidFilesDir: androidFilesDir);
+    final core = RustCore.load();
+    if (androidLibDir != null && androidLibDir.isNotEmpty) {
+      core.setLibDir(androidLibDir);
+    }
+    final rc = core.init(dataDir);
+    if (rc != 0) {
+      throw StateError('telegram_core 初始化失败（错误码 $rc）');
+    }
+    final state = AppState._(core, dataDir, core.getConfig());
+    state.demo = isDemo;
+    state.direct = DirectConnectController(state);
+    core.startPolling(state._onCoreEvent);
+    if (state.demo) {
+      if (state.config['adblock_rules'] == null) {
+        state.setSetting('adblock_rules', '代开发票\n加微信');
+        state.setSetting('adblock_enabled', 'true');
+      }
+      if (state.config['target_lang'] == null) {
+        state.setSetting('target_lang', 'zh-CN');
+      }
+      final keys = state._savedKeys();
+      for (final k in keys) {
+        final acc = TdAccount(core)..key = k;
+        acc.demoDataDir = dataDir;
+        acc.initDemo(variant: k == 'main' ? 0 : 1, loginPreview: demoQrPreview && k == 'main');
+        if (k == 'main') {
+          await _prepareDemoAssets(acc, dataDir);
+        }
+        state._attachAccount(acc);
+      }
+      state._restoreActiveKey(keys);
+      state._persistAccounts();
+    } else if (state.hasApi) {
+      final keys = state._savedKeys();
+      for (final k in keys) {
+        state.activeKey = k;
+        state._startAccount(k);
+      }
+      state._restoreActiveKey(keys);
+      state._persistAccounts();
+    }
+    state.booting = false;
+    core.log('boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}');
+    return state;
+  }
+
+  List<String> _savedKeys() {
+    final raw = config['account_keys'] ?? '';
+    final keys = raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (keys.isEmpty) return ['main'];
+    return keys;
+  }
+
+  void _restoreActiveKey(List<String> keys) {
+    final saved = config['active_account'];
+    activeKey = (saved != null && keys.contains(saved)) ? saved : keys.first;
+  }
+
+  void _persistAccounts() {
+    setSetting('account_keys', accounts.map((a) => a.key).join(','));
+    setSetting('active_account', activeKey);
+  }
+
+  void _onCoreEvent(int handle, Map<String, dynamic> data) {
+    for (final acc in accounts) {
+      if (acc.handle == handle) {
+        acc.handleEvent(data);
+        return;
+      }
+    }
+    for (final probe in _probes) {
+      if (probe.handle == handle) {
+        probe.handleEvent(data);
+        return;
+      }
+    }
+  }
+
+  /// 注册免代理测速用的临时 TDLib client，让它的事件也能被分发。
+  void registerProbe(TdAccount probe) {
+    _probes.add(probe);
+  }
+
+  /// 演示模式：把打包进 assets 的示例素材（图片 / 贴纸 / 语音）写到数据目录，
+/// 让图片、贴纸、语音消息都走真实的本地文件渲染 / 播放路径。
+  static Future<void> _prepareDemoAssets(TdAccount acc, String dataDir) async {
+    final outDir = Directory('$dataDir${Platform.pathSeparator}demo');
+    try {
+      outDir.createSync(recursive: true);
+    } catch (_) {}
+    Future<String> copyAsset(String asset, String name) async {
+      try {
+        final data = await rootBundle.load(asset);
+        final file = File('${outDir.path}${Platform.pathSeparator}$name');
+        file.writeAsBytesSync(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+        return file.path;
+      } catch (_) {
+        return '';
+      }
+    }
+
+    final photo = await copyAsset('assets/demo_photo.jpg', 'demo_photo.jpg');
+    if (photo.isNotEmpty) {
+      acc.demoPhotoPath = photo;
+      for (final m in acc.messagesOf(3)) {
+        if (m.isPhoto) {
+          m.photoPath = photo;
+          break;
+        }
+      }
+    }
+    final sticker = await copyAsset('assets/demo_sticker.png', 'demo_sticker.png');
+    if (sticker.isNotEmpty) {
+      acc.demoStickerPath = sticker;
+      for (final list in acc.messages.values) {
+        for (final m in list) {
+          if (m.isSticker && m.stickerPath.isEmpty) m.stickerPath = sticker;
+        }
+      }
+    }
+    final voice = await copyAsset('assets/demo_voice.wav', 'demo_voice.wav');
+    if (voice.isNotEmpty) acc.demoVoicePath = voice;
+  }
+
+  void _attachAccount(TdAccount acc) {
+    accounts.add(acc);
+    acc.addListener(_onAccountChanged);
+  }
+
+  void _onAccountChanged() {
+    direct.maybeApplyOnReady();
+    notifyListeners();
+  }
+
+  /// 把账号从内存里摘掉并销毁底层 TDLib client（不删除本地数据）。
+  Future<void> _disposeAccount(TdAccount acc) async {
+    acc.removeListener(_onAccountChanged);
+    accounts.remove(acc);
+    acc.disposeAccount();
+    notifyListeners();
+  }
+
+  /// 用配置里的 api 凭据启动一个账号（真实模式）。
+  TdAccount _startAccount(String key) {
+    final acc = TdAccount(core)..key = key;
+    _attachAccount(acc);
+    acc.start(apiId, apiHash, key);
+    if (acc.handle <= 0) {
+      acc.setInitError(core.lastError());
+    } else if (direct.enabled && direct.best != null) {
+      unawaited(direct.applyCachedToAccount(acc));
+    }
+    notifyListeners();
+    return acc;
+  }
+
+  Future<void> _createAccount([String? key]) async {
+    if (!hasApi) return;
+    final k = key ?? activeKey;
+    activeKey = k;
+    _startAccount(k);
+    if (!_savedKeys().contains(k)) {
+      _persistAccounts();
+    } else {
+      setSetting('active_account', activeKey);
+    }
+    notifyListeners();
+  }
+
+  String _nextKey() {
+    var n = 2;
+    while (true) {
+      final k = 'acc$n';
+      if (!accounts.any((a) => a.key == k)) return k;
+      n++;
+    }
+  }
+
+  // ─────────────── 多账号 ───────────────
+
+  /// 切换当前账号（界面按 activeKey 重建当前账号的数据页）。
+  void switchAccount(String key) {
+    if (key == activeKey) return;
+    var found = false;
+    for (final a in accounts) {
+      if (a.key == key) found = true;
+    }
+    if (!found) return;
+    activeKey = key;
+    _apiEditKey = '';
+    setSetting('active_account', key);
+    core.log('switch account $key');
+    notifyListeners();
+  }
+
+  /// 添加账号：演示模式直接以「工作号」示例数据登录；真实模式新建一个 TDLib client 并切到登录页。
+  Future<void> addAccount() async {
+    final key = _nextKey();
+    if (demo) {
+      final acc = TdAccount(core)..key = key;
+      acc.demoDataDir = dataDir;
+      acc.initDemo(variant: 1);
+      _attachAccount(acc);
+      activeKey = key;
+      _apiEditKey = '';
+      _persistAccounts();
+      core.log('add demo account $key');
+      notifyListeners();
+      return;
+    }
+    if (!hasApi) return;
+    activeKey = key;
+    _apiEditKey = '';
+    _startAccount(key);
+    _persistAccounts();
+    core.log('add account $key');
+    notifyListeners();
+  }
+
+  /// 添加账号进行到一半时放弃：仅在当前账号未登录且存在其它已登录账号时可用。
+  bool get canCancelAdd {
+    final acc = account;
+    if (acc == null || acc.isReady || accounts.length <= 1) return false;
+    return accounts.any((a) => a.key != acc.key && a.isReady);
+  }
+
+  Future<void> cancelAddAccount() async {
+    final acc = account;
+    if (acc == null || acc.isReady || accounts.length <= 1) return;
+    TdAccount? fallback;
+    for (final a in accounts) {
+      if (a.key != acc.key && a.isReady) {
+        fallback = a;
+        break;
+      }
+    }
+    fallback ??= accounts.firstWhere((a) => a.key != acc.key);
+    await _disposeAccount(acc);
+    activeKey = fallback.key;
+    _persistAccounts();
+    core.log('cancel add account ${acc.key}');
+    notifyListeners();
+  }
+
+  /// 从本机移除账号（不注销服务器会话、不删本地缓存）；至少保留一个账号。
+  Future<void> removeAccount(String key) async {
+    if (accounts.length <= 1) return;
+    TdAccount? target;
+    for (final a in accounts) {
+      if (a.key == key) target = a;
+    }
+    if (target == null) return;
+    final wasActive = target.key == activeKey;
+    await _disposeAccount(target);
+    if (wasActive || account == null) {
+      activeKey = accounts.first.key;
+    }
+    _persistAccounts();
+    core.log('remove account $key');
+    notifyListeners();
+  }
+
+  // ─────────────── 登录 / 登出 ───────────────
+
+  /// 退出登录：logOut → 销毁旧 client → 新建 client（同目录数据库已登出，会回到手机号登录）。
+  Future<void> logout() async {
+    final acc = account;
+    if (acc == null || demo) return;
+    final key = acc.key;
+    await acc.logout();
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await _disposeAccount(acc);
+    await _createAccount(key);
+  }
+
+  /// 回到「填写 api_id / api_hash」步骤（不删除已有配置，仅销毁当前 client）。
+  Future<void> editApi() async {
+    final acc = account;
+    if (acc == null) return;
+    _apiEditKey = acc.key;
+    await _disposeAccount(acc);
+  }
+
+  /// api 配置更新后重建账号。
+  Future<void> applyApi(int apiIdValue, String apiHashValue) async {
+    setSetting('api_id', apiIdValue.toString());
+    setSetting('api_hash', apiHashValue.trim());
+    final key = _apiEditKey.isEmpty ? activeKey : _apiEditKey;
+    _apiEditKey = '';
+    final existing = accounts.where((a) => a.key == key).toList();
+    for (final a in existing) {
+      await _disposeAccount(a);
+    }
+    await _createAccount(key);
+  }
+
+  /// 登录页「重新开始」/ closed 状态时重建当前账号的 client。
+  Future<void> restartAccount() async {
+    final acc = account;
+    if (acc == null) return;
+    final key = acc.key;
+    await _disposeAccount(acc);
+    await _createAccount(key);
+  }
+
+  /// 登录页：改用扫码登录（TDLib requestQrCodeAuthentication）。
+  Future<void> startQrLogin() async {
+    final acc = account;
+    if (acc == null) return;
+    core.log('start qr login key=${acc.key} state=${acc.authState}');
+    await acc.requestQrLogin();
+  }
+
+  /// 登录页：从扫码登录回到手机号登录。
+  /// 真实模式下 TDLib 进入 wait_other 后无法直接回到手机号输入，重建 client 即回到 wait_phone。
+  Future<void> leaveQrLogin() async {
+    final acc = account;
+    if (acc == null) return;
+    core.log('leave qr login key=${acc.key} demo=$demo');
+    if (demo) {
+      acc.cancelDemoQrLogin();
+      return;
+    }
+    await restartAccount();
+  }
+
+  /// 演示模式：模拟手机端扫码并确认，直接进入已登录状态。
+  void confirmDemoQrLogin() {
+    final acc = account;
+    if (acc == null || !demo) return;
+    acc.confirmDemoQrLogin();
+    core.log('demo qr login confirmed');
+  }
+
+  @override
+  void dispose() {
+    core.stopPolling();
+    direct.dispose();
+    for (final probe in _probes) {
+      probe.disposeAccount();
+    }
+    _probes.clear();
+    for (final acc in accounts) {
+      acc.removeListener(_onAccountChanged);
+      acc.disposeAccount();
+    }
+    accounts.clear();
+    super.dispose();
+  }
+
+  // ─────────────── config getters ───────────────
+
+  int get apiId => int.tryParse(config['api_id'] ?? '') ?? 0;
+  String get apiHash => config['api_hash'] ?? '';
+  bool get hasApi => apiId > 0 && apiHash.isNotEmpty;
+
+  /// 某个账号上次登录用的手机号（main 兼容旧键 phone）。
+  String phoneFor(String key) => config['phone_$key'] ?? (key == 'main' ? (config['phone'] ?? '') : '');
+
+  /// system / light / dark
+  String get themeMode => config['theme_mode'] ?? 'system';
+  String get targetLang => config['target_lang'] ?? 'zh-CN';
+  bool get autoTranslate => config['auto_translate'] == 'true';
+  bool get adblockEnabled => config['adblock_enabled'] == 'true';
+  List<String> get adblockRules => (config['adblock_rules'] ?? '')
+      .split('\n')
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+  String get translateEndpoint => config['translate_endpoint'] ?? '';
+
+  void setSetting(String key, String value) {
+    final rc = core.configSet(key, value);
+    if (rc == 0) {
+      config[key] = value;
+      notifyListeners();
+    } else {
+      core.log('config_set $key failed rc=$rc');
+    }
+  }
+
+  void setBoolSetting(String key, bool value) => setSetting(key, value ? 'true' : 'false');
+
+  // ─────────────── features ───────────────
+
+  bool isBlocked(String text) {
+    if (!adblockEnabled || text.isEmpty) return false;
+    return core.adblockCheck(text);
+  }
+
+  Future<String> translate(String text) {
+    return Translator.translate(
+      text: text,
+      targetLang: targetLang,
+      endpoint: translateEndpoint,
+    );
+  }
+}

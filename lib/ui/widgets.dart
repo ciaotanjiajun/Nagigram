@@ -1,0 +1,196 @@
+import 'package:flutter/material.dart';
+
+import 'theme.dart';
+
+/// 会话/账号头像：按名字取确定性的颜色 + 首字母。
+class CircleAvatarName extends StatelessWidget {
+  const CircleAvatarName({super.key, required this.name, this.size = 48});
+
+  final String name;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final display = name.trim().isEmpty ? '?' : name.trim();
+    final initial = actualFirstRune(display);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: avatarColorFor(display), shape: BoxShape.circle),
+      child: Text(
+        initial.toUpperCase(),
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: size * 0.4,
+          fontWeight: FontWeight.w700,
+          height: 1,
+        ),
+      ),
+    );
+  }
+}
+
+String actualFirstRune(String s) {
+  if (s.isEmpty) return '?';
+  return String.fromCharCode(s.runes.first);
+}
+
+/// 设置页 / 隐私页的圆角分组卡片。
+class SectionCard extends StatelessWidget {
+  const SectionCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    required this.child,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 20, color: scheme.onPrimaryContainer),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    if (subtitle != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          subtitle!,
+                          style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (trailing != null) trailing!,
+            ],
+          ),
+          const SizedBox(height: 16),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+/// 下一阶段功能的占位页（明确标注未实现，避免误导）。
+class PlaceholderPage extends StatelessWidget {
+  const PlaceholderPage({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.desc,
+    required this.bullets,
+  });
+
+  final IconData icon;
+  final String title;
+  final String desc;
+  final List<String> bullets;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Padding(
+          padding: const EdgeInsets.all(40),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Icon(icon, size: 32, color: scheme.onPrimaryContainer),
+              ),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+                  const SizedBox(width: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: scheme.tertiaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '下一阶段',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onTertiaryContainer),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(desc, style: TextStyle(fontSize: 15, height: 1.5, color: scheme.onSurfaceVariant)),
+              const SizedBox(height: 20),
+              for (final b in bullets)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(b, style: const TextStyle(fontSize: 14, height: 1.45))),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 12),
+              Text(
+                '本页为占位说明：当前 MVP 先打通登录、会话、收发、翻译、广告过滤与隐私检测。',
+                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

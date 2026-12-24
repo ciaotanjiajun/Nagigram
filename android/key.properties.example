@@ -1,0 +1,6 @@
+# 复制本文件为 android/key.properties 后填写（勿提交真实口令与密钥路径）
+# 口令与密钥说明见 _setup/codesign/PASSWORD_ANDROID.txt（来自私有仓库 Software-Secrets）
+storePassword=<keystore 口令>
+keyPassword=<keystore 口令>
+keyAlias=android
+storeFile=/absolute/path/to/android-release.jks

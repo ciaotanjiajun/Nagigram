@@ -1,0 +1,502 @@
+/// TDLib 对象 → 界面模型的轻量封装（不引入任何第三方依赖）。
+class TgChat {
+  TgChat({
+    required this.id,
+    required this.title,
+    required this.type,
+    this.lastText = '',
+    this.lastDate = 0,
+    this.unreadCount = 0,
+    this.pinned = false,
+    this.order = 0,
+    this.inMainList = true,
+    this.lastMessageId = 0,
+  });
+
+  final int id;
+  String title;
+  /// private / group / channel / secret / unknown
+  String type;
+  String lastText;
+  int lastDate;
+  int unreadCount;
+  bool pinned;
+  int order;
+  bool inMainList;
+  int lastMessageId;
+
+  bool get isPrivate => type == 'private' || type == 'secret';
+  bool get isGroup => type == 'group';
+  bool get isChannel => type == 'channel';
+
+  String get typeLabel {
+    switch (type) {
+      case 'private':
+      case 'secret':
+        return '私聊';
+      case 'group':
+        return '群组';
+      case 'channel':
+        return '频道';
+      default:
+        return '会话';
+    }
+  }
+
+  factory TgChat.fromRaw(Map<String, dynamic> raw) {
+    final typeRaw = (raw['type'] is Map) ? Map<String, dynamic>.from(raw['type'] as Map) : <String, dynamic>{};
+    final t = typeRaw['@type'] as String? ?? '';
+    String kind = 'unknown';
+    if (t == 'chatTypePrivate' || t == 'chatTypeSecret') {
+      kind = 'private';
+    } else if (t == 'chatTypeBasicGroup') {
+      kind = 'group';
+    } else if (t == 'chatTypeSupergroup') {
+      kind = typeRaw['is_channel'] == true ? 'channel' : 'group';
+    }
+    final last = raw['last_message'];
+    String lastText = '';
+    int lastDate = 0;
+    int lastId = 0;
+    if (last is Map) {
+      lastText = messageTextFromContent(last['content'] is Map ? Map<String, dynamic>.from(last['content'] as Map) : null);
+      lastDate = (last['date'] is num) ? (last['date'] as num).toInt() : 0;
+      lastId = (last['id'] is num) ? (last['id'] as num).toInt() : 0;
+    }
+    final positions = raw['positions'] is List ? (raw['positions'] as List) : const [];
+    var inMain = positions.isEmpty; // 位置尚未下发时先按主列表处理
+    var order = 0;
+    var pinned = false;
+    for (final p in positions) {
+      if (p is Map && p['list'] is Map && (p['list'] as Map)['@type'] == 'chatListMain') {
+        inMain = true;
+        order = (p['order'] is num) ? (p['order'] as num).toInt() : 0;
+        pinned = p['is_pinned'] == true;
+      }
+    }
+    return TgChat(
+      id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
+      title: (raw['title'] as String?)?.trim().isNotEmpty == true ? raw['title'] as String : '未命名会话',
+      type: kind,
+      lastText: lastText,
+      lastDate: lastDate,
+      unreadCount: (raw['unread_count'] is num) ? (raw['unread_count'] as num).toInt() : 0,
+      pinned: pinned,
+      order: order,
+      inMainList: inMain,
+      lastMessageId: lastId,
+    );
+  }
+}
+
+class TgMessage {
+  TgMessage({
+    required this.id,
+    required this.chatId,
+    required this.isOutgoing,
+    required this.date,
+    required this.text,
+    this.caption = '',
+    this.isPhoto = false,
+    this.photoFileId = 0,
+    this.photoPath = '',
+    this.isDocument = false,
+    this.docFileId = 0,
+    this.docName = '',
+    this.docSize = 0,
+    this.docPath = '',
+    this.isVoice = false,
+    this.voiceFileId = 0,
+    this.voiceDuration = 0,
+    this.voiceSize = 0,
+    this.voicePath = '',
+    this.isVideo = false,
+    this.videoFileId = 0,
+    this.videoName = '',
+    this.videoSize = 0,
+    this.videoDuration = 0,
+    this.videoPath = '',
+    this.isSticker = false,
+    this.stickerFileId = 0,
+    this.stickerEmoji = '',
+    this.stickerPath = '',
+    this.pending = false,
+    this.failed = false,
+  });
+
+  int id;
+  int chatId;
+  bool isOutgoing;
+  int date;
+  String text;
+  bool pending;
+  bool failed;
+
+  /// 图片/文件消息的说明文字；文本消息等于正文
+  String caption;
+
+  /// messagePhoto：是否带图片、最佳尺寸对应的 TDLib file_id、本地已下载路径
+  bool isPhoto;
+  int photoFileId;
+  String photoPath;
+
+  /// 图片下载状态（运行期，不来自 TDLib）
+  bool photoLoading = false;
+  String? photoError;
+
+  /// messageDocument：是否带文件、TDLib file_id、文件名、大小（字节）、本地已下载路径
+  bool isDocument;
+  int docFileId;
+  String docName;
+  int docSize;
+  String docPath;
+
+  /// 文件下载状态（运行期，不来自 TDLib）
+  bool docLoading = false;
+  String? docError;
+
+  /// messageVoiceNote：语音消息，TDLib file_id、时长（秒）、大小（字节）、本地路径
+  bool isVoice;
+  int voiceFileId;
+  int voiceDuration;
+  int voiceSize;
+  String voicePath;
+
+  /// 语音下载状态（运行期）
+  bool voiceLoading = false;
+  String? voiceError;
+
+  /// messageVideo：视频消息，TDLib file_id、文件名、大小、时长（秒）、本地路径
+  bool isVideo;
+  int videoFileId;
+  String videoName;
+  int videoSize;
+  int videoDuration;
+  String videoPath;
+
+  /// 视频下载状态（运行期）
+  bool videoLoading = false;
+  String? videoError;
+
+  /// messageSticker：贴纸，缩略图（或贴纸本体）的 TDLib file_id、emoji、本地图片路径
+  bool isSticker;
+  int stickerFileId;
+  String stickerEmoji;
+  String stickerPath;
+
+  /// 贴纸缩略图下载状态（运行期）
+  bool stickerLoading = false;
+  String? stickerError;
+
+  /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
+  String get translatableText => (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
+
+  /// 界面侧翻译缓存（切换会话后随消息列表保留）
+  String? translation;
+  String? translationError;
+  bool translationLoading = false;
+  bool revealed = false;
+
+  factory TgMessage.fromRaw(Map<String, dynamic> raw) {
+    final content = raw['content'] is Map ? Map<String, dynamic>.from(raw['content'] as Map) : null;
+    final type = content?['@type'] as String? ?? '';
+    var isPhoto = type == 'messagePhoto';
+    var photoFileId = 0;
+    var photoPath = '';
+    var caption = '';
+    if (type == 'messageText') {
+      final t = content?['text'];
+      if (t is Map) caption = ((t['text'] as String?) ?? '').trim();
+    } else if (content != null) {
+      final c = content['caption'];
+      if (c is Map && c['text'] is String) caption = (c['text'] as String).trim();
+    }
+    if (isPhoto && content != null) {
+      final photo = content['photo'];
+      if (photo is Map && photo['sizes'] is List) {
+        Map<String, dynamic>? best;
+        var bestArea = -1;
+        for (final s in photo['sizes'] as List) {
+          if (s is! Map) continue;
+          final f = s['photo'];
+          if (f is! Map) continue;
+          final w = (s['width'] is num) ? (s['width'] as num).toInt() : 0;
+          final h = (s['height'] is num) ? (s['height'] as num).toInt() : 0;
+          final area = w * h;
+          if (area >= bestArea) {
+            bestArea = area;
+            best = Map<String, dynamic>.from(f);
+          }
+        }
+        if (best != null) {
+          photoFileId = (best['id'] is num) ? (best['id'] as num).toInt() : 0;
+          final local = best['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            photoPath = (local['path'] as String?) ?? '';
+          }
+        }
+      }
+      if (photoFileId <= 0) isPhoto = false; // 没有可下载的文件信息就退化成文本占位
+    }
+    var isDocument = type == 'messageDocument';
+    var docFileId = 0;
+    var docName = '';
+    var docSize = 0;
+    var docPath = '';
+    if (isDocument && content != null) {
+      final doc = content['document'];
+      if (doc is Map) {
+        docName = (doc['file_name'] as String?) ?? '';
+        final f = doc['document'];
+        if (f is Map) {
+          docFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
+          if (f['size'] is num) {
+            docSize = (f['size'] as num).toInt();
+          } else if (f['expected_size'] is num) {
+            docSize = (f['expected_size'] as num).toInt();
+          }
+          final local = f['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            docPath = (local['path'] as String?) ?? '';
+          }
+        }
+      }
+      if (docFileId <= 0) isDocument = false;
+    }
+
+    // ── 语音 messageVoiceNote ──
+    var isVoice = type == 'messageVoiceNote';
+    var voiceFileId = 0;
+    var voiceDuration = 0;
+    var voiceSize = 0;
+    var voicePath = '';
+    if (isVoice && content != null) {
+      final vn = content['voice_note'];
+      if (vn is Map) {
+        voiceDuration = (vn['duration'] is num) ? (vn['duration'] as num).toInt() : 0;
+        final f = vn['voice'];
+        if (f is Map) {
+          voiceFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
+          voiceSize = _fileSize(f);
+          final local = f['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            voicePath = (local['path'] as String?) ?? '';
+          }
+        }
+      }
+      if (voiceFileId <= 0) isVoice = false;
+    }
+
+    // ── 视频 messageVideo ──
+    var isVideo = type == 'messageVideo';
+    var videoFileId = 0;
+    var videoName = '';
+    var videoSize = 0;
+    var videoDuration = 0;
+    var videoPath = '';
+    if (isVideo && content != null) {
+      final vd = content['video'];
+      if (vd is Map) {
+        videoName = (vd['file_name'] as String?) ?? '';
+        videoDuration = (vd['duration'] is num) ? (vd['duration'] as num).toInt() : 0;
+        final f = vd['video'];
+        if (f is Map) {
+          videoFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
+          videoSize = _fileSize(f);
+          final local = f['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            videoPath = (local['path'] as String?) ?? '';
+          }
+        }
+      }
+      if (videoFileId <= 0) isVideo = false;
+    }
+
+    // ── 贴纸 messageSticker ──
+    var isSticker = type == 'messageSticker';
+    var stickerFileId = 0;
+    var stickerEmoji = '';
+    var stickerPath = '';
+    if (isSticker && content != null) {
+      final st = content['sticker'];
+      if (st is Map) {
+        stickerEmoji = (st['emoji'] as String?) ?? '';
+        final thumb = st['thumbnail'];
+        Map<String, dynamic>? tf;
+        if (thumb is Map && thumb['file'] is Map) {
+          tf = Map<String, dynamic>.from(thumb['file'] as Map);
+        } else if (st['sticker'] is Map) {
+          tf = Map<String, dynamic>.from(st['sticker'] as Map);
+        }
+        if (tf != null) {
+          stickerFileId = (tf['id'] is num) ? (tf['id'] as num).toInt() : 0;
+          final local = tf['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            stickerPath = (local['path'] as String?) ?? '';
+          }
+        }
+      }
+      if (stickerFileId <= 0) isSticker = false;
+    }
+
+    return TgMessage(
+      id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
+      chatId: (raw['chat_id'] is num) ? (raw['chat_id'] as num).toInt() : 0,
+      isOutgoing: raw['is_outgoing'] == true,
+      date: (raw['date'] is num) ? (raw['date'] as num).toInt() : 0,
+      text: messageTextFromContent(content),
+      caption: caption,
+      isPhoto: isPhoto,
+      photoFileId: photoFileId,
+      photoPath: photoPath,
+      isDocument: isDocument,
+      docFileId: docFileId,
+      docName: docName,
+      docSize: docSize,
+      docPath: docPath,
+      isVoice: isVoice,
+      voiceFileId: voiceFileId,
+      voiceDuration: voiceDuration,
+      voiceSize: voiceSize,
+      voicePath: voicePath,
+      isVideo: isVideo,
+      videoFileId: videoFileId,
+      videoName: videoName,
+      videoSize: videoSize,
+      videoDuration: videoDuration,
+      videoPath: videoPath,
+      isSticker: isSticker,
+      stickerFileId: stickerFileId,
+      stickerEmoji: stickerEmoji,
+      stickerPath: stickerPath,
+      pending: raw['sending_state'] != null,
+      failed: raw['sending_state'] is Map && (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
+    );
+  }
+}
+
+/// 一页频道 Timeline：本页帖子 + 各频道下次继续加载的游标（from_message_id）+ 已确认没有更多帖子的频道。
+class TimelineSlice {
+  TimelineSlice({
+    required this.posts,
+    required this.cursors,
+    required this.exhausted,
+  });
+
+  final List<TimelinePost> posts;
+  final Map<int, int> cursors;
+  final Set<int> exhausted;
+}
+
+/// 频道 Timeline 的一条帖子：消息 + 它所属的频道。
+class TimelinePost {
+  TimelinePost({
+    required this.chatId,
+    required this.chatTitle,
+    required this.message,
+  });
+
+  final int chatId;
+  final String chatTitle;
+  final TgMessage message;
+}
+
+String messageTextFromContent(Map<String, dynamic>? content) {
+  if (content == null) return '';
+  final type = content['@type'] as String? ?? '';
+  String cap() {
+    final c = content['caption'];
+    if (c is Map) {
+      final t = c['text'];
+      if (t is String) return t.trim();
+    }
+    return '';
+  }
+
+  switch (type) {
+    case 'messageText':
+      final t = content['text'];
+      if (t is Map) return ((t['text'] as String?) ?? '').trim();
+      return '';
+    case 'messagePhoto':
+      final c = cap();
+      return c.isEmpty ? '[图片]' : '[图片] $c';
+    case 'messageVideo':
+      final c = cap();
+      return c.isEmpty ? '[视频]' : '[视频] $c';
+    case 'messageAnimation':
+      final c = cap();
+      return c.isEmpty ? '[动图]' : '[动图] $c';
+    case 'messageSticker':
+      return '[贴纸]';
+    case 'messageVoiceNote':
+      return '[语音]';
+    case 'messageVideoNote':
+      return '[视频消息]';
+    case 'messageAudio':
+      final c = cap();
+      return c.isEmpty ? '[音频]' : '[音频] $c';
+    case 'messageDocument':
+      final c = cap();
+      if (c.isNotEmpty) return '[文件] $c';
+      final doc = content['document'];
+      final name = (doc is Map) ? ((doc['file_name'] as String?) ?? '').trim() : '';
+      return name.isEmpty ? '[文件]' : '[文件] $name';
+    case 'messagePoll':
+      final q = content['question'];
+      final qt = (q is Map) ? ((q['text'] as String?) ?? '') : '';
+      return '[投票] $qt'.trim();
+    case 'messageLocation':
+      return '[位置]';
+    case 'messageVenue':
+      return '[地点]';
+    case 'messageContact':
+      return '[联系人]';
+    case 'messageCall':
+      return '[通话]';
+    case 'messagePinMessage':
+      return '[置顶消息]';
+    case 'messageAnimatedEmoji':
+      return (content['emoji'] as String?) ?? '[表情]';
+    case 'messageDice':
+      return '[骰子]';
+    default:
+      if (type.startsWith('message') && type.length > 7) {
+        return '[${type.substring(7)}]';
+      }
+      return '[消息]';
+  }
+}
+
+int _fileSize(Map<dynamic, dynamic> f) {
+  if (f['size'] is num) return (f['size'] as num).toInt();
+  if (f['expected_size'] is num) return (f['expected_size'] as num).toInt();
+  return 0;
+}
+
+/// 语音/视频时长：秒 → `m:ss`
+String formatDuration(int seconds) {
+  if (seconds <= 0) return '0:00';
+  final m = seconds ~/ 60;
+  final s = (seconds % 60).toString().padLeft(2, '0');
+  return '$m:$s';
+}
+
+String formatTimeHm(int unixSeconds) {
+  if (unixSeconds <= 0) return '';
+  final d = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  final hh = d.hour.toString().padLeft(2, '0');
+  final mm = d.minute.toString().padLeft(2, '0');
+  return '$hh:$mm';
+}
+
+String formatChatListTime(int unixSeconds) {
+  if (unixSeconds <= 0) return '';
+  final d = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+  final now = DateTime.now();
+  final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
+  if (sameDay) return formatTimeHm(unixSeconds);
+  final hh = d.hour.toString().padLeft(2, '0');
+  final mm = d.minute.toString().padLeft(2, '0');
+  return '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} $hh:$mm';
+}

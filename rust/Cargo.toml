@@ -1,0 +1,17 @@
+[package]
+name = "telegram_core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust core for the Rust + Flutter third-party Telegram client (tdjson host + adblock + config)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# 零第三方 crate 依赖：构建走 x86_64-pc-windows-gnu + rust-lld + link-self-contained
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"

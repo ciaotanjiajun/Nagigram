@@ -1,0 +1,442 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../core/app_state.dart';
+import '../core/models.dart';
+import '../core/td_account.dart';
+import 'translator_labels.dart';
+import 'widgets.dart';
+
+/// 频道 Timeline：把已加入频道最近的帖子聚合成一条按时间倒序的信息流（对应 Turrit 的 Timeline）。
+/// 支持分页「加载更多」，点卡片标题可跳到对应频道的会话页。
+class TimelinePage extends StatefulWidget {
+  const TimelinePage({
+    super.key,
+    required this.state,
+    required this.account,
+    this.onOpenChat,
+  });
+
+  final AppState state;
+  final TdAccount account;
+  final ValueChanged<int>? onOpenChat;
+
+  @override
+  State<TimelinePage> createState() => _TimelinePageState();
+}
+
+class _TimelinePageState extends State<TimelinePage> {
+  bool _loading = true;
+  bool _loadingMore = false;
+  String? _error;
+  List<TimelinePost> _posts = const [];
+  int _channelCount = 0;
+  final Set<String> _seen = {};
+  Map<int, int> _cursors = {};
+  Set<int> _exhausted = {};
+  bool _hasMore = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  int _totalChannels() => widget.account.chats.values.where((c) => c.isChannel && c.inMainList).length;
+
+  /// 合并一页结果：去重、推进游标、判断是否还有更多。
+  void _applySlice(TimelineSlice slice, List<TimelinePost> into) {
+    for (final p in slice.posts) {
+      final key = '${p.chatId}:${p.message.id}';
+      if (_seen.add(key)) into.add(p);
+    }
+    _cursors = {..._cursors, ...slice.cursors};
+    _exhausted = {..._exhausted, ...slice.exhausted};
+    into.sort((a, b) => b.message.date.compareTo(a.message.date));
+    // 本页空且已经有频道被标记到底 → 没有更多；所有频道都到底 → 没有更多
+    _hasMore = !(slice.posts.isEmpty && slice.exhausted.isNotEmpty) && _exhausted.length < _totalChannels();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    _seen.clear();
+    _cursors = {};
+    _exhausted = {};
+    _hasMore = false;
+    try {
+      final slice = await widget.account.fetchTimelineSlice();
+      if (!mounted) return;
+      final list = <TimelinePost>[];
+      _applySlice(slice, list);
+      setState(() {
+        _posts = list;
+        _channelCount = list.map((p) => p.chatId).toSet().length;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final slice = await widget.account.fetchTimelineSlice(cursors: _cursors);
+      if (!mounted) return;
+      final list = List<TimelinePost>.of(_posts);
+      _applySlice(slice, list);
+      setState(() {
+        _posts = list;
+        _channelCount = list.map((p) => p.chatId).toSet().length;
+        _loadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('加载更多失败：${e.toString().replaceFirst('Exception: ', '')}')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Container(
+          height: 68,
+          padding: const EdgeInsets.only(left: 24, right: 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('频道 Timeline', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 2),
+                    Text(
+                      _loading
+                          ? '正在聚合已加入频道的帖子…'
+                          : _error != null
+                              ? '加载失败'
+                              : _channelCount == 0
+                                  ? '还没有加入任何频道'
+                                  : '已聚合 $_channelCount 个频道 · ${_posts.length} 条帖子 · 按时间倒序',
+                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '刷新 Timeline',
+                onPressed: _loading || _loadingMore ? null : _load,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(child: _buildBody(context, scheme)),
+      ],
+    );
+  }
+
+  Widget _buildBody(BuildContext context, ColorScheme scheme) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.rss_feed_rounded, size: 44, color: scheme.onSurfaceVariant),
+              const SizedBox(height: 12),
+              Text('读取频道帖子失败', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+              const SizedBox(height: 6),
+              Text(_error!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: scheme.error)),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _load, child: const Text('重试')),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_posts.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.dynamic_feed_outlined, size: 44, color: scheme.onSurfaceVariant),
+              const SizedBox(height: 12),
+              Text('暂无频道帖子', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+              const SizedBox(height: 6),
+              Text(
+                '加入频道后，这里会聚合它们最近的帖子；也可以切到「聊天」页给频道标星。',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880),
+        child: ListView.builder(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+          itemCount: _posts.length + 1,
+          itemBuilder: (context, i) {
+            if (i == _posts.length) return _buildFooter(scheme);
+            final post = _posts[i];
+            return _TimelineCard(
+              key: ValueKey('${post.chatId}-${post.message.id}'),
+              post: post,
+              state: widget.state,
+              onOpenChat: widget.onOpenChat,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFooter(ColorScheme scheme) {
+    if (_hasMore) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 8),
+        child: Center(
+          child: OutlinedButton.icon(
+            onPressed: _loadingMore ? null : _loadMore,
+            icon: _loadingMore
+                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.expand_more_rounded, size: 18),
+            label: Text(_loadingMore ? '正在加载…' : '加载更多'),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 14),
+      child: Center(
+        child: Text('已加载全部帖子', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+      ),
+    );
+  }
+}
+
+class _TimelineCard extends StatefulWidget {
+  const _TimelineCard({
+    super.key,
+    required this.post,
+    required this.state,
+    this.onOpenChat,
+  });
+
+  final TimelinePost post;
+  final AppState state;
+  final ValueChanged<int>? onOpenChat;
+
+  @override
+  State<_TimelineCard> createState() => _TimelineCardState();
+}
+
+class _TimelineCardState extends State<_TimelineCard> {
+  bool _translating = false;
+  String? _translation;
+  String? _error;
+
+  Future<void> _translate() async {
+    final m = widget.post.message;
+    if (_translating || m.translatableText.trim().isEmpty) return;
+    setState(() {
+      _translating = true;
+      _error = null;
+    });
+    try {
+      final out = await widget.state.translate(m.translatableText);
+      if (!mounted) return;
+      setState(() {
+        _translation = out;
+        _translating = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _translating = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final post = widget.post;
+    final m = post.message;
+    final photoOk = m.isPhoto && m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
+    final body = m.isPhoto ? (m.caption.isEmpty ? '[图片]' : m.caption) : (m.isDocument ? (m.caption.isEmpty ? '[文件] ${m.docName}' : m.caption) : m.text);
+    final onOpen = widget.onOpenChat == null ? null : () => widget.onOpenChat!(post.chatId);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            onTap: onOpen,
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  CircleAvatarName(name: post.chatTitle, size: 34),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          post.chatTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          formatChatListTime(m.date),
+                          style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (onOpen != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Icon(Icons.chevron_right_rounded, size: 18, color: scheme.onSurfaceVariant),
+                    ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '频道',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: scheme.onSecondaryContainer),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (photoOk) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 260),
+                child: Image.file(
+                  File(m.photoPath),
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ],
+          if (body.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            SelectableText(
+              body,
+              style: TextStyle(fontSize: 14.5, height: 1.5, color: scheme.onSurface),
+            ),
+          ],
+          if (_translation != null) ...[
+            const SizedBox(height: 8),
+            Container(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(Icons.translate_rounded, size: 14, color: scheme.primary),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: SelectableText(
+                    _translation!,
+                    style: TextStyle(fontSize: 14, height: 1.5, color: scheme.onSurface.withValues(alpha: 0.86)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('翻译失败：$_error', style: TextStyle(fontSize: 12, color: scheme.error)),
+            ),
+          if (m.translatableText.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                if (_translating)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6)),
+                      const SizedBox(width: 6),
+                      Text('翻译中…', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                    ],
+                  )
+                else
+                  InkWell(
+                    onTap: _translate,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.translate_rounded, size: 14, color: scheme.primary),
+                          const SizedBox(width: 4),
+                          Text(
+                            _translation == null ? '翻译为${TranslatorLabels.labelOf(widget.state.targetLang)}' : '重新翻译',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
