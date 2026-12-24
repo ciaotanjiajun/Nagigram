@@ -47,7 +47,7 @@ Pexiov 的「免代理直连」用的是 Android 17 平台 ECH（TLS 加密 SNI�
 
 | 平台 | 产物 |
 | --- | --- |
-| Windows x64 | `Nagigram-Windows-<version>-x64.zip`（解压后运行 `Nagigram.exe`） |
+| Windows x64 | `Nagigram-Setup-<version>-x64.exe`（安装包，含桌面快捷方式与静默升级卸载，推荐）；`Nagigram-Windows-<version>-x64.zip`（便携包，解压后运行 `Nagigram.exe`） |
 | Android arm64 | `Nagigram-Android-<version>-arm64.apk` |
 | Linux amd64 | `Nagigram-Linux-<version>-amd64.deb`、`Nagigram-Linux-Portable-<version>-amd64.tar.gz` |
 
