@@ -58,6 +58,21 @@ void main() {
       expect(chat.inMainList, isTrue);
       expect(chat.order, 123);
     });
+
+    test('parses chat photo small file id', () {
+      final chat = TgChat.fromRaw({
+        'id': 43,
+        'title': 'Alice',
+        'type': {'@type': 'chatTypePrivate', 'user_id': 8},
+        'photo': {
+          '@type': 'chatPhotoInfo',
+          'small': {'id': 501, 'size': 1000},
+          'big': {'id': 502, 'size': 4000},
+        },
+      });
+      expect(chat.photoFileId, 501);
+      expect(chat.photoPath, isEmpty);
+    });
   });
 
   group('TgMessage.fromRaw photo', () {

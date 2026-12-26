@@ -63,6 +63,10 @@ class TdAccount extends ChangeNotifier {
   String meName = '';
   String mePhone = '';
   int meId = 0;
+  int mePhotoFileId = 0;
+  String mePhotoPath = '';
+  bool mePhotoLoading = false;
+  bool mePhotoRequested = false;
   String tdVersion = '';
 
   /// 演示模式下内置示例图片的本地路径（由 AppState 从 assets 复制到数据目录）
@@ -150,7 +154,7 @@ class TdAccount extends ChangeNotifier {
     final rc = _core.accountSend(handle, jsonEncode(payload));
     if (rc != 0) {
       _pending.remove(extra);
-      return Future.error(TgApiException(rc, 'TDLib 请求发送失败（$rc）'));
+      return Future.error(TgApiException(rc, 'TDLib 请求发送失败 · 错误码 $rc'));
     }
     return completer.future.timeout(timeout ?? const Duration(seconds: 30), onTimeout: () {
       _pending.remove(extra);
@@ -194,7 +198,7 @@ class TdAccount extends ChangeNotifier {
     if (raw.contains('API_ID_PUBLISHED_FLOOD')) {
       return '当前内置线路繁忙，请稍后重试或更新到最新版本';
     }
-    return raw.isEmpty ? 'TDLib 错误（$code）' : raw;
+    return raw.isEmpty ? 'TDLib 错误 · $code' : raw;
   }
 
   void _handleUpdate(String type, Map<String, dynamic> d) {
@@ -207,6 +211,12 @@ class TdAccount extends ChangeNotifier {
         final st = d['state'];
         if (st is Map && st['@type'] is String) {
           connectionState = st['@type'] as String;
+          if (connectionState == 'connectionStateReady') {
+            for (final c in chats.values) {
+              if (c.photoFileId > 0 && c.photoPath.isEmpty) c.photoRequested = false;
+            }
+            if (mePhotoFileId > 0 && mePhotoPath.isEmpty) mePhotoRequested = false;
+          }
           notifyListeners();
         }
         break;
@@ -231,6 +241,19 @@ class TdAccount extends ChangeNotifier {
         final chat = chats[_int(d['chat_id'])];
         if (chat != null && d['title'] is String) {
           chat.title = d['title'] as String;
+          notifyListeners();
+        }
+        break;
+      case 'updateChatPhoto':
+        final chat = chats[_int(d['chat_id'])];
+        if (chat != null) {
+          final fid = photoFileIdFrom(d['photo']);
+          if (fid != chat.photoFileId) {
+            chat.photoFileId = fid;
+            chat.photoPath = '';
+            chat.photoRequested = false;
+            chat.photoLoading = false;
+          }
           notifyListeners();
         }
         break;
@@ -269,6 +292,16 @@ class TdAccount extends ChangeNotifier {
           final last = (u['last_name'] as String?) ?? '';
           final name = '$first $last'.trim();
           if (id != 0 && name.isNotEmpty) userNames[id] = name;
+          if (id != 0 && id == meId) {
+            final fid = photoFileIdFrom(u['profile_photo']);
+            if (fid != mePhotoFileId) {
+              mePhotoFileId = fid;
+              mePhotoPath = '';
+              mePhotoRequested = false;
+              mePhotoLoading = false;
+              notifyListeners();
+            }
+          }
         }
         break;
       case 'updateNewMessage':
@@ -448,6 +481,13 @@ class TdAccount extends ChangeNotifier {
         final last = (me['last_name'] as String?) ?? '';
         meName = '$first $last'.trim();
         mePhone = (me['phone_number'] as String?) ?? '';
+        final fid = photoFileIdFrom(me['profile_photo']);
+        if (fid != mePhotoFileId) {
+          mePhotoFileId = fid;
+          mePhotoPath = '';
+          mePhotoRequested = false;
+          mePhotoLoading = false;
+        }
       }
     } catch (_) {}
     try {
@@ -573,11 +613,12 @@ class TdAccount extends ChangeNotifier {
     try {
       await invoke('logOut', null, const Duration(seconds: 10));
     } catch (_) {}
-    // TDLib 的 logOut 会异步走到 authorizationStateClosed；等它落盘后再销毁 client，
-    // 否则从扫码等待态切回手机号时，重启可能仍恢复旧的 wait_other 状态。
-    for (var i = 0; i < 40 && authState != 'closed' && authState != 'error'; i++) {
+    // TDLib 的 logOut 会异步走到 authorizationStateClosed；必须等它真正落盘后再销毁 client，
+    // 否则新 client 会继承“正在销毁登录密钥”的状态并直接 closed，导致切不回手机号登录。
+    for (var i = 0; i < 200 && authState != 'closed' && authState != 'error'; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
+    _core.log('logout wait done state=$authState');
   }
 
   // ─────────────── chats / messages ───────────────
@@ -692,6 +733,64 @@ class TdAccount extends ChangeNotifier {
     } finally {
       m.photoLoading = false;
       notifyListeners();
+    }
+  }
+
+  // ─────────────── media: avatars ───────────────
+
+  /// 静默下载会话头像（chatPhotoInfo.small）；失败不提示，等网络恢复后再重试。
+  Future<void> downloadAvatar(TgChat chat) async {
+    if (demo || chat.photoFileId <= 0 || chat.photoRequested || chat.photoLoading) return;
+    if (chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) return;
+    chat.photoRequested = true;
+    chat.photoLoading = true;
+    final fid = chat.photoFileId;
+    try {
+      final res = await invokeChecked('downloadFile', {
+        'file_id': fid,
+        'priority': 16,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 45));
+      if (_disposed || chat.photoFileId != fid) return;
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) chat.photoPath = path;
+    } catch (_) {
+      // 头像加载失败保持首字母占位，不打扰用户
+    } finally {
+      if (chat.photoFileId == fid) chat.photoLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// 静默下载当前账号头像（getMe 的 profile_photo.small）。
+  Future<void> downloadMeAvatar() async {
+    if (demo || mePhotoFileId <= 0 || mePhotoRequested || mePhotoLoading) return;
+    if (mePhotoPath.isNotEmpty && File(mePhotoPath).existsSync()) return;
+    mePhotoRequested = true;
+    mePhotoLoading = true;
+    final fid = mePhotoFileId;
+    try {
+      final res = await invokeChecked('downloadFile', {
+        'file_id': fid,
+        'priority': 18,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 45));
+      if (_disposed || mePhotoFileId != fid) return;
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) mePhotoPath = path;
+    } catch (_) {
+      // 静默失败，保留首字母占位
+    } finally {
+      if (mePhotoFileId == fid) mePhotoLoading = false;
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -1161,7 +1260,7 @@ class TdAccount extends ChangeNotifier {
       TgChat(id: 2, title: 'Flutter 中文社区', type: 'group', order: 4000, unreadCount: 5),
       [
         TgMessage(id: 201, chatId: 2, isOutgoing: false, date: now - 7200, text: '欢迎加入 Flutter 中文社区，本周六有线上分享：TDLib 从 0 到 1。'),
-        TgMessage(id: 202, chatId: 2, isOutgoing: false, date: now - 7100, text: '🔥 代开发票 低价代办 加微信 abc123（示例广告，可在设置里添加“代开发票”关键词测试广告过滤）'),
+        TgMessage(id: 202, chatId: 2, isOutgoing: false, date: now - 7100, text: '🔥 代开发票 低价代办 加微信 abc123 · 示例广告 · 可在设置里添加「代开发票」关键词测试广告过滤'),
         TgMessage(id: 203, chatId: 2, isOutgoing: false, date: now - 7000, text: 'Rust FFI + Flutter 的组合在桌面端确实很稳。'),
         TgMessage(id: 204, chatId: 2, isOutgoing: true, date: now - 6900, text: '收到，周六见。'),
         TgMessage(

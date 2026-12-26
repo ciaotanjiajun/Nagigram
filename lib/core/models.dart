@@ -1,3 +1,17 @@
+/// 从 TDLib 的 chatPhotoInfo / profilePhoto 里取第一个可用文件 id（优先 small）。
+int photoFileIdFrom(dynamic photo) {
+  if (photo is! Map) return 0;
+  for (final key in ['small', 'big']) {
+    final f = photo[key];
+    if (f is Map) {
+      final raw = f['id'];
+      final id = raw is num ? raw.toInt() : (raw is String ? int.tryParse(raw) ?? 0 : 0);
+      if (id > 0) return id;
+    }
+  }
+  return 0;
+}
+
 /// TDLib 对象 → 界面模型的轻量封装（不引入任何第三方依赖）。
 class TgChat {
   TgChat({
@@ -11,6 +25,8 @@ class TgChat {
     this.order = 0,
     this.inMainList = true,
     this.lastMessageId = 0,
+    this.photoFileId = 0,
+    this.photoPath = '',
   });
 
   final int id;
@@ -24,6 +40,12 @@ class TgChat {
   int order;
   bool inMainList;
   int lastMessageId;
+
+  /// 会话头像（chatPhotoInfo 的 small/big 文件）与下载后的本地路径。
+  int photoFileId;
+  String photoPath;
+  bool photoLoading = false;
+  bool photoRequested = false;
 
   bool get isPrivate => type == 'private' || type == 'secret';
   bool get isGroup => type == 'group';
@@ -85,6 +107,7 @@ class TgChat {
       order: order,
       inMainList: inMain,
       lastMessageId: lastId,
+      photoFileId: photoFileIdFrom(raw['photo']),
     );
   }
 }

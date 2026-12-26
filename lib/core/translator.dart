@@ -123,7 +123,7 @@ class Translator {
       final res = await req.close().timeout(const Duration(seconds: 20));
       final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
       if (res.statusCode == 429) {
-        throw Exception('翻译服务限流（HTTP 429），请稍后重试或在设置里填写自定义翻译服务地址');
+        throw Exception('翻译服务限流 · HTTP 429 · 请稍后重试或在设置里填写自定义翻译服务地址');
       }
       if (res.statusCode != 200) {
         throw Exception('翻译服务返回 HTTP ${res.statusCode}');

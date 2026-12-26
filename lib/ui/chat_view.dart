@@ -162,6 +162,9 @@ class _ChatViewState extends State<ChatView> {
         child: Text('会话不存在或已删除', style: TextStyle(color: scheme.onSurfaceVariant)),
       );
     }
+    if (chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+      unawaited(widget.account.downloadAvatar(chat));
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _afterFrame(messages);
     });
@@ -179,7 +182,7 @@ class _ChatViewState extends State<ChatView> {
                   tooltip: '返回会话列表',
                   icon: const Icon(Icons.arrow_back_rounded),
                 ),
-              CircleAvatarName(name: chat.title, size: 40),
+              CircleAvatarName(name: chat.title, size: 40, imagePath: chat.photoPath),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

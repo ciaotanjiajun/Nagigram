@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -81,6 +83,9 @@ class _SettingsPageState extends State<SettingsPage> {
     final scheme = Theme.of(context).colorScheme;
     final state = widget.state;
     final acc = widget.account;
+    if (acc.mePhotoFileId > 0 && acc.mePhotoPath.isEmpty && !acc.mePhotoRequested) {
+      unawaited(acc.downloadMeAvatar());
+    }
     final compact = MediaQuery.sizeOf(context).width < 600;
     final lang = Translator.languages.containsKey(state.targetLang) ? state.targetLang : 'zh-CN';
     final themeValue = ['system', 'light', 'dark'].contains(state.themeMode) ? state.themeMode : 'system';
@@ -95,23 +100,19 @@ class _SettingsPageState extends State<SettingsPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text('设置', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 4),
-                Text(
-                  '翻译、广告过滤、隐私检测、多账号、频道 Timeline 等能力已接入；视频与网盘持续完善。',
-                  style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
 
                 // 账号
                 SectionCard(
                   icon: Icons.person_outline_rounded,
                   title: '账号',
-                  subtitle: state.demo
-                      ? '演示模式（NAGIGRAM_DEMO=1）· 已添加 ${state.accounts.length} 个账号'
-                      : '已登录的 Telegram 账号 · 已添加 ${state.accounts.length} 个',
                   child: LayoutBuilder(builder: (context, c) {
                     final stack = c.maxWidth < 520;
-                    final avatar = CircleAvatarName(name: acc.meName.isEmpty ? 'T' : acc.meName, size: 54);
+                    final avatar = CircleAvatarName(
+                      name: acc.meName.isEmpty ? 'T' : acc.meName,
+                      size: 54,
+                      imagePath: acc.mePhotoPath,
+                    );
                     final info = Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -192,7 +193,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 SectionCard(
                   icon: Icons.translate_rounded,
                   title: '翻译',
-                  subtitle: '消息气泡上的「翻译」按钮与自动翻译',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -232,10 +232,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('自动翻译收到的消息', style: TextStyle(fontSize: 14)),
-                        subtitle: Text(
-                          '打开会话后自动翻译对方发来的文本消息',
-                          style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
-                        ),
                         value: state.autoTranslate,
                         onChanged: (v) => state.setBoolSetting('auto_translate', v),
                       ),
@@ -243,29 +239,21 @@ class _SettingsPageState extends State<SettingsPage> {
                       TextField(
                         controller: _endpointCtrl,
                         decoration: const InputDecoration(
-                          labelText: '翻译服务地址（可选）',
+                          labelText: '翻译服务地址 · 可选',
                           hintText: '默认 ${Translator.defaultBase}',
                           prefixIcon: Icon(Icons.link_rounded),
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '留空时自动在 clients5 / translate.googleapis 之间回退；可填兼容 /translate_a/single 的自建或反代地址。翻译会把消息文本发送给该服务。',
-                              style: TextStyle(fontSize: 12, height: 1.45, color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          FilledButton.tonal(
-                            onPressed: () {
-                              state.setSetting('translate_endpoint', _endpointCtrl.text.trim());
-                              _snack('翻译服务地址已保存');
-                            },
-                            child: const Text('保存'),
-                          ),
-                        ],
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton.tonal(
+                          onPressed: () {
+                            state.setSetting('translate_endpoint', _endpointCtrl.text.trim());
+                            _snack('翻译服务地址已保存');
+                          },
+                          child: const Text('保存'),
+                        ),
                       ),
                     ],
                   ),
@@ -275,17 +263,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 SectionCard(
                   icon: Icons.shield_outlined,
                   title: '广告过滤',
-                  subtitle: '本地关键词匹配，不联网、不上传',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('启用广告词过滤', style: TextStyle(fontSize: 14)),
-                        subtitle: Text(
-                          '命中规则的消息会被折叠隐藏，可点「显示」查看',
-                          style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
-                        ),
                         value: state.adblockEnabled,
                         onChanged: (v) => state.setBoolSetting('adblock_enabled', v),
                       ),
@@ -295,29 +278,21 @@ class _SettingsPageState extends State<SettingsPage> {
                         minLines: 4,
                         maxLines: 8,
                         decoration: const InputDecoration(
-                          labelText: '广告关键词（每行一个）',
+                          labelText: '广告关键词 · 每行一个',
                           hintText: '例如：\n代开发票\n加微信\n博彩',
                           alignLabelWithHint: true,
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '当前生效 ${state.adblockRules.length} 条规则 · 匹配不区分大小写',
-                              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          FilledButton.tonal(
-                            onPressed: () {
-                              state.setSetting('adblock_rules', _rulesCtrl.text);
-                              _snack('广告过滤规则已保存（${state.adblockRules.length} 条）');
-                            },
-                            child: const Text('保存规则'),
-                          ),
-                        ],
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton.tonal(
+                          onPressed: () {
+                            state.setSetting('adblock_rules', _rulesCtrl.text);
+                            _snack('广告过滤规则已保存 · ${state.adblockRules.length} 条');
+                          },
+                          child: const Text('保存规则'),
+                        ),
                       ),
                     ],
                   ),
@@ -327,7 +302,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 SectionCard(
                   icon: Icons.privacy_tip_outlined,
                   title: '隐私检测',
-                  subtitle: '检查手机号、在线状态、头像、通话与手机号可搜索性',
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: FilledButton.tonalIcon(
@@ -351,17 +325,12 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _kv(context, '应用', 'Nagigram（第三方 Telegram 客户端，非官方）'),
+                      _kv(context, '应用', 'Nagigram · 第三方 Telegram 客户端 · 非官方'),
                       _kv(context, '版本', '${AppVersion.display} · Rust core ${state.core.version}'),
                       _kv(context, 'TDLib', acc.tdVersion.isEmpty ? '1.8.72' : acc.tdVersion),
-                      _kv(context, '核心', 'telegram_core（Rust，零第三方 crate）+ Flutter UI（零第三方 Dart 包）'),
+                      _kv(context, '核心', 'telegram_core · Rust · 零第三方 crate｜Flutter UI · 零第三方 Dart 包'),
                       _kv(context, '数据目录', state.dataDir, selectable: true),
                       _kv(context, 'TDLib 日志', '${state.dataDir}\\logs\\tdlib.log', selectable: true),
-                      const SizedBox(height: 8),
-                      Text(
-                        '非官方客户端，与 Telegram 官方无关联，不冒充官方。',
-                        style: TextStyle(fontSize: 12, height: 1.5, color: scheme.onSurfaceVariant),
-                      ),
                     ],
                   ),
                 ),

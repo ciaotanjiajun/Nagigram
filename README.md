@@ -40,13 +40,14 @@
 - **登录与账号**：**安装后直接进入扫码登录**「内置临时应用身份，无需填写 `api_id / api_hash`」；自研二维码编码与渲染 `lib/core/qr_code.dart` + `lib/ui/qr_view.dart`，零第三方包，经 OpenCV 解码验证，由 TDLib `requestQrCodeAuthentication` 生成登录二维码，手机 Telegram 扫码确认即登录；扫码页可切回手机号登录「`wait_phone → wait_code → wait_password`」，两步验证与邮箱验证按账号实际情况出现；登录页不再有网络代理开关；内置线路异常时给出中文提示。
 - **自动网络路由（免代理直连）**：与音乐 App 同思路，**优先直连，连不上再自动免代理，全程静默**：启动时先 `disableProxy` 走直连；账号持续 4.5 秒处于 `connectionStateConnecting / WaitingForNetwork` 时，后台拉取社区公开 MTProxy 节点列表「FakeTLS 优先」，分批调用 TDLib `testProxy` 实测并选最快线路，自动 `addProxy` / `enableProxy` 应用到账号；失败 25 秒后自动重试；每次启动重新优先直连。**没有手动开关、不弹窗、设置页也不显示网络卡片**，回退状态仅本次会话有效、不持久化。
 - **会话与聊天**：会话列表支持搜索与四类筛选「全部 / 未读 / 私聊 / 群组 / 频道」，未读数角标、连接状态「含「连接代理中」」、日期分组与时间格式化；聊天气泡展示文本并支持发送文本。
+- **真实头像**：会话列表、会话头部、频道 Timeline、账号切换弹窗与设置页账号卡片读取 TDLib `chatPhotoInfo` / `profilePhoto` 的 `small` 文件，静默下载并圆形裁切显示；尚未加载或下载失败时回退到首字母色块，网络恢复后自动重试。
 - **媒体消息**：图片「`messagePhoto` 取最大尺寸并下载渲染，说明文字独立翻译」、文件「文件名 / 大小的文件卡片，下载后用系统默认程序打开」、语音「语音条，下载后交给系统播放器」、视频「视频卡片，下载后交给系统播放器」与贴纸「自动下载无气泡展示」；下载失败均显示原因与重试入口。
 - **消息翻译**：逐条「翻译」+ 设置页可选自动翻译；默认 `clients5.google.com`，失败自动回退 `translate.googleapis.com`，可填写自建 gtx 兼容反代地址；9 种目标语言；界面明确提示消息文本会发送到所选第三方翻译服务。
 - **广告过滤**：Rust 侧完成关键词匹配「不区分大小写、按行分隔」，命中消息折叠为「已按广告过滤规则隐藏 · 显示」，可随时展开；设置页可开关并编辑规则。
 - **隐私检测**：查询手机号可见性、最后上线时间、头像可见性、语音视频通话、通过手机号找到我 5 项隐私设置并给出 40–100 评分，可一键改为「所有人 / 联系人 / 不允许」「真实调用 `setUserPrivacySettingRules`」。
 - **频道 Timeline**：聚合已加入频道「最多 12 个」各自最近消息，按时间倒序合成信息流「每页最多 40 条」，支持图片预览、单条翻译、刷新、底部「加载更多」游标分页，以及点卡片标题跳转到对应频道会话。
 - **多账号**：左下角头像打开账号切换弹窗，支持切换、添加与移除「移除需确认，至少保留一个账号」；每个账号拥有独立 TDLib client 与 `accounts\<key>\` 数据目录，当前账号与账号列表持久化在 `config.kv`。
-- **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，Material 3 动态取色；品牌标识与音乐项目同款 **Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机，由统一脚本从同一 1024 母版生成「纸飞机按实际像素外接框精确居中，不再偏左下」，**Windows `.ico`、Android 图标与 Linux hicolor 各尺寸三端共用同一套母版与几何**；Android 8–11 使用传统 mipmap PNG，Android 12+ 使用矢量前景 `drawable/ic_launcher_foreground.xml`「`foreground` 与 `monochrome` 共用，`fillColor` 引用主题色」，`values-v31` / `values-night-v31` 跟随系统动态取色 `@android:color/system_*`；登录页与桌面侧栏的应用内标识也使用同一 `assets/app_icon.png`。
+- **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，Material 3 动态取色；品牌标识与音乐项目同款 **Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机，由统一脚本从同一 1024 母版生成「按纸飞机字形墨迹的视觉重心对齐画布中心，不再偏左下或上偏」，**Windows `.ico`、Android 图标与 Linux hicolor 各尺寸三端共用同一套母版与几何**；Android 8–11 使用传统 mipmap PNG，Android 12+ 使用矢量前景 `drawable/ic_launcher_foreground.xml`「`foreground` 与 `monochrome` 共用，`fillColor` 引用主题色」，`values-v31` / `values-night-v31` 跟随系统动态取色 `@android:color/system_*`；登录页与桌面侧栏的应用内标识也使用同一 `assets/app_icon.png`。
 - **三端支持与响应式布局**：Windows、Android 与 Linux 使用同一套 Material 3 界面；桌面「Windows / Linux」为左侧 NavigationRail 两栏「会话列表 + 聊天」，手机「Android」为底部 NavigationBar 单栏，列表与聊天页切换带返回键与系统返回手势；登录页尊重顶部安全区与底部手势区。
 - **演示模式**：`NAGIGRAM_DEMO=1` 使用内置示例数据预览完整界面，`NAGIGRAM_DEMO=qr` 自动进入扫码登录页预览；演示数据写入独立目录，不污染真实账号数据。
 - **当前阶段**：短视频、网盘为占位页并明确标注「下一阶段」；应用内媒体播放器、下载加速与音乐播放列表尚未开始，媒体消息下载后交给系统默认程序打开。
@@ -56,7 +57,7 @@
 ### 登录方式
 
 - **扫码登录**：首次安装或未登录时直接进入扫码页，无需申请或填写 API 凭据；走 TDLib `requestQrCodeAuthentication`，收到 `authorizationStateWaitOtherDeviceConfirmation.link`「`tg://login?token=...`」后用自研 QR 编码器渲染二维码，手机 Telegram 扫码确认即进入主界面；二维码过期或需要重新获取时可在登录页刷新；直连不可用时即使请求先超时也会停在扫码页等待，后台静默切到免代理后自动出码；
-- **手机号登录**：在扫码页点「改用手机号登录」会先退出待确认的扫码会话，再回到 `wait_phone → wait_code → wait_password`，两步验证与邮箱验证按账号实际情况出现；手机号页可点「扫码登录」再次发起扫码；
+- **手机号登录**：在扫码页点「改用手机号登录」后立即切到手机号输入页，后台静默结束待确认的扫码会话并等待 TDLib 真正进入 `authorizationStateClosed` 后再重建 client，避免旧登录状态未清理导致新会话直接退出；手机号页右上角始终保留「扫码登录」按钮，点击后立即回到扫码页并可反复互切；两步验证与邮箱验证按账号实际情况出现；
 - **应用身份**：`lib/core/builtin_api.dart` 内置临时过渡凭据「TDLib 官方示例 `94575`」；旧版 `config.kv` 里的 `api_id / api_hash` 不再参与启动；取得自有凭据后替换这两个常量重新打包即可，无须改界面。
 
 ### 多账号

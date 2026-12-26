@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -90,6 +92,9 @@ class _AccountSwitcherDialog extends StatelessWidget {
                   const SizedBox(height: 12),
                   ...state.accounts.map((acc) {
                     final isActive = acc.key == active?.key;
+                    if (acc.mePhotoFileId > 0 && acc.mePhotoPath.isEmpty && !acc.mePhotoRequested) {
+                      unawaited(acc.downloadMeAvatar());
+                    }
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: Material(
@@ -112,6 +117,7 @@ class _AccountSwitcherDialog extends StatelessWidget {
                                 CircleAvatarName(
                                   name: acc.meName.isEmpty ? 'T' : acc.meName,
                                   size: 42,
+                                  imagePath: acc.mePhotoPath,
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
@@ -160,7 +166,7 @@ class _AccountSwitcherDialog extends StatelessWidget {
                       state.addAccount();
                     },
                     icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                    label: Text(state.demo ? '添加示例账号（工作号）' : '添加账号'),
+                    label: Text(state.demo ? '添加示例账号 · 工作号' : '添加账号'),
                   ),
                 ],
               ),

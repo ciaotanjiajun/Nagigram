@@ -56,7 +56,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
     if (_loading || _items.isEmpty) return '';
     final risky = _items.where((e) => e.supported && e.isPublic).length;
     final supported = _items.where((e) => e.supported).length;
-    if (supported == 0) return '当前环境无法读取隐私设置（需要已登录的账号）。';
+    if (supported == 0) return '当前环境无法读取隐私设置 · 需要已登录的账号。';
     if (risky == 0) return '已查询的 $supported 项隐私设置都没有对「所有人」公开。';
     return '已查询 $supported 项，其中 $risky 项对「所有人」公开，建议改为「联系人」或「不允许」。';
   }
@@ -165,7 +165,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  '说明：评分是本地演示模型（每有一项对「所有人」公开扣 15 分）。修改操作直接调用 TDLib 的 setUserPrivacySettingRules；若某设置项在当前 TDLib 版本被移除，会显示「不支持查询」。',
+                  '说明：评分是本地演示模型 · 每有一项对「所有人」公开扣 15 分。修改操作直接调用 TDLib 的 setUserPrivacySettingRules；若某设置项在当前 TDLib 版本被移除，会显示「不支持查询」。',
                   style: TextStyle(fontSize: 12, height: 1.5, color: scheme.onSurfaceVariant),
                 ),
               ),
