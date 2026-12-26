@@ -186,13 +186,13 @@ class TdAccount extends ChangeNotifier {
 
   String _friendlyError(int code, String raw) {
     if (raw.contains('Valid api_id must be provided')) {
-      return 'api_id / api_hash 无效：请到 my.telegram.org 用你的 Telegram 账号申请属于你自己的 api_id 与 api_hash';
+      return '内置线路未就绪，请重试或更新到最新版本';
     }
     if (raw.contains('API_ID_INVALID')) {
-      return 'api_id 无效，请检查 my.telegram.org 上的申请结果';
+      return '内置线路暂不可用，请重试或更新到最新版本';
     }
     if (raw.contains('API_ID_PUBLISHED_FLOOD')) {
-      return '该 api_id 已被公开使用，请申请自己的 api_id';
+      return '当前内置线路繁忙，请稍后重试或更新到最新版本';
     }
     return raw.isEmpty ? 'TDLib 错误（$code）' : raw;
   }
@@ -573,6 +573,11 @@ class TdAccount extends ChangeNotifier {
     try {
       await invoke('logOut', null, const Duration(seconds: 10));
     } catch (_) {}
+    // TDLib 的 logOut 会异步走到 authorizationStateClosed；等它落盘后再销毁 client，
+    // 否则从扫码等待态切回手机号时，重启可能仍恢复旧的 wait_other 状态。
+    for (var i = 0; i < 40 && authState != 'closed' && authState != 'error'; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
   }
 
   // ─────────────── chats / messages ───────────────

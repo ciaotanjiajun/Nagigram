@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 
+import 'builtin_api.dart';
 import 'direct_proxy.dart';
 import 'rust_core.dart';
 import 'td_account.dart';
@@ -28,9 +29,6 @@ class AppState extends ChangeNotifier {
 
   /// 当前激活账号的 key，持久化在 config 的 active_account。
   String activeKey = 'main';
-
-  /// editApi() 期间记住正在改凭据的账号 key，applyApi() 时用它重建。
-  String _apiEditKey = '';
 
   bool booting = true;
   bool demo = false;
@@ -284,7 +282,6 @@ class AppState extends ChangeNotifier {
     }
     if (!found) return;
     activeKey = key;
-    _apiEditKey = '';
     setSetting('active_account', key);
     core.log('switch account $key');
     notifyListeners();
@@ -299,7 +296,6 @@ class AppState extends ChangeNotifier {
       acc.initDemo(variant: 1);
       _attachAccount(acc);
       activeKey = key;
-      _apiEditKey = '';
       _persistAccounts();
       core.log('add demo account $key');
       notifyListeners();
@@ -307,7 +303,6 @@ class AppState extends ChangeNotifier {
     }
     if (!hasApi) return;
     activeKey = key;
-    _apiEditKey = '';
     _startAccount(key);
     _persistAccounts();
     core.log('add account $key');
@@ -365,36 +360,17 @@ class AppState extends ChangeNotifier {
     if (acc == null || demo) return;
     final key = acc.key;
     await acc.logout();
-    await Future<void>.delayed(const Duration(milliseconds: 600));
     await _disposeAccount(acc);
-    await _createAccount(key);
-  }
-
-  /// 回到「填写 api_id / api_hash」步骤（不删除已有配置，仅销毁当前 client）。
-  Future<void> editApi() async {
-    final acc = account;
-    if (acc == null) return;
-    _apiEditKey = acc.key;
-    await _disposeAccount(acc);
-  }
-
-  /// api 配置更新后重建账号。
-  Future<void> applyApi(int apiIdValue, String apiHashValue) async {
-    setSetting('api_id', apiIdValue.toString());
-    setSetting('api_hash', apiHashValue.trim());
-    final key = _apiEditKey.isEmpty ? activeKey : _apiEditKey;
-    _apiEditKey = '';
-    final existing = accounts.where((a) => a.key == key).toList();
-    for (final a in existing) {
-      await _disposeAccount(a);
-    }
     await _createAccount(key);
   }
 
   /// 登录页「重新开始」/ closed 状态时重建当前账号的 client。
   Future<void> restartAccount() async {
     final acc = account;
-    if (acc == null) return;
+    if (acc == null) {
+      await _createAccount(activeKey);
+      return;
+    }
     final key = acc.key;
     await _disposeAccount(acc);
     await _createAccount(key);
@@ -409,7 +385,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// 登录页：从扫码登录回到手机号登录。
-  /// 真实模式下 TDLib 进入 wait_other 后无法直接回到手机号输入，重建 client 即回到 wait_phone。
+  /// 真实模式下 TDLib 进入 wait_other 后必须 logOut 清掉待确认的扫码状态，
+  /// 再重建 client 才会回到 wait_phone。
   Future<void> leaveQrLogin() async {
     final acc = account;
     if (acc == null) return;
@@ -418,7 +395,7 @@ class AppState extends ChangeNotifier {
       acc.cancelDemoQrLogin();
       return;
     }
-    await restartAccount();
+    await logout();
   }
 
   /// 演示模式：模拟手机端扫码并确认，直接进入已登录状态。
@@ -447,8 +424,10 @@ class AppState extends ChangeNotifier {
 
   // ─────────────── config getters ───────────────
 
-  int get apiId => int.tryParse(config['api_id'] ?? '') ?? 0;
-  String get apiHash => config['api_hash'] ?? '';
+  /// Telegram 应用级身份使用内置凭据；旧版本 config.kv 里的 api_id / api_hash 不再参与启动，
+  /// 避免升级后仍被旧的无效凭据拦住。
+  int get apiId => BuiltinApi.id;
+  String get apiHash => BuiltinApi.hash;
   bool get hasApi => apiId > 0 && apiHash.isNotEmpty;
 
   /// 某个账号上次登录用的手机号（main 兼容旧键 phone）。

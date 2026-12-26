@@ -359,7 +359,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       _kv(context, 'TDLib 日志', '${state.dataDir}\\logs\\tdlib.log', selectable: true),
                       const SizedBox(height: 8),
                       Text(
-                        '非官方客户端，与 Telegram 官方无关联，不冒充官方；请使用自己在 my.telegram.org 申请的 api_id / api_hash。',
+                        '非官方客户端，与 Telegram 官方无关联，不冒充官方。',
                         style: TextStyle(fontSize: 12, height: 1.5, color: scheme.onSurfaceVariant),
                       ),
                     ],

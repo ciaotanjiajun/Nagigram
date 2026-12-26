@@ -14,8 +14,6 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  late final TextEditingController _apiIdCtrl;
-  late final TextEditingController _apiHashCtrl;
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _codeCtrl;
   late final TextEditingController _passwordCtrl;
@@ -33,8 +31,6 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
-    _apiIdCtrl = TextEditingController(text: widget.state.config['api_id'] ?? '');
-    _apiHashCtrl = TextEditingController(text: widget.state.config['api_hash'] ?? '');
     _phoneCtrl = TextEditingController(text: widget.state.phoneFor(widget.state.account?.key ?? widget.state.activeKey));
     _codeCtrl = TextEditingController();
     _passwordCtrl = TextEditingController();
@@ -42,8 +38,6 @@ class _LoginPageState extends State<LoginPage> {
 
   @override
   void dispose() {
-    _apiIdCtrl.dispose();
-    _apiHashCtrl.dispose();
     _phoneCtrl.dispose();
     _codeCtrl.dispose();
     _passwordCtrl.dispose();
@@ -51,7 +45,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   String _step(TdAccount? acc) {
-    if (acc == null) return 'api';
+    if (acc == null) return 'loading';
     if (acc.qrMode) return 'qr';
     switch (acc.authState) {
       case 'wait_phone':
@@ -94,25 +88,6 @@ class _LoginPageState extends State<LoginPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<void> _submitApi() async {
-    final id = int.tryParse(_apiIdCtrl.text.trim());
-    final hash = _apiHashCtrl.text.trim();
-    if (id == null || id <= 0) {
-      setState(() => _formError = 'api_id 必须是正整数');
-      return;
-    }
-    if (hash.length < 16) {
-      setState(() => _formError = 'api_hash 格式不正确（通常为 32 位十六进制字符串）');
-      return;
-    }
-    await _run(() async {
-      // 保存凭据后重新走默认的扫码登录流程
-      _phoneChosen = false;
-      _autoQrDone = false;
-      await widget.state.applyApi(id, hash);
-    });
   }
 
   Future<void> _submitPhone() async {
@@ -231,12 +206,6 @@ class _LoginPageState extends State<LoginPage> {
                       ),
                       const SizedBox(height: 22),
                       ..._buildStep(context, state, acc, step, errText),
-                      const SizedBox(height: 22),
-                      Text(
-                        '本地构建 · TDLib 1.8.72 · 非官方客户端',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
-                      ),
                     ],
                   ),
                 ),
@@ -258,7 +227,6 @@ class _LoginPageState extends State<LoginPage> {
           padding: const EdgeInsets.only(bottom: 18),
           child: Text(t, style: TextStyle(fontSize: 13.5, height: 1.55, color: scheme.onSurfaceVariant)),
         );
-    Widget gap() => const SizedBox(height: 12);
     Widget errorBox(String message) => Container(
           margin: const EdgeInsets.only(top: 14),
           padding: const EdgeInsets.all(12),
@@ -288,40 +256,6 @@ class _LoginPageState extends State<LoginPage> {
         );
 
     switch (step) {
-      case 'api':
-        return [
-          title('登录 Telegram'),
-          desc('首次使用需先配置 API 凭据：用你的 Telegram 账号登录 my.telegram.org → API development tools 创建应用，把 api_id 与 api_hash 填在这里（只保存在本机）。保存后将直接进入扫码登录，也可以改用手机号登录。'),
-          TextField(
-            controller: _apiIdCtrl,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'api_id',
-              hintText: '例如 12345678',
-              prefixIcon: Icon(Icons.badge_outlined),
-            ),
-          ),
-          gap(),
-          TextField(
-            controller: _apiHashCtrl,
-            decoration: const InputDecoration(
-              labelText: 'api_hash',
-              hintText: '32 位十六进制字符串',
-              prefixIcon: Icon(Icons.key_outlined),
-            ),
-            onSubmitted: (_) => _submitApi(),
-          ),
-          if (errText != null) errorBox(errText),
-          const SizedBox(height: 20),
-          busyButton('保存并扫码登录', _submitApi),
-          const SizedBox(height: 10),
-          SelectableText(
-            '申请地址：https://my.telegram.org',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-          ),
-        ];
-
       case 'phone':
         return [
           title('登录 Telegram'),
@@ -341,25 +275,18 @@ class _LoginPageState extends State<LoginPage> {
           const SizedBox(height: 20),
           busyButton('获取验证码', _submitPhone),
           const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              TextButton(
-                onPressed: _busy ? null : () => state.editApi(),
-                child: const Text('修改 api_id / api_hash'),
-              ),
-              TextButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () {
-                        _autoQrDone = true;
-                        _phoneChosen = false;
-                        _run(() => state.startQrLogin());
-                      },
-                icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                label: const Text('扫码登录'),
-              ),
-            ],
+          Center(
+            child: TextButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _autoQrDone = true;
+                      _phoneChosen = false;
+                      _run(() => state.startQrLogin());
+                    },
+              icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+              label: const Text('扫码登录'),
+            ),
           ),
         ];
 
@@ -555,21 +482,7 @@ class _LoginPageState extends State<LoginPage> {
             desc('Rust 核心或 TDLib 未能启动。'),
             if (errText != null) errorBox(errText),
             const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton(
-                    onPressed: _busy ? null : () => state.editApi(),
-                    child: const Text('重新填写 API 凭据'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => state.restartAccount(),
-                  child: const Text('重试'),
-                ),
-              ],
-            ),
+            busyButton('重试', () => state.restartAccount()),
           ] else ...[
             const Center(
               child: Padding(
@@ -587,20 +500,9 @@ class _LoginPageState extends State<LoginPage> {
             if (errText != null) ...[
               errorBox(errText),
               const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _busy ? null : () => state.editApi(),
-                      child: const Text('重新填写 API 凭据'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => state.restartAccount(),
-                    child: const Text('重试'),
-                  ),
-                ],
+              OutlinedButton(
+                onPressed: _busy ? null : () => state.restartAccount(),
+                child: const Text('重试'),
               ),
             ],
           ],
