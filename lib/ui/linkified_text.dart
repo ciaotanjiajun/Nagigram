@@ -4,9 +4,24 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../core/link_text.dart';
+import '../core/telegram_link.dart';
+import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 
 typedef ExternalLinkOpener = Future<bool> Function(String url);
+
+/// 统一打开消息里的链接：Telegram 站内链接优先走应用内会话跳转，
+/// 其余地址交给系统浏览器；显式传入 [opener] 时（测试或特殊场景）只走回调。
+Future<bool> openLinkUrl(String url, {ExternalLinkOpener? opener}) async {
+  final target = url.trim();
+  if (!isAllowedExternalUrl(target)) return false;
+  if (opener != null) return opener(target);
+  if (parseTelegramLinkTarget(target) != null) {
+    final handled = await TelegramLinks.instance.open(target);
+    if (handled) return true;
+  }
+  return openExternalUrl(target);
+}
 
 /// 支持点击链接的正文文本：消息正文、媒体说明文字、频道帖子正文共用。
 class LinkifiedText extends StatefulWidget {
@@ -50,9 +65,7 @@ class _LinkifiedTextState extends State<LinkifiedText> {
   }
 
   Future<void> _open(String url) async {
-    if (!isAllowedExternalUrl(url)) return;
-    final opener = widget.opener ?? openExternalUrl;
-    await opener(url);
+    await openLinkUrl(url, opener: widget.opener);
   }
 
   @override

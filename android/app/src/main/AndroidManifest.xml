@@ -31,6 +31,34 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- 让 Telegram 站内链接可以在系统「默认打开」里选择 Nagigram；
+                 t.me 由 Telegram 控制，无法做 assetlinks 验证，但会出现在可打开链接列表里由用户选择。 -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https"/>
+                <data android:host="t.me"/>
+                <data android:host="www.t.me"/>
+                <data android:host="telegram.me"/>
+                <data android:host="www.telegram.me"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="http"/>
+                <data android:host="t.me"/>
+                <data android:host="www.t.me"/>
+                <data android:host="telegram.me"/>
+                <data android:host="www.telegram.me"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="tg"/>
+            </intent-filter>
         </activity>
         <activity
             android:name=".QrScanActivity"

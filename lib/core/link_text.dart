@@ -138,16 +138,22 @@ List<TextLink> findAutoLinks(String text) {
   return out;
 }
 
-/// 正文渲染用：优先使用 TDLib 实体（支持隐藏链接、@用户名），否则自动识别文本网址。
+/// 正文渲染用：优先使用 TDLib 实体（支持隐藏链接、@用户名），并补上实体之外
+/// 自动识别到的文本网址，避免同一条消息里既有 @用户名 又有裸链接时漏掉后者。
 List<TextLink> resolveLinks(String text, List<TextLink> explicit) {
   final usable = explicit
       .where((l) => l.start >= 0 && l.end <= text.length && l.end > l.start && isAllowedExternalUrl(l.url))
       .toList();
-  if (usable.isNotEmpty) {
-    usable.sort((a, b) => a.start.compareTo(b.start));
-    return _dropOverlaps(usable);
+  final auto = findAutoLinks(text);
+  if (usable.isEmpty) return auto;
+  usable.sort((a, b) => a.start.compareTo(b.start));
+  final merged = _dropOverlaps(usable);
+  for (final link in auto) {
+    final overlaps = merged.any((m) => link.start < m.end && m.start < link.end);
+    if (!overlaps) merged.add(link);
   }
-  return findAutoLinks(text);
+  merged.sort((a, b) => a.start.compareTo(b.start));
+  return _dropOverlaps(merged);
 }
 
 List<TextLink> _dropOverlaps(List<TextLink> sorted) {

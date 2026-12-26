@@ -14,6 +14,30 @@ int photoFileIdFrom(dynamic photo) {
   return 0;
 }
 
+/// 读取消息内容里的链接预览：TDLib 1.8.72 起字段名为 `link_preview`，
+/// 旧版本以及兼容测试数据使用 `web_page`，两套都兼容。
+Map<String, dynamic>? linkPreviewFromContent(Map<String, dynamic>? content) {
+  if (content == null) return null;
+  for (final key in const ['link_preview', 'web_page']) {
+    final raw = content[key];
+    if (raw is Map) {
+      final url = ((raw['url'] as String?) ?? '').trim();
+      if (url.isNotEmpty) return Map<String, dynamic>.from(raw);
+    }
+  }
+  return null;
+}
+
+/// `linkPreview.title/description` 在新版 TDLib 里可能是字符串或 formattedText。
+String linkPreviewText(dynamic raw) {
+  if (raw is String) return raw.trim();
+  if (raw is Map) {
+    final text = raw['text'];
+    if (text is String) return text.trim();
+  }
+  return '';
+}
+
 /// TDLib 对象 → 界面模型的轻量封装（不引入任何第三方依赖）。
 class TgChat {
   TgChat({
@@ -124,6 +148,11 @@ class TgMessage {
     this.caption = '',
     this.textLinks = const [],
     this.captionLinks = const [],
+    this.webPageUrl = '',
+    this.webPageDisplayUrl = '',
+    this.webPageTitle = '',
+    this.webPageDescription = '',
+    this.webPageSiteName = '',
     this.isPhoto = false,
     this.photoFileId = 0,
     this.photoPath = '',
@@ -167,6 +196,24 @@ class TgMessage {
   /// 正文与说明文字里的可点击链接（来自 TDLib 文本实体）
   List<TextLink> textLinks;
   List<TextLink> captionLinks;
+
+  /// 消息附带的链接预览（TDLib `link_preview` / 旧版 `web_page`）：频道帖子、网页分享等链接常藏在这里，
+  /// 正文里不一定出现 URL，需要单独展示可点击入口。
+  String webPageUrl;
+  String webPageDisplayUrl;
+  String webPageTitle;
+  String webPageDescription;
+  String webPageSiteName;
+
+  bool get hasWebPage => webPageUrl.trim().isNotEmpty;
+
+  String get webPageLabel {
+    final display = webPageDisplayUrl.trim();
+    if (display.isNotEmpty) return display;
+    final title = webPageTitle.trim();
+    if (title.isNotEmpty) return title;
+    return webPageUrl.trim();
+  }
 
   /// messagePhoto：是否带图片、最佳尺寸对应的 TDLib file_id、本地已下载路径
   bool isPhoto;
@@ -232,9 +279,28 @@ class TgMessage {
   /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
   String get translatableText => (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
 
-  /// 消息内容被编辑时同步正文、说明文字与链接实体。
+  /// 从消息内容读取 TDLib `link_preview`（兼容旧 `web_page`）链接预览字段；没有预览时清空旧值。
+  void applyWebPageFromContent(Map<String, dynamic>? content) {
+    final raw = linkPreviewFromContent(content);
+    if (raw == null) {
+      webPageUrl = '';
+      webPageDisplayUrl = '';
+      webPageTitle = '';
+      webPageDescription = '';
+      webPageSiteName = '';
+      return;
+    }
+    webPageUrl = ((raw['url'] as String?) ?? '').trim();
+    webPageDisplayUrl = ((raw['display_url'] as String?) ?? '').trim();
+    webPageTitle = linkPreviewText(raw['title']);
+    webPageDescription = linkPreviewText(raw['description']);
+    webPageSiteName = ((raw['site_name'] as String?) ?? '').trim();
+  }
+
+  /// 消息内容被编辑时同步正文、说明文字、链接实体与链接预览。
   void updateFromContent(Map<String, dynamic> content) {
     text = messageTextFromContent(content);
+    applyWebPageFromContent(content);
     if (content['@type'] == 'messageText') {
       final formatted = parseFormattedText(content['text']);
       caption = formatted.text;
@@ -262,6 +328,21 @@ class TgMessage {
     var caption = '';
     var textLinks = const <TextLink>[];
     var captionLinks = const <TextLink>[];
+    var webPageUrl = '';
+    var webPageDisplayUrl = '';
+    var webPageTitle = '';
+    var webPageDescription = '';
+    var webPageSiteName = '';
+    if (content != null) {
+      final wp = linkPreviewFromContent(content);
+      if (wp != null) {
+        webPageUrl = ((wp['url'] as String?) ?? '').trim();
+        webPageDisplayUrl = ((wp['display_url'] as String?) ?? '').trim();
+        webPageTitle = linkPreviewText(wp['title']);
+        webPageDescription = linkPreviewText(wp['description']);
+        webPageSiteName = ((wp['site_name'] as String?) ?? '').trim();
+      }
+    }
     if (type == 'messageText') {
       final formatted = parseFormattedText(content?['text']);
       caption = formatted.text;
@@ -348,8 +429,10 @@ class TgMessage {
       if (voiceFileId <= 0) isVoice = false;
     }
 
-    // ── 视频 messageVideo ──
-    var isVideo = type == 'messageVideo';
+    // ── 视频 messageVideo / 动图 messageAnimation ──
+    // 动图本质也是 mp4 视频，统一按视频字段保存；收藏和网盘里才能下载并用系统播放器打开。
+    final isAnimation = type == 'messageAnimation';
+    var isVideo = type == 'messageVideo' || isAnimation;
     var videoFileId = 0;
     var videoName = '';
     var videoSize = 0;
@@ -358,7 +441,7 @@ class TgMessage {
     var videoThumbFileId = 0;
     var videoThumbPath = '';
     if (isVideo && content != null) {
-      final vd = content['video'];
+      final vd = content[isAnimation ? 'animation' : 'video'];
       if (vd is Map) {
         videoName = (vd['file_name'] as String?) ?? '';
         videoDuration = (vd['duration'] is num) ? (vd['duration'] as num).toInt() : 0;
@@ -371,7 +454,7 @@ class TgMessage {
             videoThumbPath = (local['path'] as String?) ?? '';
           }
         }
-        final f = vd['video'];
+        final f = vd[isAnimation ? 'animation' : 'video'];
         if (f is Map) {
           videoFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
           videoSize = _fileSize(f);
@@ -420,6 +503,11 @@ class TgMessage {
       caption: caption,
       textLinks: textLinks,
       captionLinks: captionLinks,
+      webPageUrl: webPageUrl,
+      webPageDisplayUrl: webPageDisplayUrl,
+      webPageTitle: webPageTitle,
+      webPageDescription: webPageDescription,
+      webPageSiteName: webPageSiteName,
       isPhoto: isPhoto,
       photoFileId: photoFileId,
       photoPath: photoPath,
@@ -505,7 +593,20 @@ String messageTextFromContent(Map<String, dynamic>? content) {
   switch (type) {
     case 'messageText':
       final t = content['text'];
-      if (t is Map) return ((t['text'] as String?) ?? '').trim();
+      final body = t is Map ? ((t['text'] as String?) ?? '').trim() : '';
+      if (body.isNotEmpty) return body;
+      // 只有链接预览（频道帖子 / 网页分享）而没有正文时，用预览标题兜底，避免显示空消息。
+      final wp = linkPreviewFromContent(content);
+      if (wp != null) {
+        final title = linkPreviewText(wp['title']);
+        if (title.isNotEmpty) return title;
+        final desc = linkPreviewText(wp['description']);
+        if (desc.isNotEmpty) return desc;
+        final display = ((wp['display_url'] as String?) ?? '').trim();
+        if (display.isNotEmpty) return display;
+        final url = ((wp['url'] as String?) ?? '').trim();
+        if (url.isNotEmpty) return url;
+      }
       return '';
     case 'messagePhoto':
       final c = cap();

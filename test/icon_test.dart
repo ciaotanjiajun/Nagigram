@@ -36,6 +36,9 @@ class IconMetrics {
     required this.maxY,
     required this.backgroundPixels,
     required this.foregroundPixels,
+    required this.inkPixels,
+    required this.inkSumX,
+    required this.inkSumY,
   });
 
   final int width;
@@ -46,11 +49,18 @@ class IconMetrics {
   final int maxY;
   final int backgroundPixels;
   final int foregroundPixels;
+  final int inkPixels;
+  final int inkSumX;
+  final int inkSumY;
 
   double get boxWidth => maxX - minX + 1;
   double get boxHeight => maxY - minY + 1;
   double get centerX => (minX + maxX + 1) / 2 / width;
   double get centerY => (minY + maxY + 1) / 2 / height;
+
+  /// 实际着色面积的质心（视觉重量中心），用于校验光学居中而非只看外接框。
+  double get centroidX => inkPixels == 0 ? 0.5 : inkSumX / inkPixels / width;
+  double get centroidY => inkPixels == 0 ? 0.5 : inkSumY / inkPixels / height;
 }
 
 Future<IconMetrics> measureIcon(String path) async {
@@ -65,6 +75,7 @@ Future<IconMetrics> measureIcon(String path) async {
   final ByteData pixels = data!;
   var minX = imageWidth, maxX = -1, minY = imageHeight, maxY = -1;
   var bgCount = 0, fgCount = 0;
+  var inkPixels = 0, inkSumX = 0, inkSumY = 0;
   for (var y = 0; y < imageHeight; y++) {
     for (var x = 0; x < imageWidth; x++) {
       final i = (y * imageWidth + x) * 4;
@@ -84,6 +95,9 @@ Future<IconMetrics> measureIcon(String path) async {
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
+        inkPixels++;
+        inkSumX += x;
+        inkSumY += y;
       }
     }
   }
@@ -97,6 +111,9 @@ Future<IconMetrics> measureIcon(String path) async {
     maxY: maxY,
     backgroundPixels: bgCount,
     foregroundPixels: fgCount,
+    inkPixels: inkPixels,
+    inkSumX: inkSumX,
+    inkSumY: inkSumY,
   );
 }
 
@@ -114,7 +131,7 @@ List<String> _pathDataList(String xml) => RegExp('android:pathData="([^"]+)"')
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('1024 图标纸飞机外接框最长边 48%–50% 且中心偏差不超过 0.5%', () async {
+  test('1024 图标保留官方光学相对位置，尺寸在 48%–50% 且视觉质心不偏重', () async {
     final metrics = await measureIcon('assets/app_icon.png');
     expect(metrics.width, 1024);
     expect(metrics.height, 1024);
@@ -126,8 +143,12 @@ void main() {
     expect(widthRatio, inInclusiveRange(0.48, 0.50));
     expect(longestRatio, inInclusiveRange(0.48, 0.50));
     expect(heightRatio, inInclusiveRange(0.38, 0.42));
-    expect((metrics.centerX - 0.5).abs(), lessThanOrEqualTo(0.005));
-    expect((metrics.centerY - 0.5).abs(), lessThanOrEqualTo(0.005));
+    // Telegram 官方路径相对圆心略向左偏，用于平衡右侧主翼的视觉重量；
+    // 外接框中心约 47.9%，实际着色质心约 51.7%，两者都落在光学校正 2.5% 内。
+    expect(metrics.centerX, inInclusiveRange(0.475, 0.485));
+    expect((metrics.centerY - 0.5).abs(), lessThanOrEqualTo(0.006));
+    expect((metrics.centroidX - 0.5).abs(), lessThanOrEqualTo(0.025));
+    expect((metrics.centroidY - 0.5).abs(), lessThanOrEqualTo(0.025));
     // 背景 #EADDFF 与前景主色 #625B71 保持不变。
     expect(metrics.backgroundPixels, greaterThan(1024 * 1024 ~/ 2));
     expect(metrics.foregroundPixels, greaterThan(1024 * 1024 ~/ 20));
@@ -145,10 +166,15 @@ void main() {
       final tx = _attr(xml, 'translateX');
       final ty = _attr(xml, 'translateY');
       expect(sx, closeTo(sy, 0.0001), reason: '只允许整组等比缩放');
-      // 108dp 前景层只有中央 72dp 可见，前景按 72/108 缩小后才能与母版同比例。
+      // 108dp 前景层只有中央 72dp 可见，前景按 72/108 缩小后才能与母版同比例；
+      // 并且和母版一样绕画布圆心缩放，保留官方路径略向左偏的光学相对位置。
       expect(sx, closeTo(0.895 * 72 / 108, 0.001));
-      expect(sx * officialPlaneCenter.x + tx, closeTo(120, 0.5));
-      expect(sy * officialPlaneCenter.y + ty, closeTo(120, 0.5));
+      expect(tx, closeTo(120 * (1 - sx), 0.01));
+      expect(ty, closeTo(120 * (1 - sy), 0.01));
+      final visibleCenterX = (sx * officialPlaneCenter.x + tx - 40) / 160;
+      final visibleCenterY = (sy * officialPlaneCenter.y + ty - 40) / 160;
+      expect(visibleCenterX, inInclusiveRange(0.47, 0.49));
+      expect(visibleCenterY, inInclusiveRange(0.49, 0.52));
       // 108dp 画布的安全区为直径 66dp 的圆，缩放后前景最远点不能超出 33dp 半径。
       expect(sx * officialMaxRadius * 108 / 240, lessThanOrEqualTo(33.0));
       // 纸飞机占可见 72dp 图标宽度应保持母版的 48%–50%，机头不贴遮罩边缘。
@@ -177,7 +203,7 @@ void main() {
       frame.image.dispose();
     }
     final legacy = await measureIcon('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png');
-    expect((legacy.centerX - 0.5).abs(), lessThanOrEqualTo(0.015));
+    expect((legacy.centerX - 0.48).abs(), lessThanOrEqualTo(0.015));
     expect((legacy.centerY - 0.5).abs(), lessThanOrEqualTo(0.015));
     final ico = File('windows/runner/resources/app_icon.ico');
     expect(ico.existsSync(), isTrue);

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'core/app_state.dart';
 import 'core/system_accent.dart';
+import 'core/telegram_link_service.dart';
 import 'ui/home_page.dart';
 import 'ui/login_page.dart';
 import 'ui/theme.dart';
@@ -15,6 +16,7 @@ Future<void> main() async {
   AppState? state;
   String? fatal;
   try {
+    await TelegramLinks.instance.init();
     state = await AppState.boot();
     final view = ui.PlatformDispatcher.instance.views.first;
     state.core.log('view physical=${view.physicalSize.width}x${view.physicalSize.height} dpr=${view.devicePixelRatio} logical=${view.physicalSize.width / view.devicePixelRatio}x${view.physicalSize.height / view.devicePixelRatio}');

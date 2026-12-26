@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -6,6 +7,7 @@ import '../core/app_state.dart';
 import '../core/app_version.dart';
 import '../core/phone_mask.dart';
 import '../core/td_account.dart';
+import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
 import 'device_sessions_page.dart';
@@ -113,49 +115,33 @@ class _SettingsPageState extends State<SettingsPage> {
     _snack(picked == updateChannelStable ? '已切换到正式版渠道' : '已切换到测试版渠道');
   }
 
+  Future<void> _openLinkDefaults() async {
+    final ok = await TelegramLinks.instance.openSystemDefaultSettings();
+    if (!mounted) return;
+    if (!ok) _snack('无法打开系统默认打开设置');
+  }
+
   Future<void> _handleUpdateTap(UpdateChecker u) async {
     if (u.busy) return;
-    if (!u.hasUpdate) {
-      await u.check();
+    // 与 Music 一致：发现新版本后再点一次就直接下载安装，不再弹确认框。
+    if (u.hasUpdate) {
+      final result = await u.startUpdate();
       if (!mounted) return;
-      if (u.error != null) {
-        _snack('检查更新失败：${u.error}');
-      } else if (u.hasUpdate) {
-        _snack('发现新版本 ${u.latestVersion}');
-      } else {
-        _snack('已是最新版本');
+      if (result != null) {
+        _snack(result);
+      } else if (u.downloadError != null) {
+        _snack(u.downloadError!);
       }
       return;
     }
-    final size = u.currentAsset?.sizeText ?? '';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('发现新版本 ${u.latestVersion}'),
-        content: Text(
-          size.isEmpty
-              ? '下载完成后会自动校验安装包并调起安装。'
-              : '安装包大小 $size · 下载完成后自动校验 SHA-256 并调起安装。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('下载并安装'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    final result = await u.startUpdate();
+    await u.check();
     if (!mounted) return;
-    if (result != null) {
-      _snack(result);
-    } else if (u.downloadError != null) {
-      _snack(u.downloadError!);
+    if (u.error != null) {
+      _snack('检查更新失败：${u.error}');
+    } else if (u.hasUpdate) {
+      _snack('发现新版本 ${u.latestVersion}，再点一次下载更新');
+    } else {
+      _snack('已是最新版本');
     }
   }
 
@@ -336,6 +322,10 @@ class _SettingsPageState extends State<SettingsPage> {
                           title = '正在安装更新';
                         } else if (u.checking) {
                           title = '正在检查更新';
+                        } else if (u.hasUpdate) {
+                          title = '发现新版本 ${u.latestVersion}';
+                        } else if (u.error != null) {
+                          title = '检查更新失败';
                         } else {
                           title = '检查更新';
                         }
@@ -371,7 +361,8 @@ class _SettingsPageState extends State<SettingsPage> {
                             child: CircularProgressIndicator(strokeWidth: 2.2),
                           );
                         } else if (u.hasUpdate) {
-                          trailingText = 'v${u.latestVersion} · 可更新';
+                          final size = u.currentAsset?.sizeText ?? '';
+                          trailingText = size.isEmpty ? '点击更新' : '$size · 点击更新';
                         } else if (u.error != null) {
                           trailingText = '重试';
                         } else {
@@ -402,6 +393,15 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                       onTap: _openRepo,
                     ),
+                    if (Platform.isAndroid)
+                      SettingsRow(
+                        icon: Icons.link_rounded,
+                        title: '默认打开链接',
+                        subtitle: '在系统设置中让 t.me 链接使用 Nagigram 打开',
+                        trailingText: '系统设置',
+                        showChevron: true,
+                        onTap: _openLinkDefaults,
+                      ),
                   ],
                 ),
               ],

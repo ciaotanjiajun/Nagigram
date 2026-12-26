@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'models.dart';
 import 'rust_core.dart';
+import 'telegram_link.dart';
 
 class TgApiException implements Exception {
   TgApiException(this.code, this.message);
@@ -695,6 +696,146 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 打开会话并加载包含指定消息的一段历史，供 t.me/频道/帖子 链接定位。
+  Future<void> openChatAtMessage(int chatId, int messageId) async {
+    if (demo) return;
+    await openChat(chatId);
+    try {
+      final res = await invokeChecked('getChatHistory', {
+        'chat_id': chatId,
+        'from_message_id': messageId,
+        'offset': 0,
+        'limit': 40,
+        'only_local': false,
+      }, const Duration(seconds: 25));
+      final rawMsgs = res['messages'];
+      if (rawMsgs is List) {
+        for (final raw in rawMsgs.reversed) {
+          if (raw is Map) {
+            _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+          }
+        }
+      }
+      notifyListeners();
+    } catch (e) {
+      lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  /// 解析 t.me / telegram.me / tg:// 链接到本账号可见的会话 id，不在这里加载历史。
+  /// 公开用户名走 searchPublicChat；私有链接按 -100<channelId> 取会话；
+  /// 返回 null 表示账号无法访问（未加入私有频道 / 用户名不存在等）。
+  /// 真正的会话打开与消息定位交给 ChatView 的 openChat / openChatAtMessage，避免重复请求。
+  Future<TelegramLinkRoute?> resolveTelegramLink(TelegramLinkTarget target) async {
+    if (demo) return null;
+    var chatId = target.chatId;
+    if (chatId == null && target.username != null) {
+      try {
+        final raw = await invokeChecked('searchPublicChat', {
+          'username': target.username!,
+        }, const Duration(seconds: 25));
+        if (raw['@type'] == 'chat' && raw['id'] is num) {
+          final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+          chats[chat.id] = chat;
+          chatId = chat.id;
+        }
+      } catch (e) {
+        lastError = e.toString();
+      }
+    } else if (chatId != null && !chats.containsKey(chatId)) {
+      try {
+        final raw = await invokeChecked('getChat', {
+          'chat_id': chatId,
+        }, const Duration(seconds: 20));
+        if (raw['@type'] == 'chat' && raw['id'] is num) {
+          final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+          chats[chat.id] = chat;
+        } else {
+          chatId = null;
+        }
+      } catch (e) {
+        lastError = e.toString();
+        chatId = null;
+      }
+    }
+    notifyListeners();
+    if (chatId == null) return null;
+    return TelegramLinkRoute(chatId: chatId, messageId: target.messageId);
+  }
+
+  /// 检查邀请链接信息；已加入的频道/群会带回有效 chat_id。
+  Future<TelegramInviteInfo?> inspectTelegramInvite(String hash) async {
+    if (demo) return null;
+    try {
+      final raw = await invokeChecked('checkChatInviteLink', {
+        'invite_link': 'https://t.me/+$hash',
+      }, const Duration(seconds: 20));
+      if (raw['@type'] != 'chatInviteLinkInfo') return null;
+      return TelegramInviteInfo(
+        chatId: _int(raw['chat_id']),
+        title: ((raw['title'] as String?) ?? '').trim(),
+        memberCount: (raw['member_count'] is num) ? (raw['member_count'] as num).toInt() : 0,
+        isChannel: raw['type'] == 'inviteLinkChatTypeChannel',
+        requiresApproval: raw['creates_join_request'] == true,
+      );
+    } catch (e) {
+      lastError = e.toString();
+      return null;
+    }
+  }
+
+  /// 用户确认后通过邀请链接加入频道/群。TDLib 1.8.72 起返回 chatJoinResult：
+  /// 成功时拿 chat_id；需要审批时只提交申请，不算失败。
+  Future<TelegramLinkRoute?> joinTelegramInvite(String hash) async {
+    if (demo) return null;
+    try {
+      final raw = await invokeChecked('joinChatByInviteLink', {
+        'invite_link': 'https://t.me/+$hash',
+      }, const Duration(seconds: 25));
+      final type = raw['@type'];
+      if (type == 'chatJoinResultSuccess') {
+        final chatId = _int(raw['chat_id']);
+        if (chatId == 0) {
+          lastError = '加入成功但未返回会话';
+          return null;
+        }
+        if (!chats.containsKey(chatId)) {
+          try {
+            final chatRaw = await invokeChecked('getChat', {
+              'chat_id': chatId,
+            }, const Duration(seconds: 20));
+            if (chatRaw['@type'] == 'chat' && chatRaw['id'] is num) {
+              final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
+              chats[chat.id] = chat;
+            }
+          } catch (_) {
+            // 会话信息稍后由 openChat 补齐，不阻塞跳转。
+          }
+        }
+        notifyListeners();
+        return TelegramLinkRoute(chatId: chatId);
+      }
+      if (type == 'chatJoinResultRequestSent') {
+        lastError = '已提交加入申请，等待管理员批准';
+        return null;
+      }
+      if (type == 'chatJoinResultGuardBotApprovalRequired') {
+        lastError = '该频道需要先完成验证才能加入';
+        return null;
+      }
+      if (type == 'chatJoinResultDeclined') {
+        lastError = '该邀请链接已被拒绝';
+        return null;
+      }
+      lastError = '未能加入该频道';
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+    notifyListeners();
+    return null;
+  }
+
   // ─────────────── media: photos ───────────────
 
   /// 下载图片消息的最佳尺寸到本地并写回 [TgMessage.photoPath]。
@@ -1137,6 +1278,7 @@ class TdAccount extends ChangeNotifier {
         if (m.chatId <= 0) m.chatId = uid;
         if (!seen.add('${m.chatId}:${m.id}')) continue;
         final hasContent = m.translatableText.trim().isNotEmpty ||
+            m.hasWebPage ||
             m.isPhoto ||
             m.isDocument ||
             m.isVideo ||
