@@ -1,0 +1,849 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../core/app_state.dart';
+import '../core/models.dart';
+import '../core/td_account.dart';
+import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
+import 'settings_widgets.dart';
+
+String _formatBytes(int bytes) {
+  if (bytes <= 0) return '0 B';
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+}
+
+String _sizeOfFile(String path) {
+  if (path.isEmpty) return '';
+  try {
+    final f = File(path);
+    if (!f.existsSync()) return '';
+    return _formatBytes(f.lengthSync());
+  } catch (_) {
+    return '';
+  }
+}
+
+String _mediaName(TgMessage m, String kind) {
+  if (kind == 'video') {
+    final name = m.videoName.trim();
+    if (name.isNotEmpty) return name;
+    final cap = m.caption.trim();
+    return cap.isNotEmpty ? cap : '未命名视频';
+  }
+  if (kind == 'doc') {
+    final name = m.docName.trim();
+    return name.isNotEmpty ? name : '未命名文件';
+  }
+  return '语音消息';
+}
+
+class _DownloadItem {
+  _DownloadItem({required this.message, required this.kind});
+
+  final TgMessage message;
+  final String kind;
+
+  String get name => _mediaName(message, kind);
+  String path(TdAccount acc) => acc.localPathOf(message, kind);
+  bool busy(TdAccount acc) => acc.isDownloadingKind(message, kind);
+  bool get done {
+    final p = message.kindPath(kind);
+    return p.isNotEmpty && File(p).existsSync();
+  }
+
+  int get total {
+    if (kind == 'video') {
+      return message.videoTotalBytes > 0 ? message.videoTotalBytes : message.videoSize;
+    }
+    if (kind == 'doc') return message.docSize;
+    return message.voiceDuration > 0 ? 0 : 0;
+  }
+
+  int get got {
+    if (kind == 'video') return message.videoDownloadedBytes;
+    return 0;
+  }
+}
+
+extension on TgMessage {
+  String kindPath(String kind) {
+    switch (kind) {
+      case 'video':
+        return videoPath;
+      case 'doc':
+        return docPath;
+      case 'voice':
+        return voicePath;
+      default:
+        return '';
+    }
+  }
+}
+
+/// 下载管理：展示当前会话缓存里正在下载与已下载完成的视频、文件、语音，
+/// 支持打开、单个删除以及一键清空本地媒体缓存。
+class DownloadManagerPage extends StatefulWidget {
+  const DownloadManagerPage({super.key, required this.state, required this.account});
+
+  final AppState state;
+  final TdAccount account;
+
+  @override
+  State<DownloadManagerPage> createState() => _DownloadManagerPageState();
+}
+
+class _DownloadManagerPageState extends State<DownloadManagerPage> {
+  bool _clearing = false;
+
+  List<_DownloadItem> _buildItems() {
+    final acc = widget.account;
+    final items = <_DownloadItem>[];
+    for (final m in acc.allCachedMessages) {
+      if (m.isVideo || m.videoPath.isNotEmpty || m.videoLoading || m.videoError != null) {
+        items.add(_DownloadItem(message: m, kind: 'video'));
+      }
+      if (m.isDocument || m.docPath.isNotEmpty || m.docLoading || m.docError != null) {
+        items.add(_DownloadItem(message: m, kind: 'doc'));
+      }
+      if (m.isVoice || m.voicePath.isNotEmpty || m.voiceLoading || m.voiceError != null) {
+        items.add(_DownloadItem(message: m, kind: 'voice'));
+      }
+    }
+    return items;
+  }
+
+  Future<void> _open(_DownloadItem item) async {
+    final path = item.path(widget.account);
+    if (path.isEmpty || !File(path).existsSync()) return;
+    if (item.kind == 'video') {
+      openVideoWithSystem(path);
+    } else {
+      openWithSystem(path);
+    }
+  }
+
+  Future<void> _delete(_DownloadItem item) async {
+    final freed = await widget.account.deleteLocalMedia(item.message, item.kind);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已删除 ${item.name}${freed > 0 ? ' · 释放 ${_formatBytes(freed)}' : ''}')),
+    );
+  }
+
+  Future<void> _clearAll() async {
+    if (_clearing) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空本地媒体缓存'),
+        content: const Text('将删除已下载的视频、文件和语音文件，聊天记录不受影响。再次打开时需要重新下载。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清空')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearing = true);
+    final freed = await widget.account.clearAllLocalMedia();
+    if (!mounted) return;
+    setState(() => _clearing = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已清空本地媒体缓存 · 释放 ${_formatBytes(freed)}')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: widget.account,
+      builder: (context, _) {
+        final items = _buildItems();
+        final active = items.where((it) => it.busy(widget.account) || (!it.done && it.message.kindError(it.kind) == null)).toList();
+        final done = items.where((it) => it.done).toList();
+        final failed = items.where((it) => !it.busy(widget.account) && !it.done).toList();
+        final totalDone = done.fold<int>(0, (sum, it) => sum + _fileSize(it.path(widget.account)));
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('下载管理'),
+            actions: [
+              IconButton(
+                tooltip: '清空本地媒体缓存',
+                onPressed: _clearing ? null : _clearAll,
+                icon: const Icon(Icons.delete_sweep_outlined),
+              ),
+            ],
+          ),
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                children: [
+                  SettingsGroupCard(
+                    title: '本地媒体概览',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.download_done_rounded,
+                        title: '已下载完成',
+                        trailingText: '${done.length} 个 · ${_formatBytes(totalDone)}',
+                      ),
+                      SettingsRow(
+                        icon: Icons.downloading_rounded,
+                        title: '正在下载',
+                        trailingText: '${active.length} 个',
+                      ),
+                      SettingsRow(
+                        icon: Icons.error_outline_rounded,
+                        title: '下载失败或未完成',
+                        trailingText: '${failed.length} 个',
+                      ),
+                    ],
+                  ),
+                  if (items.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 48),
+                      child: Column(
+                        children: [
+                          Icon(Icons.download_outlined, size: 44, color: scheme.outline),
+                          const SizedBox(height: 12),
+                          Text('暂无下载记录', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+                          const SizedBox(height: 4),
+                          Text(
+                            '在会话或网盘里点击视频、文件下载后会显示在这里',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (active.isNotEmpty)
+                    SettingsGroupCard(
+                      title: '正在下载 · ${active.length}',
+                      children: [for (final it in active) _tile(it, scheme)],
+                    ),
+                  if (failed.isNotEmpty)
+                    SettingsGroupCard(
+                      title: '失败或未完成 · ${failed.length}',
+                      children: [for (final it in failed) _tile(it, scheme)],
+                    ),
+                  if (done.isNotEmpty)
+                    SettingsGroupCard(
+                      title: '已下载完成 · ${done.length}',
+                      children: [for (final it in done) _tile(it, scheme)],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  int _fileSize(String path) {
+    if (path.isEmpty) return 0;
+    try {
+      final f = File(path);
+      return f.existsSync() ? f.lengthSync() : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Widget _tile(_DownloadItem item, ColorScheme scheme) {
+    final acc = widget.account;
+    final busy = item.busy(acc);
+    final path = item.path(acc);
+    final done = path.isNotEmpty && File(path).existsSync();
+    final total = item.total;
+    final got = item.got;
+    final progress = total > 0 && got > 0 ? (got / total).clamp(0.0, 1.0) : null;
+    final icon = item.kind == 'video'
+        ? Icons.movie_outlined
+        : item.kind == 'doc'
+            ? Icons.insert_drive_file_outlined
+            : Icons.mic_none_rounded;
+    final err = item.message.kindError(item.kind);
+    final subtitle = done
+        ? '已下载 · ${_sizeOfFile(path)}'
+        : err != null
+            ? '失败：$err'
+            : busy
+                ? progress != null
+                    ? '正在下载 ${(progress * 100).round()}%${total > 0 ? ' · ${_formatBytes(total)}' : ''}'
+                    : '正在下载…'
+                : '未下载';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      child: Row(
+        children: [
+          SettingsIconBox(icon),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, color: err != null ? scheme.error : scheme.onSurfaceVariant)),
+                if (busy)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(value: progress, minHeight: 3),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (done) ...[
+            IconButton(
+              tooltip: '打开',
+              onPressed: () => _open(item),
+              icon: Icon(Icons.open_in_new_rounded, size: 19, color: scheme.primary),
+            ),
+            IconButton(
+              tooltip: '删除本地文件',
+              onPressed: () => _delete(item),
+              icon: Icon(Icons.delete_outline_rounded, size: 19, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+extension on TgMessage {
+  String? kindError(String kind) {
+    switch (kind) {
+      case 'video':
+        return videoError;
+      case 'doc':
+        return docError;
+      case 'voice':
+        return voiceError;
+      default:
+        return null;
+    }
+  }
+}
+
+class _StorageScan {
+  _StorageScan({
+    required this.totalBytes,
+    required this.topDirs,
+    required this.videoBytes,
+    required this.docBytes,
+    required this.voiceBytes,
+    required this.imageBytes,
+  });
+
+  final int totalBytes;
+  final List<MapEntry<String, int>> topDirs;
+  final int videoBytes;
+  final int docBytes;
+  final int voiceBytes;
+  final int imageBytes;
+}
+
+/// 存储空间管理：统计应用数据目录与已下载媒体占用，支持清理本地媒体缓存。
+class StorageManagerPage extends StatefulWidget {
+  const StorageManagerPage({super.key, required this.state, required this.account});
+
+  final AppState state;
+  final TdAccount account;
+
+  @override
+  State<StorageManagerPage> createState() => _StorageManagerPageState();
+}
+
+class _StorageManagerPageState extends State<StorageManagerPage> {
+  bool _scanning = true;
+  bool _clearing = false;
+  _StorageScan? _scan;
+
+  @override
+  void initState() {
+    super.initState();
+    _scanNow();
+  }
+
+  int _fileLen(String path, Set<String> seenLen) {
+    if (path.isEmpty || !seenLen.add(path)) return 0;
+    try {
+      final f = File(path);
+      return f.existsSync() ? f.lengthSync() : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<_StorageScan> _performScan() async {
+    final root = widget.state.dataDir;
+    var total = 0;
+    final dirSizes = <String, int>{};
+    try {
+      final dir = Directory(root);
+      if (await dir.exists()) {
+        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+          if (entity is! File) continue;
+          try {
+            final len = await entity.length();
+            total += len;
+            final rel = entity.path.startsWith(root)
+                ? entity.path.substring(root.length).replaceAll('\\', '/')
+                : entity.path.replaceAll('\\', '/');
+            final cut = rel.indexOf('/');
+            final name = cut >= 0 ? rel.substring(0, cut) : rel;
+            final key = name.isEmpty ? '其它文件' : name;
+            dirSizes[key] = (dirSizes[key] ?? 0) + len;
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    var videoBytes = 0;
+    var docBytes = 0;
+    var voiceBytes = 0;
+    var imageBytes = 0;
+    final seen = <String>{};
+    for (final m in widget.account.allCachedMessages) {
+      videoBytes += _fileLen(m.videoPath, seen);
+      docBytes += _fileLen(m.docPath, seen);
+      voiceBytes += _fileLen(m.voicePath, seen);
+      imageBytes += _fileLen(m.photoPath, seen);
+      imageBytes += _fileLen(m.videoThumbPath, seen);
+      imageBytes += _fileLen(m.stickerPath, seen);
+    }
+    final dirs = dirSizes.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return _StorageScan(
+      totalBytes: total,
+      topDirs: dirs.take(8).toList(),
+      videoBytes: videoBytes,
+      docBytes: docBytes,
+      voiceBytes: voiceBytes,
+      imageBytes: imageBytes,
+    );
+  }
+
+  Future<void> _scanNow() async {
+    setState(() => _scanning = true);
+    final result = await _performScan();
+    if (!mounted) return;
+    setState(() {
+      _scan = result;
+      _scanning = false;
+    });
+  }
+
+  Future<void> _clearMedia() async {
+    if (_clearing) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清理本地媒体缓存'),
+        content: const Text('将删除已下载的视频、文件和语音文件，聊天记录和账号登录状态不受影响。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清理')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearing = true);
+    final freed = await widget.account.clearAllLocalMedia();
+    if (!mounted) return;
+    setState(() => _clearing = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已清理本地媒体缓存 · 释放 ${_formatBytes(freed)}')),
+    );
+    await _scanNow();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scan = _scan;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('存储空间管理'),
+        actions: [
+          IconButton(
+            tooltip: '重新扫描',
+            onPressed: _scanning ? null : _scanNow,
+            icon: _scanning
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              SettingsGroupCard(
+                title: '应用数据',
+                children: [
+                  SettingsRow(
+                    icon: Icons.storage_rounded,
+                    title: '数据目录占用',
+                    trailingText: _scanning ? '正在扫描…' : _formatBytes(scan?.totalBytes ?? 0),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
+                    child: SelectableText(
+                      widget.state.dataDir,
+                      style: const TextStyle(fontSize: 14, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+              SettingsGroupCard(
+                title: '已下载媒体',
+                children: [
+                  SettingsRow(
+                    icon: Icons.movie_outlined,
+                    title: '视频',
+                    trailingText: _formatBytes(scan?.videoBytes ?? 0),
+                  ),
+                  SettingsRow(
+                    icon: Icons.insert_drive_file_outlined,
+                    title: '文件',
+                    trailingText: _formatBytes(scan?.docBytes ?? 0),
+                  ),
+                  SettingsRow(
+                    icon: Icons.mic_none_rounded,
+                    title: '语音',
+                    trailingText: _formatBytes(scan?.voiceBytes ?? 0),
+                  ),
+                  SettingsRow(
+                    icon: Icons.image_outlined,
+                    title: '图片、贴纸与缩略图',
+                    trailingText: _formatBytes(scan?.imageBytes ?? 0),
+                  ),
+                  SettingsRow(
+                    icon: Icons.cleaning_services_rounded,
+                    title: '清理本地媒体缓存',
+                    trailing: _clearing
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : null,
+                    showChevron: !_clearing,
+                    enabled: !_clearing,
+                    onTap: _clearMedia,
+                  ),
+                ],
+              ),
+              if (!_scanning && scan != null && scan.topDirs.isNotEmpty)
+                SettingsGroupCard(
+                  title: '数据目录明细',
+                  children: [
+                    for (final entry in scan.topDirs)
+                      SettingsRow(
+                        icon: _dirIcon(entry.key),
+                        title: entry.key,
+                        trailingText: _formatBytes(entry.value),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  IconData _dirIcon(String name) {
+    final lower = name.toLowerCase();
+    if (lower.contains('td') || lower.contains('db') || lower.endsWith('.db')) {
+      return Icons.storage_rounded;
+    }
+    if (lower.contains('download') || lower.contains('file')) return Icons.folder_outlined;
+    if (lower.contains('demo')) return Icons.collections_outlined;
+    if (lower.contains('log')) return Icons.article_outlined;
+    return Icons.folder_open_rounded;
+  }
+}
+
+/// 通知管理：保存消息通知偏好，并说明 FCM 离线推送所需的外部配置。
+class NotificationSettingsPage extends StatelessWidget {
+  const NotificationSettingsPage({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: state,
+      builder: (context, _) {
+        final enabled = state.notificationsEnabled;
+        return Scaffold(
+          appBar: AppBar(title: const Text('通知管理')),
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                children: [
+                  SettingsGroupCard(
+                    title: '消息通知',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.notifications_rounded,
+                        title: '接收消息通知',
+                        trailing: Switch(
+                          value: enabled,
+                          onChanged: (v) => state.setBoolSetting('notifications_enabled', v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  SettingsGroupCard(
+                    title: '通知类型',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.person_rounded,
+                        title: '私聊',
+                        trailing: Switch(
+                          value: enabled && state.notifyPrivate,
+                          onChanged: enabled ? (v) => state.setBoolSetting('notify_private', v) : null,
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.groups_rounded,
+                        title: '群组',
+                        trailing: Switch(
+                          value: enabled && state.notifyGroups,
+                          onChanged: enabled ? (v) => state.setBoolSetting('notify_groups', v) : null,
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.campaign_rounded,
+                        title: '频道',
+                        trailing: Switch(
+                          value: enabled && state.notifyChannels,
+                          onChanged: enabled ? (v) => state.setBoolSetting('notify_channels', v) : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SettingsGroupCard(
+                    title: '提醒方式',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.preview_rounded,
+                        title: '显示消息预览',
+                        trailing: Switch(
+                          value: enabled && state.notifyPreview,
+                          onChanged: enabled ? (v) => state.setBoolSetting('notify_preview', v) : null,
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.volume_up_rounded,
+                        title: '提示音',
+                        trailing: Switch(
+                          value: enabled && state.notifySound,
+                          onChanged: enabled ? (v) => state.setBoolSetting('notify_sound', v) : null,
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.vibration_rounded,
+                        title: '震动',
+                        trailing: Switch(
+                          value: enabled && state.notifyVibrate,
+                          onChanged: enabled ? (v) => state.setBoolSetting('notify_vibrate', v) : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SettingsGroupCard(
+                    title: '推送服务',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.cloud_off_rounded,
+                        title: 'FCM 离线推送',
+                        trailingText: '未接入',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 自动删除消息：读写 TDLib 的「新会话默认自动删除时间」，现有会话保持不变。
+class AutoDeleteSettingsPage extends StatefulWidget {
+  const AutoDeleteSettingsPage({super.key, required this.state, required this.account});
+
+  final AppState state;
+  final TdAccount account;
+
+  @override
+  State<AutoDeleteSettingsPage> createState() => _AutoDeleteSettingsPageState();
+}
+
+class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
+  static const _options = <(int, String)>[
+    (0, '关闭'),
+    (86400, '1 天'),
+    (7 * 86400, '7 天'),
+    (30 * 86400, '30 天'),
+    (90 * 86400, '90 天'),
+    (180 * 86400, '180 天'),
+    (365 * 86400, '365 天'),
+  ];
+
+  bool _loading = true;
+  bool _saving = false;
+  int _seconds = 0;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final seconds = await widget.account.fetchDefaultAutoDeleteSeconds();
+      if (!mounted) return;
+      setState(() {
+        _seconds = seconds.clamp(0, 365 * 86400);
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _seconds = int.tryParse(widget.state.config['auto_delete_seconds'] ?? '0') ?? 0;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _select(int seconds) async {
+    if (_saving || seconds == _seconds) return;
+    setState(() => _saving = true);
+    try {
+      await widget.account.setDefaultAutoDeleteSeconds(seconds);
+      widget.state.setSetting('auto_delete_seconds', '$seconds');
+      if (!mounted) return;
+      setState(() {
+        _seconds = seconds;
+        _saving = false;
+        _error = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(seconds == 0 ? '已关闭新会话默认自动删除' : '新会话默认 ${seconds ~/ 86400} 天后自动删除消息')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('设置失败：$_error')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('自动删除消息')),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              SettingsGroupCard(
+                title: '新会话默认自动删除时间',
+                children: [
+                  if (_loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else
+                    for (final option in _options)
+                      SettingsRow(
+                        icon: option.$1 == 0 ? Icons.timer_off_outlined : Icons.timer_outlined,
+                        title: option.$2,
+                        trailing: _seconds == option.$1
+                            ? Icon(Icons.check_circle_rounded, size: 20, color: scheme.primary)
+                            : const SizedBox(width: 20, height: 20),
+                        enabled: !_saving,
+                        onTap: () => _select(option.$1),
+                      ),
+                ],
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
+                  child: Text('读取或同步失败：$_error', style: TextStyle(fontSize: 14, color: scheme.error)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 最近通话：当前版本尚未接入 Telegram 通话协议，明确展示空状态而不是伪造记录。
+class RecentCallsPage extends StatelessWidget {
+  const RecentCallsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('最近通话')),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 74,
+                height: 74,
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.call_outlined, size: 34, color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 16),
+              const Text('暂无最近通话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Text(
+                '当前版本尚未接入 Telegram 语音与视频通话协议，因此无法发起或记录通话。这里不会展示伪造的通话记录。',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, height: 1.55, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

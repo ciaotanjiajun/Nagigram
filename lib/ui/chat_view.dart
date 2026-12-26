@@ -30,19 +30,21 @@ void openWithSystem(String path) {
   }
 }
 
-/// 打开视频：Android 优先走应用内全屏播放器，其余平台交给系统默认播放器。
-void openVideoWithSystem(String path) {
+/// 打开视频：Android 优先走应用内全屏播放器，支持本地路径与本地 HTTP 流地址；
+/// 其余平台交给系统默认播放器。
+void openVideoWithSystem(String target) {
   if (Platform.isAndroid) {
+    final isUrl = target.startsWith('http://') || target.startsWith('https://');
     const MethodChannel('nagigram/platform')
-        .invokeMethod<bool>('playVideo', {'path': path})
+        .invokeMethod<bool>('playVideo', isUrl ? {'url': target} : {'path': target})
         .then((ok) {
-      if (ok != true) openWithSystem(path);
+      if (ok != true) openWithSystem(target);
     }).catchError((_) {
-      openWithSystem(path);
+      openWithSystem(target);
     });
     return;
   }
-  openWithSystem(path);
+  openWithSystem(target);
 }
 
 class ChatView extends StatefulWidget {
@@ -80,12 +82,19 @@ class _ChatViewState extends State<ChatView> {
   bool _focusScrolled = false;
   bool _sending = false;
 
+  /// 记住每个会话离开前的滚动位置，站内链接跳转后返回能回到原来的消息页面。
+  static final Map<int, double> _scrollMemory = <int, double>{};
+  double? _pendingRestoreOffset;
+
   @override
   void initState() {
     super.initState();
+    final focus = widget.focusMessageId;
+    if (focus == null || focus <= 0) {
+      _pendingRestoreOffset = _scrollMemory[widget.chatId];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final focus = widget.focusMessageId;
       if (focus != null && focus > 0) {
         widget.account.openChatAtMessage(widget.chatId, focus);
       } else {
@@ -96,6 +105,9 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   void dispose() {
+    if (_scrollCtrl.hasClients) {
+      _scrollMemory[widget.chatId] = _scrollCtrl.offset;
+    }
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _inputFocus.dispose();
@@ -120,6 +132,15 @@ class _ChatViewState extends State<ChatView> {
         WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(animate: true));
       }
     }
+    if (_pendingRestoreOffset != null && messages.isNotEmpty) {
+      final offset = _pendingRestoreOffset!;
+      _pendingRestoreOffset = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollCtrl.hasClients) return;
+        final max = _scrollCtrl.position.maxScrollExtent;
+        if (max > 0) _scrollCtrl.jumpTo(offset.clamp(0.0, max));
+      });
+    }
     if (widget.focusMessageId != null && !_focusScrolled) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _focusScrolled) return;
@@ -135,7 +156,11 @@ class _ChatViewState extends State<ChatView> {
       });
     }
     // 图片消息：还没下载的开始下载（downloadPhoto 内部会去重并触发重建）
+    final isGroup = widget.account.chats[widget.chatId]?.isGroup == true;
     for (final m in messages) {
+      if (isGroup && !m.isOutgoing && m.hasSenderIdentity) {
+        widget.account.ensureSenderProfile(m);
+      }
       if (m.isPhoto && m.photoPath.isEmpty && !m.photoLoading && m.photoError == null) {
         unawaited(widget.account.downloadPhoto(m));
       }
@@ -187,11 +212,16 @@ class _ChatViewState extends State<ChatView> {
   }
 
   Widget _buildBubble(TgMessage m) {
+    final chat = widget.account.chats[widget.chatId];
+    final showSender = chat?.isGroup == true && !m.isOutgoing;
     return _MessageBubble(
       key: ValueKey(m.id),
       message: m,
       state: widget.state,
       targetLangLabel: '目标语言',
+      showSender: showSender,
+      senderName: showSender ? widget.account.senderNameOf(m) : '',
+      senderAvatarPath: showSender ? widget.account.senderAvatarOf(m) : '',
       translationOnly: widget.state.translationDisplay == 'translation',
       translationRevealedOriginal: _revealedTranslationOriginal.contains(m.id),
       onToggleTranslationOriginal: () {
@@ -217,9 +247,14 @@ class _ChatViewState extends State<ChatView> {
       },
       onDownloadVideo: () async {
         m.videoError = null;
-        await widget.account.downloadVideo(m);
-        if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
-          openVideoWithSystem(m.videoPath);
+        final target = await widget.account.prepareVideoPlayback(m);
+        if (!mounted) return;
+        if (target != null && target.isNotEmpty) {
+          openVideoWithSystem(target);
+        } else if (m.videoError != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('视频加载失败：${m.videoError}')),
+          );
         }
       },
       onRetrySticker: () {
@@ -312,6 +347,8 @@ class _ChatViewState extends State<ChatView> {
     final scheme = Theme.of(context).colorScheme;
     final chat = widget.account.chats[widget.chatId];
     final messages = widget.account.messagesOf(widget.chatId);
+    final media = MediaQuery.sizeOf(context);
+    final compactLandscape = media.width > media.height && media.height < 520;
     if (chat == null) {
       return Center(
         child: Text('会话不存在或已删除', style: TextStyle(color: scheme.onSurfaceVariant)),
@@ -327,8 +364,13 @@ class _ChatViewState extends State<ChatView> {
     return Column(
       children: [
         Container(
-          height: 68,
-          padding: EdgeInsets.fromLTRB(widget.onBack != null ? 4 : 20, 0, 20, 0),
+          height: compactLandscape ? 54 : 68,
+          padding: EdgeInsets.fromLTRB(
+            widget.onBack != null ? 4 : (compactLandscape ? 12 : 20),
+            0,
+            compactLandscape ? 12 : 20,
+            0,
+          ),
           child: Row(
             children: [
               if (widget.onBack != null)
@@ -337,8 +379,12 @@ class _ChatViewState extends State<ChatView> {
                   tooltip: '返回会话列表',
                   icon: const Icon(Icons.arrow_back_rounded),
                 ),
-              CircleAvatarName(name: chat.title, size: 40, imagePath: chat.photoPath),
-              const SizedBox(width: 12),
+              CircleAvatarName(
+                name: chat.title,
+                size: compactLandscape ? 32 : 40,
+                imagePath: chat.photoPath,
+              ),
+              SizedBox(width: compactLandscape ? 8 : 12),
               Expanded(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -348,7 +394,10 @@ class _ChatViewState extends State<ChatView> {
                       chat.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                      style: TextStyle(
+                        fontSize: compactLandscape ? 15 : 16,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -418,7 +467,9 @@ class _ChatViewState extends State<ChatView> {
                     ),
         ),
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+          padding: compactLandscape
+              ? const EdgeInsets.fromLTRB(12, 6, 12, 8)
+              : const EdgeInsets.fromLTRB(16, 12, 16, 14),
           decoration: BoxDecoration(
             color: scheme.surface,
             border: Border(top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45))),
@@ -476,6 +527,9 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.state,
     required this.targetLangLabel,
+    this.showSender = false,
+    this.senderName = '',
+    this.senderAvatarPath = '',
     this.translationOnly = false,
     this.translationRevealedOriginal = false,
     this.onToggleTranslationOriginal,
@@ -491,6 +545,9 @@ class _MessageBubble extends StatelessWidget {
   final TgMessage message;
   final AppState state;
   final String targetLangLabel;
+  final bool showSender;
+  final String senderName;
+  final String senderAvatarPath;
   final bool translationOnly;
   final bool translationRevealedOriginal;
   final VoidCallback? onToggleTranslationOriginal;
@@ -515,6 +572,59 @@ class _MessageBubble extends StatelessWidget {
     final url = m.webPageUrl.trim();
     final label = m.webPageLabel.trim();
     return (url.isNotEmpty && body.contains(url)) || (label.isNotEmpty && body.contains(label));
+  }
+
+  /// 群聊收到的消息在气泡左侧显示发言人头像与昵称。
+  Widget _withSender(BuildContext context, Widget bubble) {
+    if (!showSender || message.isOutgoing) {
+      return Align(
+        alignment: message.isOutgoing ? Alignment.centerRight : Alignment.centerLeft,
+        child: bubble,
+      );
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final name = senderName.trim();
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: CircleAvatarName(
+              name: name.isEmpty ? '群' : name,
+              size: 30,
+              imagePath: senderAvatarPath,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (name.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 3),
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ),
+                bubble,
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _documentView(BuildContext context) {
@@ -743,24 +853,40 @@ class _MessageBubble extends StatelessWidget {
     final dur = formatDuration(message.videoDuration);
     final size = _formatBytes(message.videoSize);
     final meta = [dur, if (size.isNotEmpty) size].join(' · ');
+    final total = message.videoTotalBytes > 0 ? message.videoTotalBytes : message.videoSize;
+    final got = message.videoDownloadedBytes;
+    final fraction = total > 0 ? (got / total).clamp(0.0, 1.0) : null;
+    final percent = fraction == null ? null : (fraction * 100).round();
+    final streaming = Platform.isAndroid;
     final String status;
-    if (message.videoLoading) {
-      status = '正在下载视频…';
+    if (downloaded) {
+      status = '$meta · 已缓存到本地';
     } else if (message.videoError != null) {
-      status = '下载失败：${message.videoError}';
-    } else if (downloaded) {
-      status = '$meta · 已下载到本地';
+      status = '加载失败：${message.videoError}';
+    } else if (message.videoLoading) {
+      if (percent != null && got > 0) {
+        status = streaming ? '$meta · 边下边播 · 已缓冲 $percent%' : '$meta · 正在下载 $percent%';
+      } else {
+        status = streaming ? '$meta · 正在缓冲视频…' : '$meta · 正在下载视频…';
+      }
     } else {
-      status = '$meta · 点击播放并下载';
+      status = '$meta · ${streaming ? '点击在线播放' : '点击播放并下载'}';
     }
     void onTapCard() {
-      if (message.videoLoading) return;
       if (downloaded) {
         openVideoWithSystem(message.videoPath);
       } else {
         onDownloadVideo();
       }
     }
+
+    final buttonLabel = downloaded
+        ? '播放'
+        : message.videoLoading
+            ? (streaming ? '继续播放' : '下载中…')
+            : message.videoError != null
+                ? '重试'
+                : (streaming ? '在线播放' : '下载');
 
     return Material(
       color: Colors.transparent,
@@ -790,6 +916,7 @@ class _MessageBubble extends StatelessWidget {
                         Image.file(
                           File(message.videoThumbPath),
                           fit: BoxFit.cover,
+                          gaplessPlayback: true,
                           errorBuilder: (_, __, ___) => ColoredBox(
                             color: scheme.primary.withValues(alpha: 0.16),
                             child: Icon(Icons.movie_outlined, size: 26, color: scheme.primary),
@@ -830,27 +957,31 @@ class _MessageBubble extends StatelessWidget {
                         color: message.videoError != null ? scheme.error : fg.withValues(alpha: 0.66),
                       ),
                     ),
+                    if (message.videoLoading && !downloaded) ...[
+                      const SizedBox(height: 5),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: got > 0 ? fraction : null,
+                          minHeight: 3,
+                          backgroundColor: fg.withValues(alpha: 0.14),
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
               const SizedBox(width: 6),
-              if (message.videoLoading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8),
-                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                )
-              else if (downloaded)
-                TextButton(
-                  onPressed: () => openVideoWithSystem(message.videoPath),
-                  style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                  child: const Text('播放', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                )
-              else
-                TextButton(
-                  onPressed: onDownloadVideo,
-                  style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                  child: Text(message.videoError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                ),
+              TextButton(
+                onPressed: message.videoLoading && !streaming
+                    ? null
+                    : downloaded
+                        ? () => openVideoWithSystem(message.videoPath)
+                        : onDownloadVideo,
+                style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                child: Text(buttonLabel, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              ),
             ],
           ),
         ),
@@ -936,23 +1067,122 @@ class _MessageBubble extends StatelessWidget {
   bool get _hideOriginal =>
       translationOnly && message.translation != null && !translationRevealedOriginal;
 
-  Widget _translatedMainText(BuildContext context, TextStyle style) {
+  /// 找出原文里被翻译后没有出现在译文中的链接（比如隐藏锚文本链接），
+  /// 在「只显示译文」模式下作为可点击入口补在译文下方。
+  List<TextLink> _hiddenOriginalLinks(
+    String originalText,
+    List<TextLink> originalLinks,
+    String translation,
+  ) {
+    final resolved = resolveLinks(originalText, originalLinks);
+    if (resolved.isEmpty) return const [];
+    final lowerTranslation = translation.toLowerCase();
+    final seen = <String>{};
+    final out = <TextLink>[];
+    for (final link in resolved) {
+      final url = link.url.trim();
+      if (url.isEmpty) continue;
+      final label = link.label.trim();
+      final urlShown = lowerTranslation.contains(url.toLowerCase());
+      final labelShown = label.length >= 2 && translation.contains(label);
+      if (urlShown || labelShown) continue;
+      if (!seen.add('$url|$label')) continue;
+      out.add(link);
+    }
+    return out;
+  }
+
+  Widget _originalLinkChip(BuildContext context, TextLink link) {
+    final scheme = Theme.of(context).colorScheme;
+    final label = link.label.trim().isEmpty ? link.url : link.label.trim();
+    return InkWell(
+      onTap: () => openLinkUrl(link.url),
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 260),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: scheme.primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: scheme.primary.withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.link_rounded, size: 14, color: scheme.primary),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.primary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _translatedMainText(
+    BuildContext context,
+    TextStyle style, {
+    String originalText = '',
+    List<TextLink> originalLinks = const [],
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
-    return Row(
+    final translation = message.translation ?? '';
+    final fallbackLinks = _hiddenOriginalLinks(originalText, originalLinks, translation);
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: Icon(Icons.translate_rounded, size: 14, color: fg.withValues(alpha: 0.62)),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Icon(Icons.translate_rounded, size: 14, color: fg.withValues(alpha: 0.62)),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: LinkifiedText(
+                translation,
+                style: style,
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: SelectableText(
-            message.translation!,
-            style: style,
+        if (fallbackLinks.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.only(left: 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '原文链接',
+                  style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.62)),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final link in fallbackLinks) _originalLinkChip(context, link),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
@@ -965,7 +1195,14 @@ class _MessageBubble extends StatelessWidget {
           ? Theme.of(context).colorScheme.onPrimaryContainer
           : Theme.of(context).colorScheme.onSurface,
     );
-    if (_hideOriginal) return _translatedMainText(context, style);
+    if (_hideOriginal) {
+      return _translatedMainText(
+        context,
+        style,
+        originalText: caption,
+        originalLinks: links,
+      );
+    }
     return LinkifiedText(caption, links: links, style: style);
   }
 
@@ -977,9 +1214,9 @@ class _MessageBubble extends StatelessWidget {
     final fg = outgoing ? scheme.onPrimaryContainer : scheme.onSurface;
 
     if (blocked) {
-      return Align(
-        alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
-        child: Container(
+      return _withSender(
+        context,
+        Container(
           margin: const EdgeInsets.symmetric(vertical: 4),
           padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
           decoration: BoxDecoration(
@@ -1009,9 +1246,9 @@ class _MessageBubble extends StatelessWidget {
     }
 
     if (message.isSticker) {
-      return Align(
-        alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
-        child: Padding(
+      return _withSender(
+        context,
+        Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Column(
             crossAxisAlignment: outgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -1032,9 +1269,9 @@ class _MessageBubble extends StatelessWidget {
       );
     }
 
-    return Align(
-      alignment: outgoing ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
+    return _withSender(
+      context,
+      ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: Container(
           margin: const EdgeInsets.symmetric(vertical: 4),
@@ -1082,6 +1319,8 @@ class _MessageBubble extends StatelessWidget {
                     ? _translatedMainText(
                         context,
                         TextStyle(fontSize: 15, height: 1.42, color: fg),
+                        originalText: message.text,
+                        originalLinks: message.textLinks,
                       )
                     : LinkifiedText(
                         message.text,
@@ -1105,7 +1344,7 @@ class _MessageBubble extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: SelectableText(
+                      child: LinkifiedText(
                         message.translation!,
                         style: TextStyle(fontSize: 14, height: 1.42, color: fg.withValues(alpha: 0.88)),
                       ),

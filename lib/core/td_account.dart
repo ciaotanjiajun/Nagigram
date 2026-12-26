@@ -1,12 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import 'models.dart';
 import 'rust_core.dart';
 import 'telegram_link.dart';
+import 'video_stream_server.dart';
+
+/// 群聊发言人资料缓存（头像与昵称来自 TDLib User）。
+class TgUserInfo {
+  String name = '';
+  int photoFileId = 0;
+  String photoPath = '';
+  bool loading = false;
+  bool loaded = false;
+  bool photoRequested = false;
+  bool photoLoading = false;
+}
 
 class TgApiException implements Exception {
   TgApiException(this.code, this.message);
@@ -85,6 +98,14 @@ class TdAccount extends ChangeNotifier {
   final Map<int, TgChat> chats = {};
   final Map<int, List<TgMessage>> messages = {};
   final Map<int, String> userNames = {};
+  final Map<int, TgUserInfo> users = {};
+  final Map<int, Set<TgMessage>> _videoMessages = {};
+  final Map<int, Future<String?>> _videoStartFutures = {};
+  final Map<int, List<Completer<String>>> _videoPathWaiters = {};
+
+  /// 下载加速开关：开启后普通下载请求使用更高优先级，视频仍优先走在线播放。
+  bool accelerateDownloads = false;
+  int get downloadPriority => accelerateDownloads ? 32 : 16;
 
   final Map<String, Completer<Map<String, dynamic>>> _pending = {};
   int _seq = 0;
@@ -290,21 +311,25 @@ class TdAccount extends ChangeNotifier {
       case 'updateUser':
         final u = d['user'];
         if (u is Map) {
-          final id = _int(u['id']);
-          final first = (u['first_name'] as String?) ?? '';
-          final last = (u['last_name'] as String?) ?? '';
-          final name = '$first $last'.trim();
-          if (id != 0 && name.isNotEmpty) userNames[id] = name;
+          final raw = Map<String, dynamic>.from(u);
+          _applyUser(raw, notify: false);
+          final id = _int(raw['id']);
           if (id != 0 && id == meId) {
-            final fid = photoFileIdFrom(u['profile_photo']);
+            final fid = photoFileIdFrom(raw['profile_photo']);
             if (fid != mePhotoFileId) {
               mePhotoFileId = fid;
               mePhotoPath = '';
               mePhotoRequested = false;
               mePhotoLoading = false;
-              notifyListeners();
             }
           }
+          notifyListeners();
+        }
+        break;
+      case 'updateFile':
+        final file = d['file'];
+        if (file is Map) {
+          _applyFileUpdate(Map<String, dynamic>.from(file));
         }
         break;
       case 'updateNewMessage':
@@ -380,6 +405,27 @@ class TdAccount extends ChangeNotifier {
   }
 
   int _int(dynamic v) => v is num ? v.toInt() : (v is String ? int.tryParse(v) ?? 0 : 0);
+
+  void _applyUser(Map<String, dynamic> raw, {bool notify = true}) {
+    final id = _int(raw['id']);
+    if (id <= 0) return;
+    final first = (raw['first_name'] as String?) ?? '';
+    final last = (raw['last_name'] as String?) ?? '';
+    final name = '$first $last'.trim();
+    final info = users.putIfAbsent(id, () => TgUserInfo());
+    if (name.isNotEmpty) {
+      info.name = name;
+      userNames[id] = name;
+    }
+    final fid = photoFileIdFrom(raw['profile_photo']);
+    if (fid > 0 && fid != info.photoFileId) {
+      info.photoFileId = fid;
+      info.photoPath = '';
+      info.photoRequested = false;
+      info.photoLoading = false;
+    }
+    if (notify) notifyListeners();
+  }
 
   void _applyPositions(TgChat chat, List<dynamic> positions) {
     var foundMain = false;
@@ -766,6 +812,117 @@ class TdAccount extends ChangeNotifier {
     return TelegramLinkRoute(chatId: chatId, messageId: target.messageId);
   }
 
+  /// 按用户名搜索公开用户或频道并返回会话 id，用于「加好友」。
+  Future<int?> searchPublicChatByUsername(String username) async {
+    final clean = username.trim().replaceFirst(RegExp(r'^@'), '').replaceFirst(RegExp(r'^https?://t\.me/', caseSensitive: false), '');
+    if (clean.isEmpty) return null;
+    if (demo) {
+      lastError = '演示模式不支持搜索用户';
+      return null;
+    }
+    try {
+      final raw = await invokeChecked('searchPublicChat', {'username': clean}, const Duration(seconds: 25));
+      if (raw['@type'] == 'chat' && raw['id'] is num) {
+        final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+        chats[chat.id] = chat;
+        notifyListeners();
+        return chat.id;
+      }
+      lastError = '未找到该用户';
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+    return null;
+  }
+
+  /// 新建超级群组或频道，返回新会话 id。
+  Future<int?> createGroupOrChannel(String title, {required bool isChannel}) async {
+    final clean = title.trim();
+    if (clean.isEmpty) return null;
+    if (demo) {
+      final id = -900000 - chats.length;
+      chats[id] = TgChat(
+        id: id,
+        title: clean,
+        type: isChannel ? 'channel' : 'group',
+        order: -chats.length,
+        lastText: isChannel ? '已创建频道' : '已创建群组',
+        lastDate: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+      notifyListeners();
+      return id;
+    }
+    try {
+      final raw = await invokeChecked('createNewSupergroupChat', {
+        'title': clean,
+        'is_forum': false,
+        'is_channel': isChannel,
+        'description': '',
+        'location': null,
+        'message_auto_delete_time': 0,
+        'for_import': false,
+      }, const Duration(seconds: 30));
+      if (raw['@type'] == 'chat' && raw['id'] is num) {
+        final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+        chats[chat.id] = chat;
+        notifyListeners();
+        return chat.id;
+      }
+      lastError = '创建失败';
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+    return null;
+  }
+
+  /// 根据用户名创建私密聊天（Secret Chat），返回新会话 id。
+  Future<int?> createSecretChatWithUsername(String username) async {
+    final chatId = await searchPublicChatByUsername(username);
+    if (chatId == null) return null;
+    if (demo) return chatId;
+    try {
+      final chatRaw = chats[chatId];
+      var userId = 0;
+      if (chatRaw != null) {
+        final raw = await invokeChecked('getChat', {'chat_id': chatId}, const Duration(seconds: 20));
+        final type = raw['type'];
+        if (type is Map && type['@type'] == 'chatTypePrivate' && type['user_id'] is num) {
+          userId = (type['user_id'] as num).toInt();
+        }
+      }
+      if (userId == 0) {
+        lastError = '该会话不是普通用户，无法创建私密聊天';
+        return null;
+      }
+      final raw = await invokeChecked('createNewSecretChat', {'user_id': userId}, const Duration(seconds: 30));
+      if (raw['@type'] == 'chat' && raw['id'] is num) {
+        final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+        chats[chat.id] = chat;
+        notifyListeners();
+        return chat.id;
+      }
+      lastError = '创建私密聊天失败';
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+    return null;
+  }
+
+  Future<void> toggleChatPinned(int chatId, bool pinned) async {
+    if (demo) {
+      chats[chatId]?.pinned = pinned;
+      notifyListeners();
+      return;
+    }
+    await invokeChecked('toggleChatIsPinned', {
+      'chat_list': {'@type': 'chatListMain'},
+      'chat_id': chatId,
+      'is_pinned': pinned,
+    }, const Duration(seconds: 20));
+    chats[chatId]?.pinned = pinned;
+    notifyListeners();
+  }
+
   /// 检查邀请链接信息；已加入的频道/群会带回有效 chat_id。
   Future<TelegramInviteInfo?> inspectTelegramInvite(String hash) async {
     if (demo) return null;
@@ -858,7 +1015,7 @@ class TdAccount extends ChangeNotifier {
       }
       final res = await invokeChecked('downloadFile', {
         'file_id': m.photoFileId,
-        'priority': 16,
+        'priority': downloadPriority,
         'offset': 0,
         'limit': 0,
         'synchronous': true,
@@ -891,7 +1048,7 @@ class TdAccount extends ChangeNotifier {
     try {
       final res = await invokeChecked('downloadFile', {
         'file_id': fid,
-        'priority': 16,
+        'priority': downloadPriority,
         'offset': 0,
         'limit': 0,
         'synchronous': true,
@@ -937,6 +1094,133 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  // ─────────────── 群聊发言人资料 ───────────────
+
+  /// 获取群聊发言人资料（昵称与头像文件 id），避免每条消息都重复请求。
+  Future<void> ensureUser(int userId) async {
+    if (demo || userId <= 0 || _disposed) return;
+    final existing = users[userId];
+    if (existing != null && existing.loaded) {
+      if (existing.photoFileId > 0 && existing.photoPath.isEmpty && !existing.photoRequested && !existing.photoLoading) {
+        unawaited(downloadUserAvatar(userId));
+      }
+      return;
+    }
+    if (existing?.loading == true) return;
+    final info = users.putIfAbsent(userId, () => TgUserInfo());
+    info.loading = true;
+    try {
+      final res = await invokeChecked('getUser', {'user_id': userId}, const Duration(seconds: 15));
+      if (_disposed) return;
+      _applyUser(Map<String, dynamic>.from(res), notify: false);
+      info.loaded = true;
+    } catch (_) {
+      info.loaded = true;
+    } finally {
+      info.loading = false;
+    }
+    if (!_disposed) {
+      if (info.photoFileId > 0 && info.photoPath.isEmpty && !info.photoRequested) {
+        unawaited(downloadUserAvatar(userId));
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadUserAvatar(int userId) async {
+    if (demo || userId <= 0) return;
+    final info = users[userId];
+    if (info == null || info.photoFileId <= 0 || info.photoRequested || info.photoLoading) return;
+    if (info.photoPath.isNotEmpty && File(info.photoPath).existsSync()) return;
+    const priority = 8;
+    info.photoRequested = true;
+    info.photoLoading = true;
+    final fid = info.photoFileId;
+    try {
+      final res = await invokeChecked('downloadFile', {
+        'file_id': fid,
+        'priority': priority,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 45));
+      if (_disposed || info.photoFileId != fid) return;
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) info.photoPath = path;
+    } catch (_) {
+      // 静默失败，保留首字母占位
+    } finally {
+      if (info.photoFileId == fid) info.photoLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// 进入群聊后按消息懒加载发言人的昵称与头像。
+  void ensureSenderProfile(TgMessage m) {
+    if (demo || _disposed) return;
+    if (m.senderUserId > 0) {
+      unawaited(ensureUser(m.senderUserId));
+    }
+    if (m.senderChatId > 0) {
+      final chat = chats[m.senderChatId];
+      if (chat != null) {
+        if (chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+          unawaited(downloadAvatar(chat));
+        }
+      } else {
+        unawaited(invokeChecked('getChat', {'chat_id': m.senderChatId}, const Duration(seconds: 15))
+            .then((res) {
+          if (_disposed) return;
+          final raw = res['chat'] is Map ? Map<String, dynamic>.from(res['chat'] as Map) : res;
+          if (raw['@type'] == 'chat' || raw['id'] is num) {
+            final c = TgChat.fromRaw(raw);
+            if (c.id != 0) {
+              chats[c.id] = c;
+              if (c.photoFileId > 0 && c.photoPath.isEmpty) unawaited(downloadAvatar(c));
+              notifyListeners();
+            }
+          }
+        }).catchError((_) {}));
+      }
+    }
+  }
+
+  String senderNameOf(TgMessage m) {
+    final signature = m.authorSignature.trim();
+    if (signature.isNotEmpty) return signature;
+    if (m.senderUserId > 0) {
+      final info = users[m.senderUserId];
+      if (info != null && info.name.isNotEmpty) return info.name;
+      final cached = userNames[m.senderUserId];
+      if (cached != null && cached.isNotEmpty) return cached;
+      return '群成员';
+    }
+    if (m.senderChatId > 0) {
+      final chat = chats[m.senderChatId];
+      final title = chat?.title.trim() ?? '';
+      return title.isNotEmpty ? title : '频道';
+    }
+    return '';
+  }
+
+  String senderAvatarOf(TgMessage m) {
+    if (m.senderUserId > 0) {
+      final info = users[m.senderUserId];
+      if (info != null && info.photoPath.isNotEmpty && File(info.photoPath).existsSync()) {
+        return info.photoPath;
+      }
+    }
+    if (m.senderChatId > 0) {
+      final chat = chats[m.senderChatId];
+      if (chat != null && chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) {
+        return chat.photoPath;
+      }
+    }
+    return '';
+  }
+
   // ─────────────── media: documents ───────────────
 
   /// 下载文件消息到本地并写回 [TgMessage.docPath]；不会自动触发，由用户点「下载」调用。
@@ -962,7 +1246,7 @@ class TdAccount extends ChangeNotifier {
       }
       final res = await invokeChecked('downloadFile', {
         'file_id': m.docFileId,
-        'priority': 16,
+        'priority': downloadPriority,
         'offset': 0,
         'limit': 0,
         'synchronous': true,
@@ -1008,7 +1292,7 @@ class TdAccount extends ChangeNotifier {
       }
       final res = await invokeChecked('downloadFile', {
         'file_id': m.voiceFileId,
-        'priority': 16,
+        'priority': downloadPriority,
         'offset': 0,
         'limit': 0,
         'synchronous': true,
@@ -1029,7 +1313,227 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  /// 下载视频消息到本地并写回 [TgMessage.videoPath]；由用户点「下载」调用。
+  /// 准备视频播放地址：
+  /// - Android：启动 TDLib 后台下载并通过本机 HTTP 流立即返回可播放地址，实现边下边播；
+  /// - 其它平台：等待完整下载后返回本地文件路径。
+  Future<String?> prepareVideoPlayback(TgMessage m) async {
+    if (!m.isVideo || m.videoFileId <= 0) return null;
+    if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) return m.videoPath;
+    if (demo) {
+      await downloadVideo(m);
+      return m.videoPath.isNotEmpty && File(m.videoPath).existsSync() ? m.videoPath : null;
+    }
+    if (Platform.isAndroid) {
+      if (m.videoLocalPath.isNotEmpty && m.videoTotalBytes > 0) {
+        if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) return m.videoPath;
+        return _streamUrlFor(m);
+      }
+      return _startStreamingDownload(m);
+    }
+    await downloadVideo(m);
+    if (m.videoError != null) return null;
+    return m.videoPath.isNotEmpty && File(m.videoPath).existsSync() ? m.videoPath : null;
+  }
+
+  Future<String> _streamUrlFor(TgMessage m) {
+    final total = m.videoTotalBytes > 0 ? m.videoTotalBytes : m.videoSize;
+    return VideoStreamServer.instance.urlFor(
+      fileId: m.videoFileId,
+      path: m.videoLocalPath,
+      totalBytes: total,
+      availableBytes: m.videoDownloadedBytes,
+      completed: m.videoPath.isNotEmpty || (total > 0 && m.videoDownloadedBytes >= total),
+    );
+  }
+
+  Future<String?> _startStreamingDownload(TgMessage m) {
+    final existing = _videoStartFutures[m.videoFileId];
+    if (existing != null) return existing;
+    final future = _doStartStreamingDownload(m);
+    _videoStartFutures[m.videoFileId] = future;
+    return future.whenComplete(() {
+      if (identical(_videoStartFutures[m.videoFileId], future)) {
+        _videoStartFutures.remove(m.videoFileId);
+      }
+    });
+  }
+
+  Future<String?> _doStartStreamingDownload(TgMessage m) async {
+    m.videoLoading = true;
+    m.videoError = null;
+    m.videoDownloadedBytes = 0;
+    m.videoTotalBytes = m.videoSize > 0 ? m.videoSize : 0;
+    notifyListeners();
+    try {
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.videoFileId,
+        'priority': 32,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': false,
+      }, const Duration(seconds: 30));
+      if (_disposed) return null;
+      _applyVideoFileState(m, res, markActive: true);
+      if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
+        m.videoLoading = false;
+        notifyListeners();
+        return m.videoPath;
+      }
+      var path = m.videoLocalPath;
+      if (path.isEmpty) {
+        path = await _waitForVideoPath(m.videoFileId, const Duration(seconds: 4)) ?? '';
+        if (path.isNotEmpty) m.videoLocalPath = path;
+      }
+      if (path.isEmpty) {
+        m.videoError = '暂时无法获取视频缓存路径，请重试';
+        m.videoLoading = false;
+        notifyListeners();
+        return null;
+      }
+      if (m.videoTotalBytes <= 0 && m.videoSize > 0) m.videoTotalBytes = m.videoSize;
+      final url = await _streamUrlFor(m);
+      if (_disposed) return null;
+      m.videoLoading = true;
+      notifyListeners();
+      return url;
+    } catch (e) {
+      m.videoError = e.toString().replaceFirst('Exception: ', '');
+      m.videoLoading = false;
+      VideoStreamServer.instance.failFile(m.videoFileId, m.videoError);
+      if (!_disposed) notifyListeners();
+      return null;
+    }
+  }
+
+  Future<String?> _waitForVideoPath(int fileId, Duration timeout) {
+    final known = _videoLocalPathFor(fileId);
+    if (known.isNotEmpty) return Future.value(known);
+    final completer = Completer<String>();
+    _videoPathWaiters.putIfAbsent(fileId, () => []).add(completer);
+    return completer.future.timeout(timeout, onTimeout: () {
+      final list = _videoPathWaiters[fileId];
+      if (list != null) {
+        list.remove(completer);
+        if (list.isEmpty) _videoPathWaiters.remove(fileId);
+      }
+      return '';
+    });
+  }
+
+  String _videoLocalPathFor(int fileId) {
+    final targets = _videoMessages[fileId];
+    if (targets == null) return '';
+    for (final m in targets) {
+      if (m.videoLocalPath.isNotEmpty) return m.videoLocalPath;
+    }
+    return '';
+  }
+
+  void _completeVideoPathWaiters(int fileId, String path) {
+    final list = _videoPathWaiters.remove(fileId);
+    if (list == null) return;
+    for (final c in list) {
+      if (!c.isCompleted) c.complete(path);
+    }
+  }
+
+  void _applyVideoFileState(TgMessage m, Map<String, dynamic> file, {bool markActive = false}) {
+    final local = file['local'];
+    if (local is! Map) return;
+    final path = (local['path'] as String?) ?? '';
+    final completed = local['is_downloading_completed'] == true;
+    final offset = _int(local['download_offset']);
+    final prefix = _int(local['downloaded_prefix_size']);
+    final fileSize = _int(file['size']) > 0 ? _int(file['size']) : _int(file['expected_size']);
+    if (path.isNotEmpty && path != m.videoLocalPath) {
+      m.videoLocalPath = path;
+      _completeVideoPathWaiters(m.videoFileId, path);
+    }
+    if (fileSize > 0) m.videoTotalBytes = fileSize;
+    if (m.videoTotalBytes <= 0 && m.videoSize > 0) m.videoTotalBytes = m.videoSize;
+    var available = offset == 0 ? prefix : 0;
+    if (completed && m.videoTotalBytes > 0) available = math.max(available, m.videoTotalBytes);
+    if (available > m.videoDownloadedBytes) m.videoDownloadedBytes = available;
+    if (completed) {
+      m.videoLoading = false;
+      m.videoError = null;
+      if (path.isNotEmpty) m.videoPath = path;
+      if (m.videoTotalBytes > 0) m.videoDownloadedBytes = m.videoTotalBytes;
+    } else if (markActive) {
+      m.videoLoading = true;
+    }
+  }
+
+  void _applyFileUpdate(Map<String, dynamic> file) {
+    final id = _int(file['id']);
+    if (id <= 0) return;
+    final local = file['local'];
+    final path = local is Map ? ((local['path'] as String?) ?? '') : '';
+    final completed = local is Map && local['is_downloading_completed'] == true;
+    final offset = local is Map ? _int(local['download_offset']) : 0;
+    final prefix = local is Map ? _int(local['downloaded_prefix_size']) : 0;
+    final fileSize = _int(file['size']) > 0 ? _int(file['size']) : _int(file['expected_size']);
+    final targets = _videoMessages[id];
+    var total = fileSize;
+    if (total <= 0 && targets != null) {
+      for (final m in targets) {
+        if (m.videoTotalBytes > 0) {
+          total = m.videoTotalBytes;
+          break;
+        }
+        if (m.videoSize > 0) {
+          total = m.videoSize;
+          break;
+        }
+      }
+    }
+    var available = offset == 0 ? prefix : 0;
+    if (completed && total > 0) available = math.max(available, total);
+    VideoStreamServer.instance.updateFile(
+      fileId: id,
+      path: path,
+      totalBytes: total,
+      availableBytes: available,
+      completed: completed,
+    );
+    if (path.isNotEmpty) _completeVideoPathWaiters(id, path);
+    if (targets == null || targets.isEmpty) return;
+    var changed = false;
+    for (final m in targets.toList()) {
+      if (path.isNotEmpty && path != m.videoLocalPath) {
+        m.videoLocalPath = path;
+        changed = true;
+      }
+      if (total > 0 && total != m.videoTotalBytes) {
+        m.videoTotalBytes = total;
+        changed = true;
+      }
+      if (available > m.videoDownloadedBytes) {
+        m.videoDownloadedBytes = available;
+        changed = true;
+      }
+      if (completed) {
+        if (path.isNotEmpty && m.videoPath != path) {
+          m.videoPath = path;
+          changed = true;
+        }
+        if (m.videoLoading) {
+          m.videoLoading = false;
+          changed = true;
+        }
+        if (m.videoError != null) {
+          m.videoError = null;
+          changed = true;
+        }
+      } else if (path.isNotEmpty && !m.videoLoading && m.videoDownloadedBytes > 0) {
+        m.videoLoading = true;
+        changed = true;
+      }
+    }
+    if (changed && !_disposed) notifyListeners();
+  }
+
+  /// 下载视频消息到本地并写回 [TgMessage.videoPath]；用于非 Android 平台或收藏/网盘完整下载。
   Future<void> downloadVideo(TgMessage m) async {
     if (!m.isVideo || m.videoFileId <= 0 || m.videoLoading) return;
     if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) return;
@@ -1045,11 +1549,12 @@ class TdAccount extends ChangeNotifier {
         final file = File('${dir.path}${Platform.pathSeparator}$safeName');
         file.writeAsStringSync('这是演示模式生成的占位视频文件，用来验证视频消息的下载流程。\n文件名：$safeName\n', flush: true);
         m.videoPath = file.path;
+        m.videoLocalPath = file.path;
         return;
       }
       final res = await invokeChecked('downloadFile', {
         'file_id': m.videoFileId,
-        'priority': 16,
+        'priority': downloadPriority,
         'offset': 0,
         'limit': 0,
         'synchronous': true,
@@ -1059,6 +1564,12 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         m.videoPath = path;
+        m.videoLocalPath = path;
+        final total = _int(res['size']) > 0 ? _int(res['size']) : m.videoSize;
+        if (total > 0) {
+          m.videoTotalBytes = total;
+          m.videoDownloadedBytes = total;
+        }
       } else {
         m.videoError = '视频下载未完成';
       }
@@ -1066,7 +1577,7 @@ class TdAccount extends ChangeNotifier {
       m.videoError = e.toString().replaceFirst('Exception: ', '');
     } finally {
       m.videoLoading = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -1089,7 +1600,7 @@ class TdAccount extends ChangeNotifier {
       }
       final res = await invokeChecked('downloadFile', {
         'file_id': m.stickerFileId,
-        'priority': 16,
+        'priority': downloadPriority,
         'offset': 0,
         'limit': 0,
         'synchronous': true,
@@ -1408,31 +1919,176 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 读取 Telegram 默认的新会话消息自动删除时间（秒），0 表示关闭。
+  Future<int> fetchDefaultAutoDeleteSeconds() async {
+    if (demo) return 0;
+    final raw = await invokeChecked('getDefaultMessageAutoDeleteTime', null, const Duration(seconds: 15));
+    return (raw['time'] is num) ? (raw['time'] as num).toInt() : 0;
+  }
+
+  /// 设置新会话默认的消息自动删除时间（秒），必须是 0 或 86400 的整数倍且不超过 365 天。
+  Future<void> setDefaultAutoDeleteSeconds(int seconds) async {
+    if (demo) return;
+    final safe = seconds <= 0 ? 0 : (seconds / 86400).floor() * 86400;
+    await invokeChecked('setDefaultMessageAutoDeleteTime', {
+      'message_auto_delete_time': {
+        '@type': 'messageAutoDeleteTime',
+        'time': safe.clamp(0, 365 * 86400),
+      },
+    }, const Duration(seconds: 15));
+  }
+
+  /// 所有已加载会话里的消息（按 chatId:id 去重），供下载管理与存储统计使用。
+  List<TgMessage> get allCachedMessages {
+    final seen = <String>{};
+    final out = <TgMessage>[];
+    for (final list in messages.values) {
+      for (final m in list) {
+        if (seen.add('${m.chatId}:${m.id}')) out.add(m);
+      }
+    }
+    return out;
+  }
+
+  String localPathOf(TgMessage m, String kind) {
+    switch (kind) {
+      case 'video':
+        return m.videoPath;
+      case 'doc':
+        return m.docPath;
+      case 'voice':
+        return m.voicePath;
+      default:
+        return '';
+    }
+  }
+
+  bool isDownloadingKind(TgMessage m, String kind) {
+    switch (kind) {
+      case 'video':
+        return m.videoLoading;
+      case 'doc':
+        return m.docLoading;
+      case 'voice':
+        return m.voiceLoading;
+      default:
+        return false;
+    }
+  }
+
+  /// 删除某条消息已下载到本地的媒体文件并清空运行期路径，返回释放的字节数。
+  Future<int> deleteLocalMedia(TgMessage m, String kind) async {
+    final path = localPathOf(m, kind);
+    var freed = 0;
+    if (path.isNotEmpty) {
+      final f = File(path);
+      try {
+        if (await f.exists()) {
+          freed = await f.length();
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+    switch (kind) {
+      case 'video':
+        m.videoPath = '';
+        m.videoLocalPath = '';
+        m.videoDownloadedBytes = 0;
+        m.videoLoading = false;
+        m.videoError = null;
+        break;
+      case 'doc':
+        m.docPath = '';
+        m.docLoading = false;
+        m.docError = null;
+        break;
+      case 'voice':
+        m.voicePath = '';
+        m.voiceLoading = false;
+        m.voiceError = null;
+        break;
+    }
+    notifyListeners();
+    return freed;
+  }
+
+  /// 清空所有已下载的视频、文件、语音缓存，返回释放的字节数。
+  Future<int> clearAllLocalMedia({bool videos = true, bool documents = true, bool voices = true}) async {
+    var freed = 0;
+    for (final m in allCachedMessages) {
+      if (videos && (m.isVideo || m.videoPath.isNotEmpty)) {
+        freed += await deleteLocalMedia(m, 'video');
+      }
+      if (documents && (m.isDocument || m.docPath.isNotEmpty)) {
+        freed += await deleteLocalMedia(m, 'doc');
+      }
+      if (voices && (m.isVoice || m.voicePath.isNotEmpty)) {
+        freed += await deleteLocalMedia(m, 'voice');
+      }
+    }
+    notifyListeners();
+    return freed;
+  }
+
+  void notifyDownloadState() => notifyListeners();
+
+  void _registerVideoMessage(TgMessage m) {
+    if (!m.isVideo || m.videoFileId <= 0) return;
+    _videoMessages.putIfAbsent(m.videoFileId, () => <TgMessage>{}).add(m);
+    if (m.videoLocalPath.isEmpty && m.videoPath.isNotEmpty) m.videoLocalPath = m.videoPath;
+    if (m.videoTotalBytes <= 0 && m.videoSize > 0) m.videoTotalBytes = m.videoSize;
+    if (m.videoPath.isNotEmpty && m.videoTotalBytes > 0 && m.videoDownloadedBytes < m.videoTotalBytes) {
+      m.videoDownloadedBytes = m.videoTotalBytes;
+    }
+  }
+
+  void _unregisterVideoMessage(TgMessage m) {
+    if (m.videoFileId <= 0) return;
+    final set = _videoMessages[m.videoFileId];
+    if (set == null) return;
+    set.remove(m);
+    if (set.isEmpty) _videoMessages.remove(m.videoFileId);
+  }
+
   void _upsertMessage(TgMessage m) {
     final list = messages.putIfAbsent(m.chatId, () => []);
     final idx = list.indexWhere((x) => x.id == m.id);
     if (idx >= 0) {
       final old = list[idx];
+      _unregisterVideoMessage(old);
       if (old.translation != null) m.translation = old.translation;
       if (m.photoPath.isEmpty && old.photoPath.isNotEmpty) m.photoPath = old.photoPath;
       if (m.docPath.isEmpty && old.docPath.isNotEmpty) m.docPath = old.docPath;
       if (m.voicePath.isEmpty && old.voicePath.isNotEmpty) m.voicePath = old.voicePath;
       if (m.videoPath.isEmpty && old.videoPath.isNotEmpty) m.videoPath = old.videoPath;
+      if (m.videoLocalPath.isEmpty && old.videoLocalPath.isNotEmpty) m.videoLocalPath = old.videoLocalPath;
+      if (m.videoDownloadedBytes == 0 && old.videoDownloadedBytes > 0) m.videoDownloadedBytes = old.videoDownloadedBytes;
+      if (m.videoTotalBytes == 0 && old.videoTotalBytes > 0) m.videoTotalBytes = old.videoTotalBytes;
+      if (m.videoThumbPath.isEmpty && old.videoThumbPath.isNotEmpty) m.videoThumbPath = old.videoThumbPath;
+      if (old.videoLoading && m.videoPath.isEmpty) m.videoLoading = old.videoLoading;
       if (m.stickerPath.isEmpty && old.stickerPath.isNotEmpty) m.stickerPath = old.stickerPath;
       list[idx] = m;
     } else {
       list.add(m);
       list.sort((a, b) => a.id.compareTo(b.id));
     }
+    _registerVideoMessage(m);
   }
 
   void _replaceMessage(int chatId, int oldId, TgMessage fresh) {
     final list = messages.putIfAbsent(chatId, () => []);
     final i = list.indexWhere((x) => x.id == oldId);
     if (i >= 0) {
-      fresh.translation = list[i].translation;
+      final old = list[i];
+      _unregisterVideoMessage(old);
+      fresh.translation = old.translation;
+      if (fresh.videoPath.isEmpty && old.videoPath.isNotEmpty) fresh.videoPath = old.videoPath;
+      if (fresh.videoLocalPath.isEmpty && old.videoLocalPath.isNotEmpty) fresh.videoLocalPath = old.videoLocalPath;
+      if (fresh.videoDownloadedBytes == 0 && old.videoDownloadedBytes > 0) fresh.videoDownloadedBytes = old.videoDownloadedBytes;
+      if (fresh.videoTotalBytes == 0 && old.videoTotalBytes > 0) fresh.videoTotalBytes = old.videoTotalBytes;
       list[i] = fresh;
       list.sort((a, b) => a.id.compareTo(b.id));
+      _registerVideoMessage(fresh);
     } else {
       _upsertMessage(fresh);
     }

@@ -93,30 +93,33 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "playVideo" -> {
+                        val url = call.argument<String>("url")
                         val path = call.argument<String>("path")
-                        if (path.isNullOrBlank()) {
-                            result.success(false)
-                        } else {
-                            try {
-                                val file = File(path)
-                                if (!file.exists()) {
-                                    result.success(false)
-                                } else {
-                                    val uri = FileProvider.getUriForFile(
+                        try {
+                            val uri: android.net.Uri? = when {
+                                !url.isNullOrBlank() -> android.net.Uri.parse(url)
+                                !path.isNullOrBlank() -> {
+                                    val file = File(path)
+                                    if (!file.exists()) null else FileProvider.getUriForFile(
                                         this,
                                         "$packageName.fileprovider",
                                         file,
                                     )
-                                    val intent = Intent(this, VideoPlayerActivity::class.java).apply {
-                                        setDataAndType(uri, "video/*")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    startActivity(intent)
-                                    result.success(true)
                                 }
-                            } catch (_: Exception) {
-                                result.success(false)
+                                else -> null
                             }
+                            if (uri == null) {
+                                result.success(false)
+                            } else {
+                                val intent = Intent(this, VideoPlayerActivity::class.java).apply {
+                                    setDataAndType(uri, "video/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            }
+                        } catch (_: Exception) {
+                            result.success(false)
                         }
                     }
                     "scanQr" -> {

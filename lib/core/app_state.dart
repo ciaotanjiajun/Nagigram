@@ -262,6 +262,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _attachAccount(TdAccount acc) {
+    acc.accelerateDownloads = downloadAcceleration;
     accounts.add(acc);
     acc.addListener(_onAccountChanged);
   }
@@ -550,6 +551,24 @@ class AppState extends ChangeNotifier {
 
   void setUpdateNotifications(bool value) =>
       setBoolSetting('update_notifications', value);
+
+  /// 消息通知总开关与分类开关。目前用于保存偏好并为 Android 本地通知/FCM 预留统一配置。
+  bool get notificationsEnabled => config['notifications_enabled'] != 'false';
+  bool get notifyPrivate => config['notify_private'] != 'false';
+  bool get notifyGroups => config['notify_groups'] != 'false';
+  bool get notifyChannels => config['notify_channels'] != 'false';
+  bool get notifyPreview => config['notify_preview'] != 'false';
+  bool get notifySound => config['notify_sound'] != 'false';
+  bool get notifyVibrate => config['notify_vibrate'] != 'false';
+  bool get downloadAcceleration => config['download_acceleration'] == 'true';
+
+  void setDownloadAcceleration(bool value) {
+    setBoolSetting('download_acceleration', value);
+    for (final acc in accounts) {
+      acc.accelerateDownloads = value;
+    }
+    notifyListeners();
+  }
 
   void setSetting(String key, String value) {
     final rc = core.configSet(key, value);

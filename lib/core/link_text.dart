@@ -78,6 +78,11 @@ FormattedTextContent parseFormattedText(dynamic raw, {bool trim = true}) {
               url = 'https://t.me/${label.substring(1)}';
             }
             break;
+          case 'textEntityTypeHashtag':
+            if (label.startsWith('#') && label.length > 1) {
+              url = _hashtagUrl(label.substring(1));
+            }
+            break;
           default:
             break;
         }
@@ -106,10 +111,38 @@ FormattedTextContent parseFormattedText(dynamic raw, {bool trim = true}) {
   return FormattedTextContent(text: text, links: _dropOverlaps(adjusted));
 }
 
+/// 话题标签统一编码为应用内协议，由展示方决定是筛选收藏还是执行搜索。
+String hashtagUrl(String tag) {
+  final cleaned = tag.startsWith('#') ? tag.substring(1) : tag;
+  return _hashtagUrl(cleaned);
+}
+
+String _hashtagUrl(String tag) => 'tg://hashtag?tag=${Uri.encodeQueryComponent(tag)}';
+
+/// 从话题链接里取回话题名（不含 #），不是话题链接时返回空字符串。
+String hashtagFromUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.scheme.toLowerCase() != 'tg' || uri.host.toLowerCase() != 'hashtag') return '';
+  final raw = uri.queryParameters['tag'] ?? '';
+  return raw.trim().replaceFirst(RegExp(r'^#+'), '');
+}
+
 /// 自动识别纯文本里的网址、邮箱与 www 链接。
 List<TextLink> findAutoLinks(String text) {
   if (text.isEmpty) return const [];
   final out = <TextLink>[];
+  for (final match in _hashtagPattern.allMatches(text)) {
+    final raw = match.group(0) ?? '';
+    if (raw.length <= 1) continue;
+    final start = match.start;
+    if (start > 0 && !_isHashtagBoundary(text[start - 1])) continue;
+    out.add(TextLink(
+      start: start,
+      end: start + raw.length,
+      url: _hashtagUrl(raw.substring(1)),
+      label: raw,
+    ));
+  }
   for (final match in _autoLinkPattern.allMatches(text)) {
     final raw = match.group(0) ?? '';
     if (raw.isEmpty) continue;
@@ -135,7 +168,8 @@ List<TextLink> findAutoLinks(String text) {
       label: trimmed,
     ));
   }
-  return out;
+  out.sort((a, b) => a.start.compareTo(b.start));
+  return _dropOverlaps(out);
 }
 
 /// 正文渲染用：优先使用 TDLib 实体（支持隐藏链接、@用户名），并补上实体之外
@@ -194,6 +228,11 @@ bool _isAsciiWord(String ch) {
   return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
 }
 
+bool _isHashtagBoundary(String ch) {
+  if (ch.trim().isEmpty) return true;
+  return '，。；：！？、,.!?;:()（）[]【】{}<>《》「」『』"\''.contains(ch);
+}
+
 String _trimTrailing(String raw) {
   var s = raw;
   const simple = '.,;:!?，。；：！？、…”’';
@@ -237,6 +276,8 @@ int _countChar(String text, String ch) {
 }
 
 const String _urlStop = r'''[^\s<>"'，。；：！？）】」』》〉]+''';
+
+final RegExp _hashtagPattern = RegExp(r'#[^\s#，。；：！？,.!?;:()（）\[\]【】{}<>《》「」『』]+');
 
 final RegExp _autoLinkPattern = RegExp(
   '(?:'
