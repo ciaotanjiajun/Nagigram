@@ -10,6 +10,7 @@ import '../core/td_account.dart';
 import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
+import 'brand_mark.dart';
 import 'device_sessions_page.dart';
 import 'privacy_page.dart';
 import 'settings_sections.dart';
@@ -177,19 +178,7 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.asset(
-                        'assets/app_icon.png',
-                        width: 26,
-                        height: 26,
-                        errorBuilder: (_, __, ___) => Icon(
-                          Icons.send_rounded,
-                          size: 22,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ),
+                    const BrandMark(size: 28),
                     const SizedBox(width: 8),
                     const Text(
                       'Nagigram',

@@ -1,7 +1,7 @@
 name: telegram_client
 description: "Nagigram — Rust + Flutter 第三方 Telegram 客户端（Windows | Android | Linux）"
 publish_to: 'none'
-version: 2026.12.27+2026122705
+version: 2026.12.27+2026122706
 
 environment:
   sdk: ^3.14.2
@@ -20,6 +20,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/app_icon.png
+    - assets/brand_plane.png
     - assets/demo_photo.jpg
     - assets/demo_sticker.png
     - assets/demo_voice.wav

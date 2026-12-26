@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
+import '../core/link_text.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
@@ -27,6 +28,21 @@ void openWithSystem(String path) {
         .invokeMethod('openFile', {'path': path})
         .catchError((_) => null);
   }
+}
+
+/// 打开视频：Android 优先走应用内全屏播放器，其余平台交给系统默认播放器。
+void openVideoWithSystem(String path) {
+  if (Platform.isAndroid) {
+    const MethodChannel('nagigram/platform')
+        .invokeMethod<bool>('playVideo', {'path': path})
+        .then((ok) {
+      if (ok != true) openWithSystem(path);
+    }).catchError((_) {
+      openWithSystem(path);
+    });
+    return;
+  }
+  openWithSystem(path);
 }
 
 class ChatView extends StatefulWidget {
@@ -59,6 +75,7 @@ class _ChatViewState extends State<ChatView> {
   final FocusNode _inputFocus = FocusNode();
   final GlobalKey _focusKey = GlobalKey();
   final Set<int> _autoTried = {};
+  final Set<int> _revealedTranslationOriginal = {};
   int _lastCount = -1;
   bool _focusScrolled = false;
   bool _sending = false;
@@ -125,6 +142,9 @@ class _ChatViewState extends State<ChatView> {
       if (m.isSticker && m.stickerPath.isEmpty && !m.stickerLoading && m.stickerError == null) {
         unawaited(widget.account.downloadSticker(m));
       }
+      if (m.isVideo && m.videoThumbFileId > 0 && m.videoThumbPath.isEmpty) {
+        unawaited(widget.account.downloadVideoThumb(m));
+      }
     }
     if (widget.state.autoTranslate) {
       var started = 0;
@@ -172,6 +192,15 @@ class _ChatViewState extends State<ChatView> {
       message: m,
       state: widget.state,
       targetLangLabel: '目标语言',
+      translationOnly: widget.state.translationDisplay == 'translation',
+      translationRevealedOriginal: _revealedTranslationOriginal.contains(m.id),
+      onToggleTranslationOriginal: () {
+        setState(() {
+          if (!_revealedTranslationOriginal.remove(m.id)) {
+            _revealedTranslationOriginal.add(m.id);
+          }
+        });
+      },
       onTranslate: () => _translate(m),
       onReveal: () => setState(() => m.revealed = true),
       onRetryPhoto: () {
@@ -186,9 +215,12 @@ class _ChatViewState extends State<ChatView> {
         m.voiceError = null;
         widget.account.downloadVoice(m);
       },
-      onDownloadVideo: () {
+      onDownloadVideo: () async {
         m.videoError = null;
-        widget.account.downloadVideo(m);
+        await widget.account.downloadVideo(m);
+        if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
+          openVideoWithSystem(m.videoPath);
+        }
       },
       onRetrySticker: () {
         m.stickerError = null;
@@ -444,6 +476,9 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.state,
     required this.targetLangLabel,
+    this.translationOnly = false,
+    this.translationRevealedOriginal = false,
+    this.onToggleTranslationOriginal,
     required this.onTranslate,
     required this.onReveal,
     required this.onRetryPhoto,
@@ -456,6 +491,9 @@ class _MessageBubble extends StatelessWidget {
   final TgMessage message;
   final AppState state;
   final String targetLangLabel;
+  final bool translationOnly;
+  final bool translationRevealedOriginal;
+  final VoidCallback? onToggleTranslationOriginal;
   final VoidCallback onTranslate;
   final VoidCallback onReveal;
   final VoidCallback onRetryPhoto;
@@ -700,6 +738,7 @@ class _MessageBubble extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
     final downloaded = message.videoPath.isNotEmpty && File(message.videoPath).existsSync();
+    final thumbReady = message.videoThumbPath.isNotEmpty && File(message.videoThumbPath).existsSync();
     final name = message.videoName.trim().isEmpty ? '视频' : message.videoName.trim();
     final dur = formatDuration(message.videoDuration);
     final size = _formatBytes(message.videoSize);
@@ -712,74 +751,109 @@ class _MessageBubble extends StatelessWidget {
     } else if (downloaded) {
       status = '$meta · 已下载到本地';
     } else {
-      status = meta;
+      status = '$meta · 点击播放并下载';
     }
-    return Container(
-      constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
-      decoration: BoxDecoration(
-        color: fg.withValues(alpha: 0.06),
+    void onTapCard() {
+      if (message.videoLoading) return;
+      if (downloaded) {
+        openVideoWithSystem(message.videoPath);
+      } else {
+        onDownloadVideo();
+      }
+    }
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: fg.withValues(alpha: 0.12)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              Container(
-                width: 64,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: scheme.primary.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(color: scheme.primary.withValues(alpha: 0.9), shape: BoxShape.circle),
-                child: Icon(Icons.play_arrow_rounded, size: 20, color: scheme.onPrimary),
-              ),
-            ],
+        onTap: onTapCard,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 240, maxWidth: 340),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: fg.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: fg.withValues(alpha: 0.12)),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg)),
-                const SizedBox(height: 2),
-                Text(
-                  status,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: message.videoError != null ? scheme.error : fg.withValues(alpha: 0.66),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: SizedBox(
+                  width: 92,
+                  height: 64,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (thumbReady)
+                        Image.file(
+                          File(message.videoThumbPath),
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => ColoredBox(
+                            color: scheme.primary.withValues(alpha: 0.16),
+                            child: Icon(Icons.movie_outlined, size: 26, color: scheme.primary),
+                          ),
+                        )
+                      else
+                        ColoredBox(
+                          color: scheme.primary.withValues(alpha: 0.16),
+                          child: Icon(Icons.movie_outlined, size: 26, color: scheme.primary),
+                        ),
+                      const Center(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                          child: Padding(
+                            padding: EdgeInsets.all(6),
+                            child: Icon(Icons.play_arrow_rounded, size: 22, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg)),
+                    const SizedBox(height: 2),
+                    Text(
+                      status,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: message.videoError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (message.videoLoading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8),
+                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                )
+              else if (downloaded)
+                TextButton(
+                  onPressed: () => openVideoWithSystem(message.videoPath),
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                  child: const Text('播放', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                )
+              else
+                TextButton(
+                  onPressed: onDownloadVideo,
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                  child: Text(message.videoError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                ),
+            ],
           ),
-          const SizedBox(width: 8),
-          if (message.videoLoading)
-            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-          else if (downloaded)
-            TextButton(
-              onPressed: () => _openExternal(message.videoPath),
-              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-              child: const Text('打开', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            )
-          else
-            TextButton(
-              onPressed: onDownloadVideo,
-              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-              child: Text(message.videoError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -856,6 +930,43 @@ class _MessageBubble extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// 当前是否只展示译文（隐藏原文与译文之间的分隔展示）。
+  bool get _hideOriginal =>
+      translationOnly && message.translation != null && !translationRevealedOriginal;
+
+  Widget _translatedMainText(BuildContext context, TextStyle style) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Icon(Icons.translate_rounded, size: 14, color: fg.withValues(alpha: 0.62)),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: SelectableText(
+            message.translation!,
+            style: style,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _captionBody(BuildContext context, String caption, List<TextLink> links) {
+    final style = TextStyle(
+      fontSize: 15,
+      height: 1.42,
+      color: message.isOutgoing
+          ? Theme.of(context).colorScheme.onPrimaryContainer
+          : Theme.of(context).colorScheme.onSurface,
+    );
+    if (_hideOriginal) return _translatedMainText(context, style);
+    return LinkifiedText(caption, links: links, style: style);
   }
 
   @override
@@ -946,53 +1057,42 @@ class _MessageBubble extends StatelessWidget {
                 _photoView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  LinkifiedText(
-                    message.caption,
-                    links: message.captionLinks,
-                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                  ),
+                  _captionBody(context, message.caption, message.captionLinks),
                 ],
               ] else if (message.isDocument) ...[
                 _documentView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  LinkifiedText(
-                    message.caption,
-                    links: message.captionLinks,
-                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                  ),
+                  _captionBody(context, message.caption, message.captionLinks),
                 ],
               ] else if (message.isVoice) ...[
                 _voiceView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  LinkifiedText(
-                    message.caption,
-                    links: message.captionLinks,
-                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                  ),
+                  _captionBody(context, message.caption, message.captionLinks),
                 ],
               ] else if (message.isVideo) ...[
                 _videoView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  LinkifiedText(
-                    message.caption,
-                    links: message.captionLinks,
-                    style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                  ),
+                  _captionBody(context, message.caption, message.captionLinks),
                 ],
               ] else
-                LinkifiedText(
-                  message.text,
-                  links: message.textLinks,
-                  style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                ),
+                _hideOriginal
+                    ? _translatedMainText(
+                        context,
+                        TextStyle(fontSize: 15, height: 1.42, color: fg),
+                      )
+                    : LinkifiedText(
+                        message.text,
+                        links: message.textLinks,
+                        style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                      ),
               if (message.hasWebPage && !_bodyMentionsWebPage(message)) ...[
                 const SizedBox(height: 8),
                 WebPageLinkCard(message: message, foreground: fg),
               ],
-              if (message.translation != null) ...[
+              if (message.translation != null && !_hideOriginal) ...[
                 const SizedBox(height: 8),
                 Container(height: 1, color: fg.withValues(alpha: 0.14)),
                 const SizedBox(height: 8),
@@ -1027,8 +1127,10 @@ class _MessageBubble extends StatelessWidget {
                   child: Text('发送失败', style: TextStyle(fontSize: 12, color: scheme.error)),
                 ),
               const SizedBox(height: 4),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 2,
+                runSpacing: 2,
                 children: [
                   if (message.translatableText.isNotEmpty)
                     if (message.translationLoading)
@@ -1094,6 +1196,40 @@ class _MessageBubble extends StatelessWidget {
                           ),
                         ),
                       ),
+                  if (translationOnly &&
+                      message.translation != null &&
+                      onToggleTranslationOriginal != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        onTap: onToggleTranslationOriginal,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                translationRevealedOriginal
+                                    ? Icons.visibility_off_rounded
+                                    : Icons.visibility_rounded,
+                                size: 13,
+                                color: fg.withValues(alpha: 0.72),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                translationRevealedOriginal ? '隐藏原文' : '显示原文',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: fg.withValues(alpha: 0.72),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   Text(
                     formatTimeHm(message.date),
                     style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.62)),

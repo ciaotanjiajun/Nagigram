@@ -92,6 +92,33 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "playVideo" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val file = File(path)
+                                if (!file.exists()) {
+                                    result.success(false)
+                                } else {
+                                    val uri = FileProvider.getUriForFile(
+                                        this,
+                                        "$packageName.fileprovider",
+                                        file,
+                                    )
+                                    val intent = Intent(this, VideoPlayerActivity::class.java).apply {
+                                        setDataAndType(uri, "video/*")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    startActivity(intent)
+                                    result.success(true)
+                                }
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
                     "scanQr" -> {
                         if (pendingScanResult != null) {
                             result.error("busy", "扫码进行中", null)

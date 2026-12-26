@@ -504,6 +504,11 @@ class AppState extends ChangeNotifier {
   bool get dynamicColor => config['dynamic_color'] == 'true';
   String get targetLang => config['target_lang'] ?? 'zh-CN';
   bool get autoTranslate => config['auto_translate'] == 'true';
+
+  /// 翻译展示样式：both = 显示原文和翻译；translation = 只显示译文。
+  /// 旧版本没有该键时保持原来的「原文 + 译文」展示。
+  String get translationDisplay =>
+      config['translation_display'] == 'translation' ? 'translation' : 'both';
   bool get adblockEnabled => config['adblock_enabled'] == 'true';
   List<String> get adblockRules => (config['adblock_rules'] ?? '')
       .split('\n')

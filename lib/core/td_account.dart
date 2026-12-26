@@ -42,6 +42,8 @@ class TdAccount extends ChangeNotifier {
 
   final RustCore _core;
 
+  /// 视频缩略图下载去重：同一个 file_id 同时只发一次 downloadFile。
+  
   int handle = 0;
   bool demo = false;
 
@@ -1051,7 +1053,7 @@ class TdAccount extends ChangeNotifier {
         'offset': 0,
         'limit': 0,
         'synchronous': true,
-      }, const Duration(seconds: 240));
+      }, const Duration(minutes: 20));
       final local = res['local'];
       final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
       final done = local is Map && local['is_downloading_completed'] == true;

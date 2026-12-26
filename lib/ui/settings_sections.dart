@@ -190,6 +190,49 @@ class TranslationSettingsPage extends StatelessWidget {
                 ],
               ),
               SettingsGroupCard(
+                title: '翻译后的显示效果',
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: _TranslationDisplayOption(
+                            selected: state.translationDisplay == 'both',
+                            label: '显示原文和翻译',
+                            preview: const _TranslationPreview(showOriginal: true),
+                            onTap: () => state.setSetting('translation_display', 'both'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _TranslationDisplayOption(
+                            selected: state.translationDisplay == 'translation',
+                            label: '只显示译文',
+                            preview: const _TranslationPreview(showOriginal: false),
+                            onTap: () => state.setSetting('translation_display', 'translation'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                    child: Text(
+                      state.translationDisplay == 'translation'
+                          ? '消息默认只显示译文；点消息上的「显示原文」可临时查看原文和译文。'
+                          : '消息翻译后同时显示原文和译文。',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SettingsGroupCard(
                 title: '翻译服务',
                 children: [
                   SettingsRow(
@@ -458,6 +501,106 @@ class _AdblockSettingsPageState extends State<AdblockSettingsPage> {
           ),
         );
       },
+    );
+  }
+}
+/// 翻译展示效果的可选预览卡片：对应「显示原文和翻译」与「只显示译文」。
+class _TranslationDisplayOption extends StatelessWidget {
+  const _TranslationDisplayOption({
+    required this.selected,
+    required this.label,
+    required this.preview,
+    required this.onTap,
+  });
+
+  final bool selected;
+  final String label;
+  final Widget preview;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              height: 112,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected ? scheme.primary : scheme.outlineVariant.withValues(alpha: 0.5),
+                  width: selected ? 2 : 1,
+                ),
+              ),
+              child: Center(child: preview),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 预览气泡：浅色「Hello World」，开启原文和翻译时下方追加「你好世界」。
+class _TranslationPreview extends StatelessWidget {
+  const _TranslationPreview({required this.showOriginal});
+
+  final bool showOriginal;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bubble = scheme.surfaceContainerLow;
+    final fg = scheme.onSurface;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: bubble,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Hello World',
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: fg),
+          ),
+          if (showOriginal) ...[
+            const SizedBox(height: 6),
+            Container(height: 1, color: fg.withValues(alpha: 0.14)),
+            const SizedBox(height: 6),
+            Text(
+              '你好世界',
+              style: TextStyle(fontSize: 12.5, color: fg.withValues(alpha: 0.88)),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
