@@ -45,6 +45,7 @@
 - **消息翻译**：逐条「翻译」+ 设置页可选自动翻译；默认 `clients5.google.com`，失败自动回退 `translate.googleapis.com`，可填写自建 gtx 兼容反代地址；9 种目标语言；界面明确提示消息文本会发送到所选第三方翻译服务。
 - **广告过滤**：Rust 侧完成关键词匹配「不区分大小写、按行分隔」，命中消息折叠为「已按广告过滤规则隐藏 · 显示」，可随时展开；设置页可开关并编辑规则。
 - **隐私检测**：查询手机号可见性、最后上线时间、头像可见性、语音视频通话、通过手机号找到我 5 项隐私设置并给出 40–100 评分，可一键改为「所有人 / 联系人 / 不允许」「真实调用 `setUserPrivacySettingRules`」。
+- **应用内更新检查**：启动后在后台静默读取 GitHub Releases Atom feed「包含 Pre-release，不占 API 限流额度」，按 CalVer 版本号比较最新版本；设置页「更新」卡片支持手动检查，发现新版本时直接给出当前平台下载入口「Windows 安装包 / Android APK / Linux deb」，由系统默认浏览器打开下载，不自动安装、不弹窗打扰。
 - **频道 Timeline**：聚合已加入频道「最多 12 个」各自最近消息，按时间倒序合成信息流「每页最多 40 条」，支持图片预览、单条翻译、刷新、底部「加载更多」游标分页，以及点卡片标题跳转到对应频道会话。
 - **多账号**：左下角头像打开账号切换弹窗，支持切换、添加与移除「移除需确认，至少保留一个账号」；每个账号拥有独立 TDLib client 与 `accounts\<key>\` 数据目录，当前账号与账号列表持久化在 `config.kv`。
 - **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，Material 3 动态取色；品牌标识与音乐项目同款 **Monet 双色扁平**风格：`#EADDFF` 浅紫圆角方形底 + `#625B71` 纸飞机，由统一脚本从同一 1024 母版生成「按纸飞机字形墨迹的视觉重心对齐画布中心，不再偏左下或上偏」，**Windows `.ico`、Android 图标与 Linux hicolor 各尺寸三端共用同一套母版与几何**；Android 8–11 使用传统 mipmap PNG，Android 12+ 使用矢量前景 `drawable/ic_launcher_foreground.xml`「`foreground` 与 `monochrome` 共用，`fillColor` 引用主题色」，`values-v31` / `values-night-v31` 跟随系统动态取色 `@android:color/system_*`；登录页与桌面侧栏的应用内标识也使用同一 `assets/app_icon.png`。
@@ -115,7 +116,7 @@ Nagigram 采用与音乐 App 一致的网络策略：**能直连就直连，直�
 
 - **版本口径**：与音乐仓库一致的日期制 CalVer：正式版为 `日期`「如 `2026.12.26`」，测试版为 `日期.当天第N版`「如 `2026.12.26.1`」；`pubspec.yaml` 写 `日期+YYYYMMDD0N`；
 - **发布规则**：每次修复版本先发布为 GitHub Pre-release「测试版」，正式版只由每日定时任务把最后一个预发布转换而成，不自行发布正式版；版本类型只通过 tag 与 GitHub Pre-release 标记区分；
-- **当前**：本版本尚未内置应用内自动更新器，新版本请到 Releases 页面下载对应平台资产覆盖安装；Windows 安装包会先静默卸载旧版再安装。
+- **当前**：已内置应用内检查更新：启动后在后台静默读取 Releases Atom feed 并比较版本号，设置页「更新」卡片可手动检查；发现新版本时按当前平台打开对应资产下载「Windows Setup exe / Android APK / Linux deb」，下载后按平台覆盖安装；Windows 安装包会先静默卸载旧版再安装。
 
 ## 编译与开发
 

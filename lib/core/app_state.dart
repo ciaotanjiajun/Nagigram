@@ -9,6 +9,7 @@ import 'direct_proxy.dart';
 import 'rust_core.dart';
 import 'td_account.dart';
 import 'translator.dart';
+import 'update_checker.dart';
 
 /// 应用级状态：Rust 核心 + 配置 + 多账号（每个账号一个 TdAccount / TDLib client）。
 class AppState extends ChangeNotifier {
@@ -23,6 +24,9 @@ class AppState extends ChangeNotifier {
 
   /// 免代理直连控制器（内置 MTProxy：自动取公开节点 → testProxy 测速 → addProxy 应用）。
   late final DirectConnectController direct;
+
+  /// 应用内检查更新控制器。
+  late final UpdateChecker updates;
 
   /// 不在账号列表里的临时 TDLib client（仅用于 testProxy 测速，见 DirectConnectController）。
   final List<TdAccount> _probes = [];
@@ -44,14 +48,17 @@ class AppState extends ChangeNotifier {
 
   // ─────────────── boot ───────────────
 
-  static const MethodChannel _platformChannel = MethodChannel('nagigram/platform');
+  static const MethodChannel _platformChannel = MethodChannel(
+    'nagigram/platform',
+  );
 
   /// 各平台默认数据目录：
   /// Windows %LOCALAPPDATA%、Linux XDG_DATA_HOME（默认 ~/.local/share）、Android 应用 files 目录。
   static String defaultDataDir(String name, {String? androidFilesDir}) {
     final sep = Platform.pathSeparator;
     if (Platform.isWindows) {
-      final base = Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
+      final base =
+          Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
       return '$base$sep$name';
     }
     if (Platform.isAndroid) {
@@ -63,14 +70,21 @@ class AppState extends ChangeNotifier {
     final xdg = Platform.environment['XDG_DATA_HOME'];
     final home = Platform.environment['HOME'] ?? Directory.current.path;
     final share = 'share';
-    final base = (xdg != null && xdg.trim().isNotEmpty) ? xdg.trim() : '$home$sep.local$sep$share';
+    final base = (xdg != null && xdg.trim().isNotEmpty)
+        ? xdg.trim()
+        : '$home$sep.local$sep$share';
     return '$base$sep$name';
   }
 
   static Future<AppState> boot() async {
     final env = Platform.environment;
     // NAGIGRAM_DEMO=1 演示主界面；NAGIGRAM_DEMO=qr 停在登录页用于预览扫码登录；旧变量 TELEGRAM_DEMO 兼容
-    final demoEnv = (env['NAGIGRAM_DEMO'] ?? env['RINAGIGRAM_DEMO'] ?? env['TELEGRAM_DEMO'] ?? '').trim();
+    final demoEnv =
+        (env['NAGIGRAM_DEMO'] ??
+                env['RINAGIGRAM_DEMO'] ??
+                env['TELEGRAM_DEMO'] ??
+                '')
+            .trim();
     final isDemo = demoEnv == '1' || demoEnv == 'qr';
     final demoQrPreview = demoEnv == 'qr';
     final envDir = env['TG_DATA_DIR'];
@@ -79,8 +93,12 @@ class AppState extends ChangeNotifier {
     String? androidLibDir;
     if (Platform.isAndroid) {
       try {
-        androidFilesDir = await _platformChannel.invokeMethod<String>('filesDir');
-        androidLibDir = await _platformChannel.invokeMethod<String>('nativeLibraryDir');
+        androidFilesDir = await _platformChannel.invokeMethod<String>(
+          'filesDir',
+        );
+        androidLibDir = await _platformChannel.invokeMethod<String>(
+          'nativeLibraryDir',
+        );
       } catch (_) {}
     }
     final dataDir = (envDir != null && envDir.trim().isNotEmpty)
@@ -97,6 +115,8 @@ class AppState extends ChangeNotifier {
     final state = AppState._(core, dataDir, core.getConfig());
     state.demo = isDemo;
     state.direct = DirectConnectController(state);
+    state.updates = UpdateChecker();
+    state.updates.addListener(state._onUpdateChanged);
     core.startPolling(state._onCoreEvent);
     if (state.demo) {
       if (state.config['adblock_rules'] == null) {
@@ -110,7 +130,10 @@ class AppState extends ChangeNotifier {
       for (final k in keys) {
         final acc = TdAccount(core)..key = k;
         acc.demoDataDir = dataDir;
-        acc.initDemo(variant: k == 'main' ? 0 : 1, loginPreview: demoQrPreview && k == 'main');
+        acc.initDemo(
+          variant: k == 'main' ? 0 : 1,
+          loginPreview: demoQrPreview && k == 'main',
+        );
         if (k == 'main') {
           await _prepareDemoAssets(acc, dataDir);
         }
@@ -128,13 +151,24 @@ class AppState extends ChangeNotifier {
       state._persistAccounts();
     }
     state.booting = false;
-    core.log('boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}');
+    core.log(
+      'boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}',
+    );
+    if (!state.demo) {
+      unawaited(state.updates.check(silent: true));
+    }
     return state;
   }
 
+  void _onUpdateChanged() => notifyListeners();
+
   List<String> _savedKeys() {
     final raw = config['account_keys'] ?? '';
-    final keys = raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final keys = raw
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     if (keys.isEmpty) return ['main'];
     return keys;
   }
@@ -170,7 +204,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// 演示模式：把打包进 assets 的示例素材（图片 / 贴纸 / 语音）写到数据目录，
-/// 让图片、贴纸、语音消息都走真实的本地文件渲染 / 播放路径。
+  /// 让图片、贴纸、语音消息都走真实的本地文件渲染 / 播放路径。
   static Future<void> _prepareDemoAssets(TdAccount acc, String dataDir) async {
     final outDir = Directory('$dataDir${Platform.pathSeparator}demo');
     try {
@@ -180,7 +214,10 @@ class AppState extends ChangeNotifier {
       try {
         final data = await rootBundle.load(asset);
         final file = File('${outDir.path}${Platform.pathSeparator}$name');
-        file.writeAsBytesSync(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+        file.writeAsBytesSync(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+          flush: true,
+        );
         return file.path;
       } catch (_) {
         return '';
@@ -197,7 +234,10 @@ class AppState extends ChangeNotifier {
         }
       }
     }
-    final sticker = await copyAsset('assets/demo_sticker.png', 'demo_sticker.png');
+    final sticker = await copyAsset(
+      'assets/demo_sticker.png',
+      'demo_sticker.png',
+    );
     if (sticker.isNotEmpty) {
       acc.demoStickerPath = sticker;
       for (final list in acc.messages.values) {
@@ -421,6 +461,8 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     core.stopPolling();
+    updates.removeListener(_onUpdateChanged);
+    updates.dispose();
     direct.dispose();
     for (final probe in _probes) {
       probe.disposeAccount();
@@ -443,7 +485,8 @@ class AppState extends ChangeNotifier {
   bool get hasApi => apiId > 0 && apiHash.isNotEmpty;
 
   /// 某个账号上次登录用的手机号（main 兼容旧键 phone）。
-  String phoneFor(String key) => config['phone_$key'] ?? (key == 'main' ? (config['phone'] ?? '') : '');
+  String phoneFor(String key) =>
+      config['phone_$key'] ?? (key == 'main' ? (config['phone'] ?? '') : '');
 
   /// system / light / dark
   String get themeMode => config['theme_mode'] ?? 'system';
@@ -467,7 +510,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void setBoolSetting(String key, bool value) => setSetting(key, value ? 'true' : 'false');
+  void setBoolSetting(String key, bool value) =>
+      setSetting(key, value ? 'true' : 'false');
 
   // ─────────────── features ───────────────
 
