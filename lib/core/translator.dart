@@ -1,15 +1,26 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+
+import 'digest.dart';
 
 /// 消息翻译：
-/// - 未配置自定义地址时，依次尝试 clients5（dict-chrome-ex 接口）与 translate.googleapis（gtx 接口）；
-/// - 配置了自定义地址时，只走 `$base/translate_a/single`（gtx 兼容格式，方便自建反代）。
+/// - 支持 Google、DeepL、Microsoft、Yandex、Lingocloud、YouDao、Sogou、Baidu 八家服务商；
+/// - Google 未配置自定义地址时依次尝试 clients5 与 translate.googleapis；其余服务商按各自免费或官方接口调用；
 /// - 翻译前会保护 Markdown 代码块、行内代码与链接地址，长文本自动分段，尽量保留原有排版。
 /// 翻译会把消息文本发送给所选的第三方服务，设置页有提示。
 class Translator {
   static const defaultBase = 'https://translate.googleapis.com';
   static const clients5Base = 'https://clients5.google.com';
+  static const google = 'google';
+  static const deepl = 'deepl';
+  static const microsoft = 'microsoft';
+  static const yandex = 'yandex';
+  static const lingocloud = 'lingocloud';
+  static const youdao = 'youdao';
+  static const sogou = 'sogou';
+  static const baidu = 'baidu';
 
   /// Google 翻译支持的 100+ 语言；排序把常用语言放在前面，其余按中文名排序。
   static const languages = <String, String>{
@@ -151,13 +162,15 @@ class Translator {
   static const _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-  /// 最大单次请求文本长度（Google 免费接口对 GET 长度敏感）。
-  static const int _maxChunk = 1600;
+  /// 最大单次请求文本长度（兼容 DeepL 匿名接口 1500 字符上限）。
+  static const int _maxChunk = 1200;
 
   static Future<String> translate({
     required String text,
     required String targetLang,
     String endpoint = '',
+    String provider = google,
+    Map<String, String> credentials = const {},
   }) async {
     final trimmedText = text.trim();
     if (trimmedText.isEmpty) return '';
@@ -166,6 +179,8 @@ class Translator {
       protected.text,
       targetLang: targetLang,
       endpoint: endpoint,
+      provider: provider,
+      credentials: credentials,
     );
     return restoreFormatting(raw, protected.tokens);
   }
@@ -174,6 +189,8 @@ class Translator {
     String text, {
     required String targetLang,
     required String endpoint,
+    required String provider,
+    required Map<String, String> credentials,
   }) async {
     final chunks = splitForTranslation(text, _maxChunk);
     final out = <String>[];
@@ -186,6 +203,8 @@ class Translator {
           chunks[i],
           targetLang: targetLang,
           endpoint: endpoint,
+          provider: provider,
+          credentials: credentials,
         ),
       );
     }
@@ -194,6 +213,51 @@ class Translator {
 
   static Future<String> _translateChunk(
     String text, {
+    required String targetLang,
+    required String endpoint,
+    required String provider,
+    required Map<String, String> credentials,
+  }) async {
+    final id = provider.trim().isEmpty ? google : provider.trim();
+    switch (id) {
+      case deepl:
+        return _translateDeepL(text: text, targetLang: targetLang);
+      case microsoft:
+        return _translateMicrosoft(text: text, targetLang: targetLang);
+      case yandex:
+        return _translateYandex(text: text, targetLang: targetLang);
+      case lingocloud:
+        return _translateLingocloud(
+          text: text,
+          targetLang: targetLang,
+          credentials: credentials,
+        );
+      case youdao:
+        return _translateYoudao(
+          text: text,
+          targetLang: targetLang,
+          credentials: credentials,
+        );
+      case sogou:
+        return _translateSogou(text: text, targetLang: targetLang);
+      case baidu:
+        return _translateBaidu(
+          text: text,
+          targetLang: targetLang,
+          credentials: credentials,
+        );
+      case google:
+      default:
+        return _translateGoogle(
+          text: text,
+          targetLang: targetLang,
+          endpoint: endpoint,
+        );
+    }
+  }
+
+  static Future<String> _translateGoogle({
+    required String text,
     required String targetLang,
     required String endpoint,
   }) async {
@@ -223,8 +287,445 @@ class Translator {
     throw Exception(errors.join('；'));
   }
 
+  static Future<String> _translateDeepL({
+    required String text,
+    required String targetLang,
+  }) async {
+    final target = _deeplTarget(targetLang);
+    final reply = await _send(
+      method: 'POST',
+      uri: Uri.parse('https://oneshot-free.www.deepl.com/v1/translate'),
+      headers: const {
+        HttpHeaders.contentTypeHeader: 'application/json',
+        HttpHeaders.authorizationHeader: 'None',
+      },
+      body: jsonEncode({
+        'text': [text],
+        'target_lang': target,
+        'usage_type': 'translate',
+      }),
+    );
+    _requireOk(reply, 'DeepL');
+    final data = reply.json;
+    final translations = data is Map ? data['translations'] : null;
+    if (translations is List && translations.isNotEmpty) {
+      final first = translations.first;
+      if (first is Map && first['text'] is String) {
+        final out = (first['text'] as String).trim();
+        if (out.isNotEmpty) return out;
+      }
+    }
+    throw Exception('DeepL 返回内容为空');
+  }
+
+  static Future<String> _translateMicrosoft({
+    required String text,
+    required String targetLang,
+  }) async {
+    final target = _microsoftTarget(targetLang);
+    final uri = Uri.https(
+      'edge.microsoft.com',
+      '/translate/translatetext',
+      {'to': target, 'isEnterpriseClient': 'false'},
+    );
+    final reply = await _send(
+      method: 'POST',
+      uri: uri,
+      headers: const {HttpHeaders.contentTypeHeader: 'application/json'},
+      body: jsonEncode([text]),
+    );
+    _requireOk(reply, 'Microsoft 翻译');
+    final data = reply.json;
+    if (data is List && data.isNotEmpty) {
+      final first = data.first;
+      final translations = first is Map ? first['translations'] : null;
+      if (translations is List && translations.isNotEmpty) {
+        final t = translations.first;
+        if (t is Map && t['text'] is String) {
+          final out = (t['text'] as String).trim();
+          if (out.isNotEmpty) return out;
+        }
+      }
+    }
+    throw Exception('Microsoft 翻译返回内容为空');
+  }
+
+  static Future<String> _translateYandex({
+    required String text,
+    required String targetLang,
+  }) async {
+    final target = _yandexLang(targetLang);
+    final source = await _yandexDetect(text);
+    if (source == target) return text;
+    final uri = Uri.https(
+      'browser.translate.yandex.net',
+      '/api/v1/tr.json/translate',
+      {
+        'srv': 'browser_video_translation',
+        'lang': '$source-$target',
+        'text': text,
+      },
+    );
+    final reply = await _send(
+      method: 'POST',
+      uri: uri,
+      headers: const {
+        'Origin': 'https://youtube.com',
+        HttpHeaders.refererHeader: 'https://youtube.com',
+        HttpHeaders.contentTypeHeader: 'application/x-www-form-urlencoded',
+      },
+      body: 'maxRetryCount=2&fetchAbortTimeout=500',
+    );
+    _requireOk(reply, 'Yandex 翻译');
+    final data = reply.json;
+    final list = data is Map ? data['text'] : null;
+    if (list is List && list.isNotEmpty && list.first is String) {
+      final out = (list.first as String).trim();
+      if (out.isNotEmpty) return out;
+    }
+    throw Exception('Yandex 翻译返回内容为空');
+  }
+
+  static Future<String> _yandexDetect(String text) async {
+    final uri = Uri.parse(
+      'https://browser.translate.yandex.net/api/v1/tr.json/detect'
+      '?srv=browser_video_translation&text=${Uri.encodeQueryComponent(text)}',
+    );
+    final reply = await _send(
+      method: 'POST',
+      uri: uri,
+      headers: const {
+        'Origin': 'https://youtube.com',
+        HttpHeaders.refererHeader: 'https://youtube.com',
+      },
+      body: '',
+    );
+    _requireOk(reply, 'Yandex 翻译');
+    final data = reply.json;
+    final lang = data is Map ? data['lang']?.toString().trim() : null;
+    if (lang == null || lang.isEmpty) throw Exception('Yandex 翻译无法识别源语言');
+    return lang.split('-').first.toLowerCase();
+  }
+
+  static Future<String> _translateSogou({
+    required String text,
+    required String targetLang,
+  }) async {
+    final to = _sogouTarget(targetLang);
+    final cookies = <String, String>{};
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final home = await _send(
+        method: 'GET',
+        uri: Uri.parse('https://fanyi.sogou.com/text'),
+        headers: const {HttpHeaders.refererHeader: 'https://fanyi.sogou.com/'},
+        cookieJar: cookies,
+        client: client,
+      );
+      _requireOk(home, '搜狗翻译');
+      final sign = md5Hex('auto${to}${text}109984457');
+      final uuid = _uuidV4();
+      final reply = await _send(
+        method: 'POST',
+        uri: Uri.parse('https://fanyi.sogou.com/reventondc/translateV2'),
+        headers: const {
+          HttpHeaders.contentTypeHeader: 'application/json',
+          'Origin': 'https://fanyi.sogou.com',
+          HttpHeaders.refererHeader: 'https://fanyi.sogou.com/text',
+        },
+        body: jsonEncode({
+          'from': 'auto',
+          'to': to,
+          'text': text,
+          'client': 'pc',
+          'fr': 'browser_pc',
+          'needQc': 1,
+          's': sign,
+          'uuid': uuid,
+          'exchange': false,
+        }),
+        cookieJar: cookies,
+        client: client,
+      );
+      _requireOk(reply, '搜狗翻译');
+      final data = reply.json;
+      final body = data is Map ? data['data'] : null;
+      final tr = body is Map ? body['translate'] : null;
+      if (tr is Map) {
+        final code = tr['errorCode']?.toString() ?? '0';
+        if (code != '0') throw Exception('搜狗翻译失败 · 错误码 $code');
+        final out = tr['dit']?.toString().trim();
+        if (out != null && out.isNotEmpty) return out;
+      }
+      throw Exception('搜狗翻译返回内容为空');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<String> _translateLingocloud({
+    required String text,
+    required String targetLang,
+    required Map<String, String> credentials,
+  }) async {
+    final token = (credentials['lingocloud_token'] ?? '').trim();
+    if (token.isEmpty) {
+      throw Exception('请先在翻译服务设置中填写 Lingocloud 的访问令牌');
+    }
+    final target = _caiyunTarget(targetLang);
+    final reply = await _send(
+      method: 'POST',
+      uri: Uri.parse('https://api.interpreter.caiyunai.com/v1/translator'),
+      headers: {
+        HttpHeaders.contentTypeHeader: 'application/json',
+        'x-authorization': 'token $token',
+      },
+      body: jsonEncode({
+        'source': [text],
+        'trans_type': 'auto2$target',
+        'detect': true,
+        'media': 'text',
+        'request_id':
+            'nagigram-${DateTime.now().millisecondsSinceEpoch}',
+      }),
+    );
+    _requireOk(reply, 'Lingocloud');
+    final data = reply.json;
+    final t = data is Map ? data['target'] : null;
+    if (t is List && t.isNotEmpty) {
+      final out = t.map((e) => e.toString()).join().trim();
+      if (out.isNotEmpty) return out;
+    }
+    if (t is String && t.trim().isNotEmpty) return t.trim();
+    final msg = data is Map ? (data['message'] ?? data['error']) : null;
+    throw Exception(
+      msg == null ? 'Lingocloud 返回内容为空' : 'Lingocloud 翻译失败：$msg',
+    );
+  }
+
+  static Future<String> _translateYoudao({
+    required String text,
+    required String targetLang,
+    required Map<String, String> credentials,
+  }) async {
+    final appId = (credentials['youdao_app_id'] ?? '').trim();
+    final secret = (credentials['youdao_app_secret'] ?? '').trim();
+    if (appId.isEmpty || secret.isEmpty) {
+      throw Exception('请先在翻译服务设置中填写有道翻译的应用 ID 与密钥');
+    }
+    final q = text;
+    final salt = DateTime.now().millisecondsSinceEpoch.toString();
+    final curtime = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+    final input = q.length <= 20
+        ? q
+        : '${q.substring(0, 10)}${q.length}${q.substring(q.length - 10)}';
+    final sign = sha256Hex('$appId$input$salt$curtime$secret');
+    final body = Uri(
+      queryParameters: {
+        'q': q,
+        'from': 'auto',
+        'to': _youdaoLang(targetLang),
+        'appKey': appId,
+        'salt': salt,
+        'signType': 'v3',
+        'curtime': curtime,
+        'sign': sign,
+      },
+    ).query;
+    final reply = await _send(
+      method: 'POST',
+      uri: Uri.parse('https://openapi.youdao.com/api'),
+      headers: const {
+        HttpHeaders.contentTypeHeader: 'application/x-www-form-urlencoded',
+      },
+      body: body,
+    );
+    _requireOk(reply, '有道翻译');
+    final data = reply.json;
+    if (data is Map) {
+      final code = data['errorCode']?.toString() ?? '';
+      if (code != '0') {
+        throw Exception('有道翻译失败 · 错误码 ${code.isEmpty ? '未知' : code}');
+      }
+      final list = data['translation'];
+      if (list is List && list.isNotEmpty) {
+        final out = list.map((e) => e.toString()).join().trim();
+        if (out.isNotEmpty) return out;
+      }
+    }
+    throw Exception('有道翻译返回内容为空');
+  }
+
+  static Future<String> _translateBaidu({
+    required String text,
+    required String targetLang,
+    required Map<String, String> credentials,
+  }) async {
+    final appId = (credentials['baidu_app_id'] ?? '').trim();
+    final key = (credentials['baidu_app_key'] ?? '').trim();
+    if (appId.isEmpty || key.isEmpty) {
+      throw Exception('请先在翻译服务设置中填写百度翻译的 App ID 与密钥');
+    }
+    final q = text;
+    final salt = DateTime.now().millisecondsSinceEpoch.toString();
+    final sign = md5Hex('$appId$q$salt$key');
+    final body = Uri(
+      queryParameters: {
+        'q': q,
+        'from': 'auto',
+        'to': _baiduLang(targetLang),
+        'appid': appId,
+        'salt': salt,
+        'sign': sign,
+      },
+    ).query;
+    final reply = await _send(
+      method: 'POST',
+      uri: Uri.parse('https://fanyi-api.baidu.com/api/trans/vip/translate'),
+      headers: const {
+        HttpHeaders.contentTypeHeader: 'application/x-www-form-urlencoded',
+      },
+      body: body,
+    );
+    _requireOk(reply, '百度翻译');
+    final data = reply.json;
+    if (data is Map) {
+      final code = data['error_code']?.toString();
+      if (code != null && code != '0' && code != '52000') {
+        final msg = data['error_msg']?.toString() ?? code;
+        throw Exception('百度翻译失败 · 错误码 $code · $msg');
+      }
+      final list = data['trans_result'];
+      if (list is List && list.isNotEmpty) {
+        final first = list.first;
+        if (first is Map && first['dst'] is String) {
+          final out = (first['dst'] as String).trim();
+          if (out.isNotEmpty) return out;
+        }
+      }
+    }
+    throw Exception('百度翻译返回内容为空');
+  }
+
+  static String _deeplTarget(String lang) {
+    const map = {
+      'zh-CN': 'zh-Hans',
+      'zh-TW': 'zh-Hant',
+      'en': 'en-US',
+      'pt': 'pt-BR',
+      'no': 'nb',
+    };
+    const supported = {
+      'ar', 'bg', 'cs', 'da', 'de', 'el', 'en-gb', 'en-us', 'es', 'es-419',
+      'et', 'fi', 'fr', 'he', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'nb',
+      'nl', 'pl', 'pt-br', 'pt-pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'tr', 'uk',
+      'vi', 'zh-hans', 'zh-hant',
+    };
+    final target = map[lang] ?? lang.toLowerCase();
+    if (!supported.contains(target.toLowerCase())) {
+      throw Exception('DeepL 暂不支持该目标语言，请切换其他翻译服务商');
+    }
+    return target;
+  }
+
+  static String _microsoftTarget(String lang) {
+    const map = {
+      'zh-CN': 'zh-Hans',
+      'zh-TW': 'zh-Hant',
+      'no': 'nb',
+    };
+    return map[lang] ?? lang;
+  }
+
+  static String _yandexLang(String lang) {
+    if (lang == 'zh-CN' || lang == 'zh-TW') return 'zh';
+    return lang.split('-').first.toLowerCase();
+  }
+
+  static String _sogouTarget(String lang) {
+    const map = {
+      'zh-CN': 'zh-CHS',
+      'zh-TW': 'zh-CHT',
+    };
+    return map[lang] ?? lang;
+  }
+
+  static String _caiyunTarget(String lang) {
+    const map = {
+      'zh-CN': 'zh',
+      'zh-TW': 'zh',
+      'en': 'en',
+      'ja': 'ja',
+    };
+    final target = map[lang];
+    if (target == null) {
+      throw Exception('Lingocloud 暂不支持该目标语言，请切换其他翻译服务商');
+    }
+    return target;
+  }
+
+  static String _youdaoLang(String lang) {
+    const map = {
+      'zh-CN': 'zh-CHS',
+      'zh-TW': 'zh-CHT',
+      'ja': 'ja',
+      'ko': 'ko',
+    };
+    return map[lang] ?? lang;
+  }
+
+  static String _baiduLang(String lang) {
+    const map = {
+      'zh-CN': 'zh',
+      'zh-TW': 'cht',
+      'en': 'en',
+      'ja': 'jp',
+      'ko': 'kor',
+      'fr': 'fra',
+      'de': 'de',
+      'es': 'spa',
+      'ru': 'ru',
+      'ar': 'ara',
+      'pt': 'pt',
+      'it': 'it',
+      'th': 'th',
+      'vi': 'vie',
+      'id': 'id',
+      'ms': 'may',
+      'hi': 'hi',
+      'tr': 'tr',
+      'nl': 'nl',
+      'pl': 'pl',
+      'uk': 'uk',
+      'no': 'nor',
+      'sv': 'swe',
+      'da': 'dan',
+      'fi': 'fin',
+      'cs': 'cs',
+      'hu': 'hu',
+      'el': 'el',
+      'he': 'heb',
+      'fa': 'per',
+    };
+    return map[lang] ?? lang;
+  }
+
   static String _clean(Object e) =>
       e.toString().replaceFirst('Exception: ', '');
+
+  static String _uuidV4() {
+    final rnd = math.Random.secure();
+    final b = List<int>.generate(16, (_) => rnd.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    String part(int start, int end) => b
+        .sublist(start, end)
+        .map((e) => e.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${part(0, 4)}-${part(4, 6)}-${part(6, 8)}-'
+        '${part(8, 10)}-${part(10, 16)}';
+  }
 
   /// 翻译前把代码块、行内代码、链接 URL 替换成不会被翻译的占位符。
   static ProtectedText protectFormatting(String text) {
@@ -388,36 +889,87 @@ class Translator {
   }
 
   static Future<dynamic> _getJson(Uri uri) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
+    final reply = await _send(method: 'GET', uri: uri);
+    if (reply.statusCode != 200) {
+      throw Exception('翻译服务返回 HTTP ${reply.statusCode}');
+    }
+    return reply.json;
+  }
+
+  static void _requireOk(_HttpReply reply, String service) {
+    if (reply.statusCode < 200 || reply.statusCode >= 300) {
+      throw Exception('$service 返回 HTTP ${reply.statusCode}');
+    }
+  }
+
+  static Future<_HttpReply> _send({
+    required String method,
+    required Uri uri,
+    Map<String, String> headers = const {},
+    String? body,
+    Map<String, String>? cookieJar,
+    HttpClient? client,
+  }) async {
+    final ownClient = client == null;
+    final http = client ??
+        (HttpClient()..connectionTimeout = const Duration(seconds: 10));
     try {
-      final req = await client
-          .getUrl(uri)
+      final req = await http
+          .openUrl(method, uri)
           .timeout(const Duration(seconds: 12));
       req.headers.set(HttpHeaders.userAgentHeader, _ua);
       req.headers.set(HttpHeaders.acceptHeader, '*/*');
+      headers.forEach((k, v) => req.headers.set(k, v));
+      if (cookieJar != null && cookieJar.isNotEmpty) {
+        req.headers.set(
+          HttpHeaders.cookieHeader,
+          cookieJar.entries.map((e) => '${e.key}=${e.value}').join('; '),
+        );
+      }
+      if (body != null) {
+        final bytes = utf8.encode(body);
+        req.headers.set(HttpHeaders.contentLengthHeader, bytes.length);
+        req.add(bytes);
+      }
       final res = await req.close().timeout(const Duration(seconds: 20));
-      final body = await res
+      final text = await res
           .transform(utf8.decoder)
           .join()
           .timeout(const Duration(seconds: 20));
+      if (cookieJar != null) {
+        for (final c in res.cookies) {
+          cookieJar[c.name] = c.value;
+        }
+      }
       if (res.statusCode == 429) {
         throw Exception(
-          '翻译服务限流 · HTTP 429 · 请稍后重试或在设置里填写自定义翻译服务地址',
+          '翻译服务限流 · HTTP 429 · 请稍后重试或切换其他翻译服务商',
         );
       }
-      if (res.statusCode != 200) {
-        throw Exception('翻译服务返回 HTTP ${res.statusCode}');
-      }
-      return jsonDecode(body);
+      return _HttpReply(res.statusCode, text);
     } on TimeoutException {
-      throw Exception('翻译超时，请检查网络或在设置里填写自定义翻译服务地址');
+      throw Exception('翻译超时，请检查网络或切换其他翻译服务商');
     } on SocketException catch (e) {
       throw Exception('无法连接翻译服务：${e.message}');
     } on HandshakeException catch (_) {
-      throw Exception('翻译服务 TLS 握手失败，请检查网络或自定义服务地址');
+      throw Exception('翻译服务 TLS 握手失败，请检查网络或切换其他翻译服务商');
     } finally {
-      client.close(force: true);
+      if (ownClient) http.close(force: true);
+    }
+  }
+}
+
+class _HttpReply {
+  _HttpReply(this.statusCode, this.body);
+
+  final int statusCode;
+  final String body;
+
+  dynamic get json {
+    try {
+      return jsonDecode(body);
+    } catch (_) {
+      throw Exception('翻译服务返回了无法解析的数据');
     }
   }
 }

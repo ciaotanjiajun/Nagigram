@@ -106,6 +106,46 @@ const SYSTEM_VERSION: &str = "Linux";
 #[cfg(target_os = "android")]
 const SYSTEM_VERSION: &str = "Android";
 
+static CLIENT_IDENTITY: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+
+fn client_identity() -> (String, String, String) {
+    if let Ok(guard) = CLIENT_IDENTITY.lock() {
+        if let Some(v) = guard.as_ref() {
+            return v.clone();
+        }
+    }
+    (
+        DEVICE_MODEL.to_string(),
+        SYSTEM_VERSION.to_string(),
+        env!("CARGO_PKG_VERSION").to_string(),
+    )
+}
+
+/// 设置 Telegram 会话列表中展示的设备信息（由 Dart 侧按真实平台与日期版本传入）。
+#[no_mangle]
+pub extern "C" fn tg_set_client_identity(
+    device_model: *const c_char,
+    system_version: *const c_char,
+    application_version: *const c_char,
+) -> i32 {
+    let res = std::panic::catch_unwind(|| {
+        let model = unsafe { cstr_to_string(device_model) }.unwrap_or_default().trim().to_string();
+        let system = unsafe { cstr_to_string(system_version) }.unwrap_or_default().trim().to_string();
+        let version = unsafe { cstr_to_string(application_version) }.unwrap_or_default().trim().to_string();
+        if model.is_empty() || system.is_empty() || version.is_empty() {
+            return -1;
+        }
+        match CLIENT_IDENTITY.lock() {
+            Ok(mut guard) => {
+                *guard = Some((model, system, version));
+                0
+            }
+            Err(_) => -2,
+        }
+    });
+    res.unwrap_or(-99)
+}
+
 #[derive(Clone, Copy)]
 struct TdFns {
     create: unsafe extern "C" fn() -> *mut c_void,
@@ -660,6 +700,7 @@ pub extern "C" fn tg_account_create(
 
         // TDLib 1.8.72 的 setTdlibParameters 使用扁平字段；旧版示例的 parameters 包装层会被忽略，
         // 导致 api_id / api_hash 永远缺失并报 "Valid api_id must be provided"。
+        let (device_model, system_version, application_version) = client_identity();
         let req = format!(
             "{{\"@type\":\"setTdlibParameters\",\
              \"database_directory\":\"{}\",\"files_directory\":\"{}\",\"database_encryption_key\":\"\",\
@@ -672,9 +713,9 @@ pub extern "C" fn tg_account_create(
             json_escape(&files_dir.to_string_lossy()),
             api_id,
             json_escape(&hash),
-            DEVICE_MODEL,
-            SYSTEM_VERSION,
-            env!("CARGO_PKG_VERSION"),
+            json_escape(&device_model),
+            json_escape(&system_version),
+            json_escape(&application_version),
         );
         unsafe {
             if let Ok(c) = CString::new(req) {

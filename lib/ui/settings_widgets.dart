@@ -44,7 +44,7 @@ class SettingsGroupCard extends StatelessWidget {
   }
 }
 
-/// 设置行：圆形浅色图标底 + 标题 + 右侧值 / 开关 / 箭头。
+/// 设置行：品牌色圆角图标底 + 标题 + 右侧值 / 开关 / 箭头。
 class SettingsRow extends StatelessWidget {
   const SettingsRow({
     super.key,
@@ -115,14 +115,18 @@ class SettingsRow extends StatelessWidget {
                 height: 40,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
-                  shape: BoxShape.circle,
+                  color: scheme.secondaryContainer.withValues(
+                    alpha: enabled ? 1 : 0.45,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: iconWidget ??
                     Icon(
                       icon,
                       size: 20,
-                      color: scheme.primary.withValues(alpha: enabled ? 1 : 0.5),
+                      color: scheme.onSecondaryContainer.withValues(
+                        alpha: enabled ? 1 : 0.45,
+                      ),
                     ),
               ),
             const SizedBox(width: 14),

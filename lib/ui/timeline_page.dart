@@ -7,6 +7,7 @@ import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import 'linkified_text.dart';
+import 'photo_preview_page.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
 
@@ -377,15 +378,21 @@ class _TimelineCardState extends State<_TimelineCard> {
           ),
           if (photoOk) ...[
             const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 260),
-                child: Image.file(
-                  File(m.photoPath),
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => openPhotoPreview(context, m.photoPath),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: Image.file(
+                      File(m.photoPath),
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+                    ),
+                  ),
                 ),
               ),
             ),

@@ -12,6 +12,7 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private var pendingInstallPath: String? = null
+    private var pendingScanResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -21,6 +22,25 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "filesDir" -> result.success(filesDir.absolutePath)
+                    "deviceInfo" -> {
+                        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+                        val model = Build.MODEL?.trim().orEmpty()
+                        val fullModel = if (
+                            manufacturer.isNotEmpty() &&
+                            model.isNotEmpty() &&
+                            !model.contains(manufacturer, ignoreCase = true)
+                        ) {
+                            "$manufacturer $model"
+                        } else {
+                            model
+                        }
+                        result.success(
+                            mapOf(
+                                "model" to fullModel.ifEmpty { "Android" },
+                                "systemVersion" to "Android ${Build.VERSION.RELEASE}",
+                            )
+                        )
+                    }
                     "openFile" -> {
                         val path = call.argument<String>("path")
                         if (path.isNullOrBlank()) {
@@ -46,6 +66,22 @@ class MainActivity : FlutterActivity() {
                                 }
                             } catch (_: Exception) {
                                 result.success(false)
+                            }
+                        }
+                    }
+                    "scanQr" -> {
+                        if (pendingScanResult != null) {
+                            result.error("busy", "扫码进行中", null)
+                        } else {
+                            pendingScanResult = result
+                            try {
+                                startActivityForResult(
+                                    Intent(this, QrScanActivity::class.java),
+                                    REQUEST_SCAN_QR,
+                                )
+                            } catch (e: Exception) {
+                                pendingScanResult = null
+                                result.error("failed", e.message ?: "无法打开相机", null)
                             }
                         }
                     }
@@ -140,6 +176,13 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_SCAN_QR) {
+            val pending = pendingScanResult
+            pendingScanResult = null
+            val text = data?.getStringExtra(QrScanActivity.EXTRA_RESULT)
+            pending?.success(text)
+            return
+        }
         if (requestCode == REQUEST_INSTALL_PERMISSION) {
             val path = pendingInstallPath
             pendingInstallPath = null
@@ -164,5 +207,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQUEST_INSTALL_PERMISSION = 9005
+        private const val REQUEST_SCAN_QR = 9006
     }
 }

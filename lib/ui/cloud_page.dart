@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openWithSystem;
+import 'photo_preview_page.dart';
 import 'widgets.dart';
 
 /// 网盘：我的收藏 + 跨会话聚合文件 / 图片 / 视频消息，支持分页、下载并用系统程序打开。
@@ -739,10 +740,16 @@ class _PhotoPreviewDialogState extends State<_PhotoPreviewDialog> {
                     width: double.infinity,
                     alignment: Alignment.center,
                     child: hasImage
-                        ? Image.file(
-                            File(m.photoPath),
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, __, ___) => _errorBox(scheme, '图片加载失败'),
+                        ? MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => openPhotoPreview(context, m.photoPath),
+                              child: Image.file(
+                                File(m.photoPath),
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, __, ___) => _errorBox(scheme, '图片加载失败'),
+                              ),
+                            ),
                           )
                         : _loading
                             ? const Padding(

@@ -67,3 +67,8 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // 本地轻量二维码解码核心，仅用于设备管理里的「扫码关联桌面设备」
+    implementation(files("libs/zxing-core-3.5.3.jar"))
+}
