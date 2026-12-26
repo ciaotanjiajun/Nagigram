@@ -223,7 +223,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // 把已下载完成的媒体保存到系统公共下载目录的 TG 文件夹，保留 Telegram 原始文件名。
+    // 把已下载完成的媒体保存到系统公共下载目录的 Telegram 文件夹，保留 Telegram 原始文件名。
+    // 原版 Android 的「保存到 Downloads」目录为 Download/Telegram，不使用桌面端的 Telegram Desktop。
     private fun saveToDownloads(sourcePath: String, rawName: String, result: MethodChannel.Result) {
         Thread {
             try {
@@ -246,7 +247,7 @@ class MainActivity : FlutterActivity() {
                         put(MediaStore.Downloads.MIME_TYPE, mime)
                         put(
                             MediaStore.Downloads.RELATIVE_PATH,
-                            "${Environment.DIRECTORY_DOWNLOADS}/Telegram Desktop",
+                            "${Environment.DIRECTORY_DOWNLOADS}/Telegram",
                         )
                         put(MediaStore.Downloads.IS_PENDING, 1)
                     }
@@ -266,11 +267,11 @@ class MainActivity : FlutterActivity() {
                         contentResolver.delete(uri, null, null)
                         throw e
                     }
-                    savedPath = "Download/Telegram Desktop/$safeName"
+                    savedPath = "Download/Telegram/$safeName"
                 } else {
                     val dir = File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        "Telegram Desktop",
+                        "Telegram",
                     )
                     if (!dir.exists()) dir.mkdirs()
                     val dest = File(dir, safeName)
