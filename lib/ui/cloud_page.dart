@@ -7,7 +7,7 @@ import '../core/link_text.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/telegram_link.dart';
-import 'chat_view.dart' show openWithSystem;
+import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
 import 'link_preview_card.dart';
 import 'linkified_text.dart';
 import 'photo_preview_page.dart';
@@ -172,7 +172,35 @@ class _CloudPageState extends State<CloudPage> {
             ),
           ),
           const Divider(height: 1),
-          Expanded(child: _buildBody(context, scheme)),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 240),
+              reverseDuration: const Duration(milliseconds: 180),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              transitionBuilder: (child, animation) {
+                final slide = Tween<Offset>(
+                  begin: const Offset(0.05, 0),
+                  end: Offset.zero,
+                ).animate(animation);
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(position: slide, child: child),
+                );
+              },
+              child: KeyedSubtree(
+                key: ValueKey('cloud-tab-$_index'),
+                child: _buildBody(context, scheme),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -350,14 +378,38 @@ class _SavedRowState extends State<_SavedRow> {
 
 List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
 
-String get _primaryLink {
+  /// 收藏详情里需要列出的全部链接：链接预览优先，其后是正文与说明里解析出的链接。
+  List<({String label, String url})> get _allLinks {
+    final out = <({String label, String url})>[];
+    final seen = <String>{};
+    void add(String rawUrl, String rawLabel) {
+      final url = rawUrl.trim();
+      if (url.isEmpty || !seen.add(url)) return;
+      final label = rawLabel.trim().isEmpty ? url : rawLabel.trim();
+      out.add((label: label, url: url));
+    }
+
+    if (m.hasWebPage) add(m.webPageUrl, m.webPageLabel);
+    for (final link in _resolvedLinks) {
+      add(link.url, link.label);
+    }
+    return out;
+  }
+
+  String get _primaryLink {
     if (m.hasWebPage) return m.webPageUrl.trim();
     final links = _resolvedLinks;
     return links.isEmpty ? '' : links.first.url;
   }
 
-  bool get _showLinkDetailButton => (m.isVideo || m.isVoice || m.isDocument || m.isSticker) &&
-      (_resolvedLinks.isNotEmpty || m.hasWebPage);
+  /// 兼容旧字段名：任何一条消息只要带正文链接或链接预览，都提供直接打开入口。
+  bool get _showLinkDetailButton => _resolvedLinks.isNotEmpty || m.hasWebPage;
+
+  Future<void> _openPrimaryLink() async {
+    final url = _primaryLink;
+    if (url.isEmpty) return;
+    await openLinkUrl(url);
+  }
 
   IconData get _leadingIcon {
     if (m.isPhoto) return Icons.image_outlined;
@@ -392,11 +444,16 @@ String get _primaryLink {
     required Future<void> Function() download,
     required String? Function() errorOf,
     required String fallbackError,
+    bool video = false,
   }) async {
     if (_busy) return;
     final local = pathOf();
     if (local.isNotEmpty && File(local).existsSync()) {
-      openWithSystem(local);
+      if (video) {
+        openVideoWithSystem(local);
+      } else {
+        openWithSystem(local);
+      }
       return;
     }
     setState(() => _busy = true);
@@ -405,7 +462,11 @@ String get _primaryLink {
       if (!mounted) return;
       final next = pathOf();
       if (next.isNotEmpty && File(next).existsSync()) {
-        openWithSystem(next);
+        if (video) {
+          openVideoWithSystem(next);
+        } else {
+          openWithSystem(next);
+        }
       } else {
         _snack('下载失败：${errorOf() ?? fallbackError}');
       }
@@ -461,6 +522,7 @@ String get _primaryLink {
         download: () => acc.downloadVideo(m),
         errorOf: () => m.videoError,
         fallbackError: '未完成',
+        video: true,
       );
       return;
     }
@@ -492,6 +554,7 @@ String get _primaryLink {
         final scheme = Theme.of(ctx).colorScheme;
         final primary = _primaryLink;
         final telegramPrimary = primary.isNotEmpty && parseTelegramLinkTarget(primary) != null;
+        final allLinks = _allLinks;
         return AlertDialog(
           icon: Icon(Icons.bookmark_rounded, color: scheme.primary),
           title: const Text('我的收藏'),
@@ -510,6 +573,45 @@ String get _primaryLink {
                   if (m.hasWebPage && !_bodyMentionsWebPage) ...[
                     const SizedBox(height: 10),
                     WebPageLinkCard(message: m),
+                  ],
+                  if (allLinks.length > 1) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      '全部链接 · ${allLinks.length}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final link in allLinks)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              Navigator.pop(ctx);
+                              await openLinkUrl(link.url);
+                            },
+                            icon: Icon(
+                              parseTelegramLinkTarget(link.url) != null
+                                  ? Icons.send_rounded
+                                  : Icons.link_rounded,
+                              size: 16,
+                            ),
+                            label: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 320),
+                              child: Text(
+                                link.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ],
               ),
@@ -607,23 +709,20 @@ String get _primaryLink {
                   padding: EdgeInsets.all(10),
                   child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2)),
                 )
+              else if (_showLinkDetailButton)
+                IconButton(
+                  tooltip: parseTelegramLinkTarget(_primaryLink) != null
+                      ? '在应用内打开链接'
+                      : '打开链接',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+                  onPressed: _openPrimaryLink,
+                  icon: Icon(Icons.open_in_new_rounded, size: 19, color: scheme.primary),
+                )
               else
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_showLinkDetailButton)
-                      IconButton(
-                        tooltip: '查看说明与链接',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-                        onPressed: _showTextDialog,
-                        icon: Icon(Icons.link_rounded, size: 19, color: scheme.primary),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: Icon(_trailingIcon, size: 20, color: scheme.onSurfaceVariant),
-                    ),
-                  ],
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Icon(_trailingIcon, size: 20, color: scheme.onSurfaceVariant),
                 ),
             ],
           ),
@@ -660,7 +759,11 @@ class _MediaRowState extends State<_MediaRow> {
     if (_busy) return;
     final m = widget.message;
     if (_localPath.isNotEmpty && File(_localPath).existsSync()) {
-      openWithSystem(_localPath);
+      if (widget.videoMode) {
+        openVideoWithSystem(_localPath);
+      } else {
+        openWithSystem(_localPath);
+      }
       return;
     }
     setState(() => _busy = true);
@@ -673,7 +776,11 @@ class _MediaRowState extends State<_MediaRow> {
       if (!mounted) return;
       final path = _localPath;
       if (path.isNotEmpty && File(path).existsSync()) {
-        openWithSystem(path);
+        if (widget.videoMode) {
+          openVideoWithSystem(path);
+        } else {
+          openWithSystem(path);
+        }
       } else {
         final err = widget.videoMode ? m.videoError : m.docError;
         ScaffoldMessenger.of(context).showSnackBar(

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/phone_mask.dart';
 import '../core/td_account.dart';
+import 'brand_mark.dart';
 import 'qr_view.dart';
 
 class LoginPage extends StatefulWidget {
@@ -184,15 +185,7 @@ class _LoginPageState extends State<LoginPage> {
                     children: [
                       Row(
                         children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
-                            child: Image.asset(
-                              'assets/app_icon.png',
-                              width: 52,
-                              height: 52,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
+                          const BrandMark(size: 56),
                           const SizedBox(width: 14),
                           const Expanded(
                             child: Text(

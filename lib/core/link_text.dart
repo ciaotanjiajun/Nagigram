@@ -179,6 +179,7 @@ String _normalizeUrl(String raw) {
   }
   if (RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(text)) return 'mailto:$text';
   if (lower.startsWith('www.') || _looksLikeDomain(text)) return 'https://$text';
+  if (text.startsWith('@') && text.length >= 6) return 'https://t.me/${text.substring(1)}';
   return text;
 }
 
@@ -240,6 +241,8 @@ const String _urlStop = r'''[^\s<>"'，。；：！？）】」』》〉]+''';
 final RegExp _autoLinkPattern = RegExp(
   '(?:'
   r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+'
+  '|'
+  r'@[A-Za-z][A-Za-z0-9_]{4,31}'
   '|'
   '(?:https?://|tg://|mailto:)$_urlStop'
   '|'

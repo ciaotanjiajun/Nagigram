@@ -8,6 +8,7 @@ import '../core/td_account.dart';
 import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'account_switcher.dart';
+import 'brand_mark.dart';
 import 'chats_page.dart';
 import 'cloud_page.dart';
 import 'settings_page.dart';
@@ -90,7 +91,18 @@ class _HomePageState extends State<HomePage> {
       setState(() => _navIndex = target);
     }
     if (_page.hasClients) {
-      if ((_page.page?.round() ?? target) != target) _page.jumpToPage(target);
+      final current = _page.page?.round() ?? target;
+      if (current != target) {
+        // 跨多个一级页签时先跳到相邻页，再滑到目标，避免一次划过中间全部页面。
+        if ((target - current).abs() > 1) {
+          _page.jumpToPage(target > current ? target - 1 : target + 1);
+        }
+        _page.animateToPage(
+          target,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+        );
+      }
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) => _syncPageToNav());
     }
@@ -335,39 +347,42 @@ class _HomePageState extends State<HomePage> {
             final pageView = _buildPageView(pages, swipeEnabled: swipeEnabled);
 
             if (narrow) {
+              final chatOpen = _navIndex == 0 && _selectedChatId != null;
               return Scaffold(
-                body: SafeArea(bottom: false, child: pageView),
-                bottomNavigationBar: NavigationBar(
-                  selectedIndex: _navIndex,
-                  onDestinationSelected: _select,
-                  destinations: const [
-                    NavigationDestination(
-                      icon: Icon(Icons.chat_bubble_outline_rounded),
-                      selectedIcon: Icon(Icons.chat_bubble_rounded),
-                      label: '聊天',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.dynamic_feed_outlined),
-                      selectedIcon: Icon(Icons.dynamic_feed_rounded),
-                      label: '频道',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.smart_display_outlined),
-                      selectedIcon: Icon(Icons.smart_display_rounded),
-                      label: '视频',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.cloud_outlined),
-                      selectedIcon: Icon(Icons.cloud_rounded),
-                      label: '网盘',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.settings_outlined),
-                      selectedIcon: Icon(Icons.settings_rounded),
-                      label: '设置',
-                    ),
-                  ],
-                ),
+                body: SafeArea(bottom: chatOpen, child: pageView),
+                bottomNavigationBar: chatOpen
+                    ? null
+                    : NavigationBar(
+                        selectedIndex: _navIndex,
+                        onDestinationSelected: _select,
+                        destinations: const [
+                          NavigationDestination(
+                            icon: Icon(Icons.chat_bubble_outline_rounded),
+                            selectedIcon: Icon(Icons.chat_bubble_rounded),
+                            label: '聊天',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.dynamic_feed_outlined),
+                            selectedIcon: Icon(Icons.dynamic_feed_rounded),
+                            label: '频道',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.smart_display_outlined),
+                            selectedIcon: Icon(Icons.smart_display_rounded),
+                            label: '视频',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.cloud_outlined),
+                            selectedIcon: Icon(Icons.cloud_rounded),
+                            label: '网盘',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.settings_outlined),
+                            selectedIcon: Icon(Icons.settings_rounded),
+                            label: '设置',
+                          ),
+                        ],
+                      ),
               );
             }
 
@@ -380,15 +395,7 @@ class _HomePageState extends State<HomePage> {
                       children: [
                         Padding(
                           padding: const EdgeInsets.only(top: 18, bottom: 6),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: Image.asset(
-                              'assets/app_icon.png',
-                              width: 42,
-                              height: 42,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
+                          child: const BrandMark(size: 44),
                         ),
                         Expanded(
                           child: NavigationRail(
