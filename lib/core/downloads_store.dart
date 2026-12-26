@@ -2,13 +2,15 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// 把下载完成的媒体另存到系统下载目录下的 Telegram 官方目录名「Telegram Desktop」，
-/// 文件名保持 Telegram 原始文件名；Android 通过 MediaStore 写入公共下载目录，
-/// Windows / Linux 直接写入当前用户的 Downloads/Telegram Desktop。
+/// 把下载完成的媒体另存到系统下载目录，目录名对齐 Telegram 原版：
+/// Windows / Linux 桌面端写入当前用户的 Downloads/Telegram Desktop；
+/// Android 由 MainActivity 通过 MediaStore 写入公共 Download/Telegram。
+/// 文件名保持 Telegram 原始文件名。
 class DownloadsStore {
   DownloadsStore._();
 
-  static const String folderName = 'Telegram Desktop';
+  static const String desktopFolderName = 'Telegram Desktop';
+  static const String androidFolderName = 'Telegram';
 
   static const MethodChannel _channel = MethodChannel('nagigram/platform');
   static final Set<String> _exported = <String>{};
@@ -44,7 +46,7 @@ class DownloadsStore {
         });
         return saved ?? '';
       }
-      final dir = Directory('${_systemDownloadsRoot()}${Platform.pathSeparator}$folderName');
+      final dir = Directory('${_systemDownloadsRoot()}${Platform.pathSeparator}$desktopFolderName');
       await dir.create(recursive: true);
       var dest = File('${dir.path}${Platform.pathSeparator}$name');
       if (await dest.exists()) {

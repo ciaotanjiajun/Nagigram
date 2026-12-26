@@ -1224,7 +1224,7 @@ class TdAccount extends ChangeNotifier {
 
   // ─────────────── media: documents ───────────────
 
-  /// 下载完成后把文件另存到系统下载目录的 TG 文件夹，文件名尽量保留 Telegram 原名。
+  /// 下载完成后按平台另存到系统下载目录的 Telegram 官方文件夹，文件名尽量保留原名。
   Future<void> _exportDownloadedFile(String sourcePath, String rawName, String kind, int messageId) async {
     var name = rawName.trim();
     if (name.isEmpty) {
