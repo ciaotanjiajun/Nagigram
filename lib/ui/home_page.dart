@@ -11,10 +11,9 @@ import 'account_switcher.dart';
 import 'adaptive_layout.dart';
 import 'brand_mark.dart';
 import 'chats_page.dart';
-import 'cloud_page.dart';
+import 'contacts_page.dart';
+import 'discover_page.dart';
 import 'settings_page.dart';
-import 'timeline_page.dart';
-import 'video_page.dart';
 import 'widgets.dart';
 
 class HomePage extends StatefulWidget {
@@ -27,7 +26,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  static const _navCount = 5;
+  static const _navCount = 4;
 
   int _navIndex = 0;
   int? _selectedChatId;
@@ -40,9 +39,8 @@ class _HomePageState extends State<HomePage> {
   /// 一级页签用 PageView 承载，点选与横滑都直接跳页，选中态与内容同帧切换。
   final PageController _page = PageController();
 
-  /// 聊天筛选页签、网盘页签各自维护边界快照，供一级横滑判断是否让内部消费。
+  /// 聊天筛选页签维护边界快照，供一级横滑判断是否让内部消费。
   final SwipeEdgeHandle _chatTabs = SwipeEdgeHandle();
-  final SwipeEdgeHandle _cloudTabs = SwipeEdgeHandle();
   bool _nestedActive = false;
   int _nestedIndex = 0;
   int _nestedLength = 1;
@@ -115,11 +113,7 @@ class _HomePageState extends State<HomePage> {
   void _selectRelative(int delta) => _select(_navIndex + delta);
 
   void _snapshotNestedTabs() {
-    final handle = switch (_navIndex) {
-      0 => _chatTabs,
-      3 => _cloudTabs,
-      _ => null,
-    };
+    final handle = _navIndex == 0 ? _chatTabs : null;
     _nestedActive = handle?.active ?? false;
     _nestedIndex = handle?.index ?? 0;
     _nestedLength = handle?.length ?? 1;
@@ -299,22 +293,21 @@ class _HomePageState extends State<HomePage> {
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-1'),
-        child: TimelinePage(
-          state: state,
+        child: ContactsPage(
           account: acc,
           onOpenChat: _openChatFromFeed,
         ),
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-2'),
-        child: VideoPage(account: acc, onOpenChat: _openChatFromFeed),
+        child: DiscoverPage(
+          state: state,
+          account: acc,
+          onOpenChat: _openChatFromFeed,
+        ),
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-3'),
-        child: CloudPage(account: acc, swipeHandle: _cloudTabs),
-      ),
-      KeepAlivePage(
-        key: const ValueKey('home-slot-4'),
         child: SettingsPage(state: state, account: acc),
       ),
     ];
@@ -390,24 +383,19 @@ class _HomePageState extends State<HomePage> {
                             label: '聊天',
                           ),
                           NavigationDestination(
-                            icon: Icon(Icons.dynamic_feed_outlined),
-                            selectedIcon: Icon(Icons.dynamic_feed_rounded),
-                            label: '频道',
+                            icon: Icon(Icons.contacts_outlined),
+                            selectedIcon: Icon(Icons.contacts_rounded),
+                            label: '联系人',
                           ),
                           NavigationDestination(
-                            icon: Icon(Icons.smart_display_outlined),
-                            selectedIcon: Icon(Icons.smart_display_rounded),
-                            label: '视频',
+                            icon: Icon(Icons.explore_outlined),
+                            selectedIcon: Icon(Icons.explore_rounded),
+                            label: '发现',
                           ),
                           NavigationDestination(
-                            icon: Icon(Icons.cloud_outlined),
-                            selectedIcon: Icon(Icons.cloud_rounded),
-                            label: '网盘',
-                          ),
-                          NavigationDestination(
-                            icon: Icon(Icons.settings_outlined),
-                            selectedIcon: Icon(Icons.settings_rounded),
-                            label: '设置',
+                            icon: Icon(Icons.person_outline_rounded),
+                            selectedIcon: Icon(Icons.person_rounded),
+                            label: '我的',
                           ),
                         ],
                       ),
@@ -441,24 +429,19 @@ class _HomePageState extends State<HomePage> {
                                 label: Text('聊天'),
                               ),
                               NavigationRailDestination(
-                                icon: Icon(Icons.dynamic_feed_outlined),
-                                selectedIcon: Icon(Icons.dynamic_feed_rounded),
-                                label: Text('频道'),
+                                icon: Icon(Icons.contacts_outlined),
+                                selectedIcon: Icon(Icons.contacts_rounded),
+                                label: Text('联系人'),
                               ),
                               NavigationRailDestination(
-                                icon: Icon(Icons.smart_display_outlined),
-                                selectedIcon: Icon(Icons.smart_display_rounded),
-                                label: Text('视频'),
+                                icon: Icon(Icons.explore_outlined),
+                                selectedIcon: Icon(Icons.explore_rounded),
+                                label: Text('发现'),
                               ),
                               NavigationRailDestination(
-                                icon: Icon(Icons.cloud_outlined),
-                                selectedIcon: Icon(Icons.cloud_rounded),
-                                label: Text('网盘'),
-                              ),
-                              NavigationRailDestination(
-                                icon: Icon(Icons.settings_outlined),
-                                selectedIcon: Icon(Icons.settings_rounded),
-                                label: Text('设置'),
+                                icon: Icon(Icons.person_outline_rounded),
+                                selectedIcon: Icon(Icons.person_rounded),
+                                label: Text('我的'),
                               ),
                             ],
                           ),

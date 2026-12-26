@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'core/app_state.dart';
 import 'core/system_accent.dart';
 import 'core/telegram_link_service.dart';
+import 'ui/hashtag_search_page.dart';
 import 'ui/home_page.dart';
 import 'ui/login_page.dart';
 import 'ui/theme.dart';
@@ -37,6 +38,7 @@ class TelegramApp extends StatefulWidget {
 }
 
 class _TelegramAppState extends State<TelegramApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Timer? _titleTimer;
   Color? _systemSeed;
   bool _accentLoading = false;
@@ -126,6 +128,8 @@ class _TelegramAppState extends State<TelegramApp> {
           _ => ThemeMode.system,
         };
         final acc = state.account;
+        HashtagSearchLauncher.navigatorKey = _navigatorKey;
+        HashtagSearchLauncher.account = acc;
         _ensureDynamicAccent(state);
         final seed = resolveThemeSeed(
           dynamicColor: state.dynamicColor,
@@ -136,6 +140,7 @@ class _TelegramAppState extends State<TelegramApp> {
             : HomePage(key: ValueKey('home-${state.activeKey}'), state: state);
         return MaterialApp(
           debugShowCheckedModeBanner: false,
+          navigatorKey: _navigatorKey,
           title: 'Nagigram',
           theme: buildAppTheme(Brightness.light, seedColor: seed),
           darkTheme: buildAppTheme(Brightness.dark, seedColor: seed),

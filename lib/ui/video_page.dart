@@ -103,13 +103,20 @@ class _VideoPageState extends State<VideoPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final canPop = Navigator.of(context).canPop();
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 18, 16, 12),
+          padding: EdgeInsets.fromLTRB(canPop ? 8 : 24, 18, 16, 12),
           child: Row(
             children: [
-              const Text('视频', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              if (canPop)
+                IconButton(
+                  tooltip: '返回',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                ),
+              const Text('视频集合', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
               const Spacer(),
               IconButton(
                 tooltip: '刷新视频',

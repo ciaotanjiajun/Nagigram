@@ -572,7 +572,7 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
   }
 }
 
-/// 通知管理：保存消息通知偏好，并说明 FCM 离线推送所需的外部配置。
+/// 通知管理：保存消息通知偏好。
 class NotificationSettingsPage extends StatelessWidget {
   const NotificationSettingsPage({super.key, required this.state});
 
@@ -663,17 +663,7 @@ class NotificationSettingsPage extends StatelessWidget {
                       ),
                     ],
                   ),
-                  SettingsGroupCard(
-                    title: '推送服务',
-                    children: [
-                      SettingsRow(
-                        icon: Icons.cloud_off_rounded,
-                        title: 'FCM 离线推送',
-                        trailingText: '未接入',
-                      ),
-                    ],
-                  ),
-                ],
+                  ],
               ),
             ),
           ),
@@ -800,46 +790,6 @@ class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
                   child: Text('读取或同步失败：$_error', style: TextStyle(fontSize: 14, color: scheme.error)),
                 ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 最近通话：当前版本尚未接入 Telegram 通话协议，明确展示空状态而不是伪造记录。
-class RecentCallsPage extends StatelessWidget {
-  const RecentCallsPage({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: const Text('最近通话')),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 74,
-                height: 74,
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(Icons.call_outlined, size: 34, color: scheme.onSurfaceVariant),
-              ),
-              const SizedBox(height: 16),
-              const Text('暂无最近通话', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 8),
-              Text(
-                '当前版本尚未接入 Telegram 语音与视频通话协议，因此无法发起或记录通话。这里不会展示伪造的通话记录。',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, height: 1.55, color: scheme.onSurfaceVariant),
-              ),
             ],
           ),
         ),

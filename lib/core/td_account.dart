@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'downloads_store.dart';
 import 'models.dart';
 import 'rust_core.dart';
 import 'telegram_link.dart';
@@ -1223,6 +1224,21 @@ class TdAccount extends ChangeNotifier {
 
   // ─────────────── media: documents ───────────────
 
+  /// 下载完成后把文件另存到系统下载目录的 TG 文件夹，文件名尽量保留 Telegram 原名。
+  Future<void> _exportDownloadedFile(String sourcePath, String rawName, String kind, int messageId) async {
+    var name = rawName.trim();
+    if (name.isEmpty) {
+      final base = sourcePath.split(Platform.pathSeparator).last;
+      if (base.isNotEmpty) {
+        name = base;
+      } else {
+        final ext = kind == 'video' ? 'mp4' : (kind == 'voice' ? 'ogg' : 'bin');
+        name = DownloadsStore.fallbackName(id: '${kind}_$messageId', extension: ext);
+      }
+    }
+    await DownloadsStore.exportFile(sourcePath: sourcePath, originalName: name);
+  }
+
   /// 下载文件消息到本地并写回 [TgMessage.docPath]；不会自动触发，由用户点「下载」调用。
   Future<void> downloadDocument(TgMessage m) async {
     if (!m.isDocument || m.docFileId <= 0 || m.docLoading) return;
@@ -1256,6 +1272,7 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         m.docPath = path;
+        unawaited(_exportDownloadedFile(path, m.docName, 'document', m.id));
       } else {
         m.docError = '文件下载未完成';
       }
@@ -1302,6 +1319,7 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         m.voicePath = path;
+        unawaited(_exportDownloadedFile(path, '', 'voice', m.id));
       } else {
         m.voiceError = '语音下载未完成';
       }
@@ -1457,7 +1475,10 @@ class TdAccount extends ChangeNotifier {
     if (completed) {
       m.videoLoading = false;
       m.videoError = null;
-      if (path.isNotEmpty) m.videoPath = path;
+      if (path.isNotEmpty) {
+        m.videoPath = path;
+        unawaited(_exportDownloadedFile(path, m.videoName, 'video', m.id));
+      }
       if (m.videoTotalBytes > 0) m.videoDownloadedBytes = m.videoTotalBytes;
     } else if (markActive) {
       m.videoLoading = true;
@@ -1565,6 +1586,7 @@ class TdAccount extends ChangeNotifier {
       if (done && path.isNotEmpty && File(path).existsSync()) {
         m.videoPath = path;
         m.videoLocalPath = path;
+        unawaited(_exportDownloadedFile(path, m.videoName, 'video', m.id));
         final total = _int(res['size']) > 0 ? _int(res['size']) : m.videoSize;
         if (total > 0) {
           m.videoTotalBytes = total;
@@ -1734,6 +1756,200 @@ class TdAccount extends ChangeNotifier {
     );
   }
 
+  /// 话题标签搜索：在指定会话或全部主会话里搜索包含 #标签 的消息。
+  Future<MediaSlice> searchHashtagMessages({
+    required String tag,
+    int? chatId,
+    String offset = '',
+    int limit = 50,
+  }) async {
+    final clean = tag.trim().replaceFirst(RegExp(r'^#+'), '');
+    if (clean.isEmpty) {
+      return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+    }
+    final query = '#$clean';
+    final lowerQuery = query.toLowerCase();
+    if (demo) {
+      final all = <TgMessage>[];
+      final seen = <String>{};
+      final sources = (chatId != null && chatId != 0)
+          ? [messagesOf(chatId)]
+          : messages.values.toList();
+      for (final list in sources) {
+        for (final m in list) {
+          final body = '${m.translatableText} ${m.caption} ${m.text}'.toLowerCase();
+          if (!body.contains(lowerQuery)) continue;
+          if (!seen.add('${m.chatId}:${m.id}')) continue;
+          all.add(m);
+        }
+      }
+      all.sort((a, b) => b.date.compareTo(a.date));
+      final start = int.tryParse(offset) ?? 0;
+      if (start >= all.length) {
+        return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+      }
+      final end = (start + limit).clamp(0, all.length);
+      return MediaSlice(
+        messages: all.sublist(start, end),
+        nextOffset: end < all.length ? '$end' : '',
+        hasMore: end < all.length,
+      );
+    }
+
+    if (chatId != null && chatId != 0) {
+      final fromMessageId = int.tryParse(offset) ?? 0;
+      final res = await invokeChecked('searchChatMessages', {
+        'chat_id': chatId,
+        'query': query,
+        'from_message_id': fromMessageId,
+        'offset': 0,
+        'limit': limit,
+        'filter': {'@type': 'searchMessagesFilterEmpty'},
+        'message_thread_id': 0,
+      }, const Duration(seconds: 30));
+      final out = <TgMessage>[];
+      final seen = <String>{};
+      final rawList = res['messages'];
+      if (rawList is List) {
+        for (final raw in rawList) {
+          if (raw is! Map) continue;
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          if (m.id == 0) continue;
+          if (m.chatId == 0) m.chatId = chatId;
+          if (!seen.add('${m.chatId}:${m.id}')) continue;
+          out.add(m);
+        }
+      }
+      final next = out.length >= limit ? '${out.last.id}' : '';
+      return MediaSlice(messages: out, nextOffset: next, hasMore: next.isNotEmpty);
+    }
+
+    final res = await invokeChecked('searchMessages', {
+      'chat_list': {'@type': 'chatListMain'},
+      'query': query,
+      'offset': offset,
+      'limit': limit,
+      'filter': {'@type': 'searchMessagesFilterEmpty'},
+      'min_date': 0,
+      'max_date': 0,
+    }, const Duration(seconds: 30));
+
+    dynamic rawList = res['messages'];
+    dynamic found = res['found_messages'];
+    if (rawList == null && found is Map) rawList = found['messages'];
+    final out = <TgMessage>[];
+    final seen = <String>{};
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        Map<String, dynamic> raw;
+        if (item['message'] is Map) {
+          raw = Map<String, dynamic>.from(item['message'] as Map);
+          raw['chat_id'] ??= item['chat_id'];
+        } else {
+          raw = Map<String, dynamic>.from(item);
+        }
+        final m = TgMessage.fromRaw(raw);
+        if (m.id == 0) continue;
+        if (!seen.add('${m.chatId}:${m.id}')) continue;
+        out.add(m);
+      }
+    }
+    String next = '';
+    final directNext = res['next_offset'];
+    if (directNext is String) {
+      next = directNext;
+    } else if (found is Map && found['next_offset'] is String) {
+      next = found['next_offset'] as String;
+    }
+    return MediaSlice(
+      messages: out,
+      nextOffset: next,
+      hasMore: next.isNotEmpty && out.isNotEmpty,
+    );
+  }
+
+  /// 全站内容搜索：按关键词搜索全部主会话消息；带 # 的关键词自动走话题搜索。
+  Future<MediaSlice> searchContentMessages({
+    required String query,
+    String offset = '',
+    int limit = 50,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) {
+      return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+    }
+    if (q.startsWith('#')) {
+      return searchHashtagMessages(tag: q, offset: offset, limit: limit);
+    }
+    if (demo) {
+      final lower = q.toLowerCase();
+      final all = <TgMessage>[];
+      final seen = <String>{};
+      for (final list in messages.values) {
+        for (final m in list) {
+          final body = '${m.translatableText} ${m.caption} ${m.text}'.toLowerCase();
+          if (!body.contains(lower)) continue;
+          if (!seen.add('${m.chatId}:${m.id}')) continue;
+          all.add(m);
+        }
+      }
+      all.sort((a, b) => b.date.compareTo(a.date));
+      final start = int.tryParse(offset) ?? 0;
+      if (start >= all.length) {
+        return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+      }
+      final end = (start + limit).clamp(0, all.length);
+      return MediaSlice(
+        messages: all.sublist(start, end),
+        nextOffset: end < all.length ? '$end' : '',
+        hasMore: end < all.length,
+      );
+    }
+    final res = await invokeChecked('searchMessages', {
+      'chat_list': {'@type': 'chatListMain'},
+      'query': q,
+      'offset': offset,
+      'limit': limit,
+      'filter': {'@type': 'searchMessagesFilterEmpty'},
+      'min_date': 0,
+      'max_date': 0,
+    }, const Duration(seconds: 30));
+    dynamic rawList = res['messages'];
+    dynamic found = res['found_messages'];
+    if (rawList == null && found is Map) rawList = found['messages'];
+    final out = <TgMessage>[];
+    final seen = <String>{};
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        Map<String, dynamic> raw;
+        if (item['message'] is Map) {
+          raw = Map<String, dynamic>.from(item['message'] as Map);
+          raw['chat_id'] ??= item['chat_id'];
+        } else {
+          raw = Map<String, dynamic>.from(item);
+        }
+        final m = TgMessage.fromRaw(raw);
+        if (m.id == 0) continue;
+        if (!seen.add('${m.chatId}:${m.id}')) continue;
+        out.add(m);
+      }
+    }
+    String next = '';
+    final directNext = res['next_offset'];
+    if (directNext is String) {
+      next = directNext;
+    } else if (found is Map && found['next_offset'] is String) {
+      next = found['next_offset'] as String;
+    }
+    return MediaSlice(
+      messages: out,
+      nextOffset: next,
+      hasMore: next.isNotEmpty && out.isNotEmpty,
+    );
+  }
+
   /// 我的收藏：读取 Telegram 收藏夹（Saved Messages）里的消息。
   /// 演示模式取「收藏夹」会话；真实模式按自己的用户 id 作为收藏夹 chat_id 调 searchChatMessages。
   Future<MediaSlice> fetchSavedMessages({
@@ -1774,7 +1990,7 @@ class TdAccount extends ChangeNotifier {
       'chat_id': uid,
       'query': '',
       'from_message_id': fromId,
-      'offset': fromId > 0 ? 1 : 0,
+      'offset': 0,
       'limit': limit,
       'filter': {'@type': 'searchMessagesFilterEmpty'},
       'message_thread_id': 0,
