@@ -1,9 +1,13 @@
 package im.rinagi.telegram_client
 
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -45,6 +49,15 @@ class MainActivity : FlutterActivity() {
                     }
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "filesDir" -> result.success(filesDir.absolutePath)
+                    "saveToDownloads" -> {
+                        val path = call.argument<String>("path")
+                        val name = call.argument<String>("name") ?: "tg_media"
+                        if (path.isNullOrBlank()) {
+                            result.success("")
+                        } else {
+                            saveToDownloads(path, name, result)
+                        }
+                    }
                     "deviceInfo" -> {
                         val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
                         val model = Build.MODEL?.trim().orEmpty()
@@ -208,6 +221,69 @@ class MainActivity : FlutterActivity() {
         } else {
             pendingDeepLink = link
         }
+    }
+
+    // 把已下载完成的媒体保存到系统公共下载目录的 TG 文件夹，保留 Telegram 原始文件名。
+    private fun saveToDownloads(sourcePath: String, rawName: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                val source = File(sourcePath)
+                if (!source.exists()) {
+                    runOnUiThread { result.success("") }
+                    return@Thread
+                }
+                val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
+                    .trim()
+                    .ifEmpty { "tg_media" }
+                val dot = safeName.lastIndexOf('.')
+                val ext = if (dot >= 0) safeName.substring(dot + 1).lowercase() else ""
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: "application/octet-stream"
+                val savedPath: String
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(
+                            MediaStore.Downloads.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_DOWNLOADS}/Telegram Desktop",
+                        )
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("无法创建下载文件")
+                    try {
+                        source.inputStream().use { input ->
+                            val output = contentResolver.openOutputStream(uri)
+                                ?: throw IllegalStateException("无法写入下载文件")
+                            output.use { input.copyTo(it) }
+                        }
+                        val done = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        contentResolver.update(uri, done, null, null)
+                    } catch (e: Exception) {
+                        contentResolver.delete(uri, null, null)
+                        throw e
+                    }
+                    savedPath = "Download/Telegram Desktop/$safeName"
+                } else {
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "Telegram Desktop",
+                    )
+                    if (!dir.exists()) dir.mkdirs()
+                    val dest = File(dir, safeName)
+                    source.inputStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    savedPath = dest.absolutePath
+                }
+                runOnUiThread { result.success(savedPath) }
+            } catch (_: Exception) {
+                runOnUiThread { result.success("") }
+            }
+        }.start()
     }
 
     // 调起系统 APK 安装器；Android 8+ 未授权「安装未知应用」时先跳授权页，

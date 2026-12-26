@@ -10,6 +10,7 @@ import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
 import 'brand_mark.dart';
+import 'cloud_page.dart';
 import 'device_sessions_page.dart';
 import 'management_pages.dart';
 import 'privacy_page.dart';
@@ -197,7 +198,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 10),
                 const Text(
-                  '设置',
+                  '我的',
                   style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 18),
@@ -216,6 +217,37 @@ class _SettingsPageState extends State<SettingsPage> {
                       trailingText: _connLabel(acc.connectionState),
                       showChevron: true,
                       onTap: () => showAccountSwitcher(context, state),
+                    ),
+                  ],
+                ),
+
+                // 我的内容
+                SettingsGroupCard(
+                  title: '我的内容',
+                  children: [
+                    SettingsRow(
+                      icon: Icons.bookmarks_outlined,
+                      title: '我的收藏',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        Scaffold(
+                          body: SafeArea(
+                            child: CloudPage(account: acc, initialIndex: 0),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SettingsRow(
+                      icon: Icons.cloud_outlined,
+                      title: '网盘文件',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        Scaffold(
+                          body: SafeArea(
+                            child: CloudPage(account: acc, initialIndex: 1),
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -290,13 +322,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: () => _openSection(
                         PrivacyPage(state: state, account: acc),
                       ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.phone_in_talk_outlined,
-                      title: '最近通话',
-                      trailingText: '暂无记录',
-                      showChevron: true,
-                      onTap: () => _openSection(const RecentCallsPage()),
                     ),
                     SettingsRow(
                       icon: Icons.support_agent_rounded,

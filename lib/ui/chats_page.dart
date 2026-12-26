@@ -208,33 +208,50 @@ class _ChatsPageState extends State<ChatsPage> {
     if (!handled && mounted) _snack('未识别到 Telegram 链接');
   }
 
-  Future<void> _showQuickMenu(TdAccount acc) async {
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final item in const [
-                ('friend', '加好友', Icons.person_add_alt_1_rounded),
-                ('group', '新建群组', Icons.group_add_outlined),
-                ('channel', '新建频道', Icons.campaign_outlined),
-                ('secret', '新建私密聊天', Icons.lock_outline_rounded),
-                ('edit', '编辑会话列表', Icons.edit_outlined),
-                ('scan', '扫一扫', Icons.qr_code_scanner_rounded),
-              ])
-                ListTile(
-                  leading: Icon(item.$3, color: Theme.of(ctx).colorScheme.primary),
-                  title: Text(item.$2, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                  onTap: () => Navigator.pop(ctx, item.$1),
-                ),
-            ],
+  Future<void> _showQuickMenu(BuildContext anchorContext, TdAccount acc) async {
+    final overlay = Overlay.of(anchorContext).context.findRenderObject() as RenderBox;
+    final box = anchorContext.findRenderObject() as RenderBox;
+    final bottomRight = box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay);
+    const menuWidth = 240.0;
+    final left = (bottomRight.dx - menuWidth).clamp(8.0, overlay.size.width - menuWidth - 8);
+    final position = RelativeRect.fromLTRB(
+      left,
+      bottomRight.dy + 4,
+      overlay.size.width - bottomRight.dx,
+      0,
+    );
+    final scheme = Theme.of(anchorContext).colorScheme;
+    const items = [
+      ('friend', '加好友', Icons.person_add_alt_1_rounded),
+      ('group', '新建群组', Icons.group_add_outlined),
+      ('channel', '新建频道', Icons.campaign_outlined),
+      ('secret', '新建私密聊天', Icons.lock_outline_rounded),
+      ('edit', '编辑会话列表', Icons.edit_outlined),
+      ('scan', '扫一扫', Icons.qr_code_scanner_rounded),
+    ];
+    final picked = await showMenu<String>(
+      context: anchorContext,
+      position: position,
+      color: scheme.surfaceContainerHigh,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      constraints: const BoxConstraints(minWidth: menuWidth, maxWidth: menuWidth),
+      items: [
+        for (final item in items)
+          PopupMenuItem<String>(
+            value: item.$1,
+            height: 50,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(item.$3, size: 22, color: scheme.primary),
+                const SizedBox(width: 14),
+                Text(item.$2, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
+              ],
+            ),
           ),
-        ),
-      ),
+      ],
     );
     if (!mounted || picked == null) return;
     switch (picked) {
@@ -426,26 +443,38 @@ class _ChatsPageState extends State<ChatsPage> {
             children: [
               const Text('聊天', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
               const Spacer(),
-              IconButton(
-                tooltip: '新建与快捷操作',
-                onPressed: () => _showQuickMenu(acc),
-                icon: const Icon(Icons.add_circle_outline_rounded),
+              Builder(
+                builder: (buttonContext) => IconButton(
+                  tooltip: '新建与快捷操作',
+                  onPressed: () => _showQuickMenu(buttonContext, acc),
+                  icon: const Icon(Icons.add_circle_outline_rounded),
+                ),
               ),
-              const SizedBox(width: 2),
-              Tooltip(
-                message: '连接状态：${_connLabel(acc.connectionState)}',
+            ],
+          ),
+        ),
+        if (!connected)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(14),
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
                       width: 8,
                       height: 8,
-                      decoration: BoxDecoration(
-                        color: connected ? const Color(0xFF3BA55D) : const Color(0xFFE0A030),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFE0A030),
                         shape: BoxShape.circle,
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 7),
                     Text(
                       _connLabel(acc.connectionState),
                       style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
@@ -453,9 +482,8 @@ class _ChatsPageState extends State<ChatsPage> {
                   ],
                 ),
               ),
-            ],
+            ),
           ),
-        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextField(

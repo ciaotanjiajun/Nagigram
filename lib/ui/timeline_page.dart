@@ -34,7 +34,6 @@ class _TimelinePageState extends State<TimelinePage> {
   bool _loadingMore = false;
   String? _error;
   List<TimelinePost> _posts = const [];
-  int _channelCount = 0;
   final Set<String> _seen = {};
   Map<int, int> _cursors = {};
   Set<int> _exhausted = {};
@@ -77,7 +76,6 @@ class _TimelinePageState extends State<TimelinePage> {
       _applySlice(slice, list);
       setState(() {
         _posts = list;
-        _channelCount = list.map((p) => p.chatId).toSet().length;
         _loading = false;
       });
     } catch (e) {
@@ -99,7 +97,6 @@ class _TimelinePageState extends State<TimelinePage> {
       _applySlice(slice, list);
       setState(() {
         _posts = list;
-        _channelCount = list.map((p) => p.chatId).toSet().length;
         _loadingMore = false;
       });
     } catch (e) {
@@ -114,35 +111,24 @@ class _TimelinePageState extends State<TimelinePage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final canPop = Navigator.of(context).canPop();
     return Column(
       children: [
         Container(
-          height: 68,
-          padding: const EdgeInsets.only(left: 24, right: 16),
+          height: 64,
+          padding: EdgeInsets.fromLTRB(canPop ? 8 : 24, 0, 16, 0),
           child: Row(
             children: [
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('频道 Timeline', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                    const SizedBox(height: 2),
-                    Text(
-                      _loading
-                          ? '正在聚合已加入频道的帖子…'
-                          : _error != null
-                              ? '加载失败'
-                              : _channelCount == 0
-                                  ? '还没有加入任何频道'
-                                  : '已聚合 $_channelCount 个频道 · ${_posts.length} 条帖子 · 按时间倒序',
-                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                    ),
-                  ],
+              if (canPop)
+                IconButton(
+                  tooltip: '返回',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_back_rounded),
                 ),
-              ),
+              const Text('频道订阅', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              const Spacer(),
               IconButton(
-                tooltip: '刷新 Timeline',
+                tooltip: '刷新频道订阅',
                 onPressed: _loading || _loadingMore ? null : _load,
                 icon: const Icon(Icons.refresh_rounded),
               ),

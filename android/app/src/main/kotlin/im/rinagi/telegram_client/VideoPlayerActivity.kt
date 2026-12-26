@@ -1,16 +1,19 @@
 package im.rinagi.telegram_client
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.MediaController
+import android.widget.ProgressBar
 import android.widget.Toast
 import android.widget.VideoView
 import kotlin.math.max
@@ -26,6 +29,8 @@ class VideoPlayerActivity : Activity() {
     private var videoHeight = 0
     private var fillScreen = false
     private var toggleButton: Button? = null
+    private var orientationButton: Button? = null
+    private var loadingView: ProgressBar? = null
     private var wasPlaying = false
     private var resumePosition = 0
 
@@ -65,9 +70,19 @@ class VideoPlayerActivity : Activity() {
                 player.seekTo(resumePosition)
             }
             applyLayout()
+            setLoading(false)
             player.start()
         }
+        player.setOnInfoListener { _, what, _ ->
+            when (what) {
+                MediaPlayer.MEDIA_INFO_BUFFERING_START -> setLoading(true)
+                MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> setLoading(false)
+            }
+            false
+        }
         player.setOnErrorListener { _, what, extra ->
+            setLoading(false)
             Toast.makeText(this, "无法播放该视频（$what/$extra）", Toast.LENGTH_LONG).show()
             finish()
             true
@@ -82,9 +97,23 @@ class VideoPlayerActivity : Activity() {
             ),
         )
 
+        val loading = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.VISIBLE
+        }
+        container.addView(
+            loading,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ),
+        )
+        loadingView = loading
+
         val toggle = Button(this).apply {
             text = "铺满"
-            textSize = 12f
+            textSize = 14f
             alpha = 0.78f
             setOnClickListener {
                 fillScreen = !fillScreen
@@ -105,10 +134,45 @@ class VideoPlayerActivity : Activity() {
         )
         toggleButton = toggle
 
+        val orient = Button(this).apply {
+            textSize = 14f
+            alpha = 0.78f
+            setOnClickListener {
+                val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                requestedOrientation = if (isLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+                post { updateOrientationButton() }
+            }
+        }
+        container.addView(
+            orient,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            ).apply {
+                setMargins(margin, margin, margin, margin)
+            },
+        )
+        orientationButton = orient
+        updateOrientationButton()
+
         setContentView(container)
         root = container
         videoView = player
         player.requestFocus()
+    }
+
+    private fun setLoading(visible: Boolean) {
+        loadingView?.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    private fun updateOrientationButton() {
+        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        orientationButton?.text = if (isLandscape) "竖屏" else "横屏"
     }
 
     private fun applyLayout() {
@@ -132,9 +196,13 @@ class VideoPlayerActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        updateOrientationButton()
         root?.post {
             // 旋转后根容器尺寸通常要等下一帧才更新。
-            root?.post { applyLayout() }
+            root?.post {
+                updateOrientationButton()
+                applyLayout()
+            }
         }
     }
 
@@ -158,6 +226,8 @@ class VideoPlayerActivity : Activity() {
         videoView = null
         root = null
         toggleButton = null
+        orientationButton = null
+        loadingView = null
         super.onDestroy()
     }
 }

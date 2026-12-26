@@ -9,16 +9,23 @@ import '../core/td_account.dart';
 import '../core/telegram_link.dart';
 import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
 import 'link_preview_card.dart';
+import 'hashtag_search_page.dart';
 import 'linkified_text.dart';
 import 'photo_preview_page.dart';
 import 'widgets.dart';
 
 /// 网盘：我的收藏 + 跨会话聚合文件 / 图片 / 视频消息，支持分页、下载并用系统程序打开。
 class CloudPage extends StatefulWidget {
-  const CloudPage({super.key, required this.account, this.swipeHandle});
+  const CloudPage({
+    super.key,
+    required this.account,
+    this.swipeHandle,
+    this.initialIndex = 0,
+  });
 
   final TdAccount account;
   final SwipeEdgeHandle? swipeHandle;
+  final int initialIndex;
 
   @override
   State<CloudPage> createState() => _CloudPageState();
@@ -29,7 +36,6 @@ class _CloudPageState extends State<CloudPage> {
     ('saved', '收藏'),
     ('searchMessagesFilterDocument', '文件'),
     ('searchMessagesFilterPhoto', '图片'),
-    ('searchMessagesFilterVideo', '视频'),
   ];
 
   int _index = 0;
@@ -82,6 +88,7 @@ class _CloudPageState extends State<CloudPage> {
   @override
   void initState() {
     super.initState();
+    _index = widget.initialIndex.clamp(0, _tabs.length - 1);
     _load();
   }
 
@@ -192,14 +199,21 @@ class _CloudPageState extends State<CloudPage> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     widget.swipeHandle?.update(index: _index, length: _tabs.length, active: true);
+    final canPop = Navigator.of(context).canPop();
     return HorizontalSwipeListener(
       onSwipe: (delta) => _switchTab(_index + delta),
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 18, 16, 12),
+            padding: EdgeInsets.fromLTRB(canPop ? 8 : 24, 18, 16, 12),
             child: Row(
               children: [
+                if (canPop)
+                  IconButton(
+                    tooltip: '返回',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
                 const Text('网盘', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
                 const Spacer(),
                 IconButton(
@@ -444,8 +458,7 @@ class _CloudPageState extends State<CloudPage> {
       final emptyLabel = switch (_index) {
         0 => '暂无收藏',
         1 => '暂无文件',
-        2 => '暂无图片',
-        _ => '暂无视频',
+        _ => '暂无图片',
       };
       return Center(
         child: Column(
@@ -554,6 +567,29 @@ class _SavedRow extends StatefulWidget {
 class _SavedRowState extends State<_SavedRow> {
   bool _busy = false;
 
+  @override
+  void initState() {
+    super.initState();
+    if (m.isPhoto) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensurePhoto());
+    } else if (m.isVideo) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureThumb());
+    }
+  }
+
+  Future<void> _ensurePhoto() async {
+    if (!mounted || !m.isPhoto || m.photoFileId <= 0 || m.photoLoading) return;
+    if (m.photoPath.isNotEmpty && File(m.photoPath).existsSync()) return;
+    await acc.downloadPhoto(m);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _ensureThumb() async {
+    if (!mounted || m.videoThumbFileId <= 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
+    await acc.downloadVideoThumb(m);
+    if (mounted) setState(() {});
+  }
+
   TgMessage get m => widget.message;
   TdAccount get acc => widget.account;
 
@@ -620,6 +656,8 @@ class _SavedRowState extends State<_SavedRow> {
       if (dialogContext != null && Navigator.of(dialogContext).canPop()) {
         Navigator.pop(dialogContext);
       }
+      final opened = await HashtagSearchLauncher.open(tag);
+      if (opened) return true;
       widget.onHashtag?.call(tag);
       return true;
     }
@@ -851,6 +889,42 @@ class _SavedRowState extends State<_SavedRow> {
     );
   }
 
+  Widget _photoPlaceholder(ColorScheme scheme) {
+    final loading = m.photoLoading || (m.photoFileId > 0 && m.photoPath.isEmpty);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: 0.14),
+      ),
+      child: Center(
+        child: loading
+            ? SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(strokeWidth: 2.6, color: scheme.primary),
+              )
+            : Icon(Icons.image_outlined, size: 42, color: scheme.primary.withValues(alpha: 0.75)),
+      ),
+    );
+  }
+
+  Widget _videoCoverPlaceholder(ColorScheme scheme) {
+    final loading = m.videoThumbLoading || (m.videoThumbFileId > 0 && m.videoThumbPath.isEmpty);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.primary.withValues(alpha: 0.14),
+      ),
+      child: Center(
+        child: loading
+            ? SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(strokeWidth: 2.6, color: scheme.primary),
+              )
+            : Icon(Icons.movie_outlined, size: 42, color: scheme.primary.withValues(alpha: 0.75)),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -879,6 +953,75 @@ class _SavedRowState extends State<_SavedRow> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (m.isPhoto) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: maxBubble - 24,
+                      height: 170,
+                      child: m.photoPath.isNotEmpty && File(m.photoPath).existsSync()
+                          ? Image.file(
+                              File(m.photoPath),
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, __, ___) => _photoPlaceholder(scheme),
+                            )
+                          : _photoPlaceholder(scheme),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (m.isVideo) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: maxBubble - 24,
+                      height: 150,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (m.videoThumbPath.isNotEmpty && File(m.videoThumbPath).existsSync())
+                            Image.file(
+                              File(m.videoThumbPath),
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, __, ___) => _videoCoverPlaceholder(scheme),
+                            )
+                          else
+                            _videoCoverPlaceholder(scheme),
+                          Center(
+                            child: Container(
+                              width: 42,
+                              height: 42,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.5),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.white),
+                            ),
+                          ),
+                          if (m.videoDuration > 0)
+                            Positioned(
+                              right: 8,
+                              bottom: 8,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.62),
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  formatDuration(m.videoDuration),
+                                  style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 LinkifiedText(
                   _text,
                   links: _links,
@@ -940,6 +1083,21 @@ class _MediaRow extends StatefulWidget {
 class _MediaRowState extends State<_MediaRow> {
   bool _busy = false;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.videoMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _ensureThumb());
+    }
+  }
+
+  Future<void> _ensureThumb() async {
+    final m = widget.message;
+    if (!mounted || m.videoThumbFileId <= 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
+    await widget.account.downloadVideoThumb(m);
+    if (mounted) setState(() {});
+  }
+
   String get _localPath => widget.videoMode ? widget.message.videoPath : widget.message.docPath;
 
   Future<void> _openOrDownload() async {
@@ -997,6 +1155,9 @@ class _MediaRowState extends State<_MediaRow> {
       formatChatListTime(m.date),
     ];
     final hasLocal = _localPath.isNotEmpty && File(_localPath).existsSync();
+    final hasThumb = widget.videoMode &&
+        m.videoThumbPath.isNotEmpty &&
+        File(m.videoThumbPath).existsSync();
     final icon = widget.videoMode ? Icons.movie_outlined : _fileIcon(rawName);
     return Material(
       color: scheme.surfaceContainerLow,
@@ -1011,15 +1172,71 @@ class _MediaRowState extends State<_MediaRow> {
           padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
           child: Row(
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(12),
+              if (widget.videoMode)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: 88,
+                    height: 58,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (hasThumb)
+                          Image.file(
+                            File(m.videoThumbPath),
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, __, ___) => ColoredBox(
+                              color: scheme.primaryContainer.withValues(alpha: 0.7),
+                              child: Icon(icon, size: 24, color: scheme.onPrimaryContainer),
+                            ),
+                          )
+                        else
+                          ColoredBox(
+                            color: scheme.primaryContainer.withValues(alpha: 0.7),
+                            child: Icon(icon, size: 24, color: scheme.onPrimaryContainer),
+                          ),
+                        Center(
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.5),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.play_arrow_rounded, size: 21, color: Colors.white),
+                          ),
+                        ),
+                        if (m.videoDuration > 0)
+                          Positioned(
+                            right: 4,
+                            bottom: 4,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                formatDuration(m.videoDuration),
+                                style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, size: 22, color: scheme.onPrimaryContainer),
                 ),
-                child: Icon(icon, size: 22, color: scheme.onPrimaryContainer),
-              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

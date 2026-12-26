@@ -7,6 +7,7 @@ import '../core/link_text.dart';
 import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
+import 'hashtag_search_page.dart';
 
 typedef ExternalLinkOpener = Future<bool> Function(String url);
 
@@ -16,6 +17,11 @@ Future<bool> openLinkUrl(String url, {ExternalLinkOpener? opener}) async {
   final target = url.trim();
   if (!isAllowedExternalUrl(target)) return false;
   if (opener != null) return opener(target);
+  final hashtag = hashtagFromUrl(target);
+  if (hashtag.isNotEmpty) {
+    final opened = await HashtagSearchLauncher.open(hashtag);
+    if (opened) return true;
+  }
   if (parseTelegramLinkTarget(target) != null) {
     final handled = await TelegramLinks.instance.open(target);
     if (handled) return true;
