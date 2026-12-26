@@ -92,7 +92,7 @@ class AppState extends ChangeNotifier {
     }
     final rc = core.init(dataDir);
     if (rc != 0) {
-      throw StateError('telegram_core 初始化失败（错误码 $rc）');
+      throw StateError('telegram_core 初始化失败 · 错误码 $rc');
     }
     final state = AppState._(core, dataDir, core.getConfig());
     state.demo = isDemo;
@@ -378,9 +378,21 @@ class AppState extends ChangeNotifier {
 
   /// 登录页：改用扫码登录（TDLib requestQrCodeAuthentication）。
   Future<void> startQrLogin() async {
-    final acc = account;
+    var acc = account;
     if (acc == null) return;
     core.log('start qr login key=${acc.key} state=${acc.authState}');
+    if (!demo && acc.authState != 'wait_phone') {
+      // 无论当前停在 closed、error 还是其它中间态，先回到待输入手机号状态再请求扫码
+      core.log('start qr login: reset from ${acc.authState}');
+      await restartAccount();
+      for (var i = 0; i < 120; i++) {
+        acc = account;
+        if (acc != null && acc.authState == 'wait_phone') break;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      acc = account;
+      if (acc == null) return;
+    }
     await acc.requestQrLogin();
   }
 

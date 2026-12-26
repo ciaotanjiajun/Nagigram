@@ -1,32 +1,46 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
-/// 会话/账号头像：按名字取确定性的颜色 + 首字母。
+/// 会话/账号头像：有真实头像文件时显示图片，否则按名字取确定性颜色 + 首字母。
 class CircleAvatarName extends StatelessWidget {
-  const CircleAvatarName({super.key, required this.name, this.size = 48});
+  const CircleAvatarName({super.key, required this.name, this.size = 48, this.imagePath = ''});
 
   final String name;
   final double size;
+  final String imagePath;
 
   @override
   Widget build(BuildContext context) {
     final display = name.trim().isEmpty ? '?' : name.trim();
     final initial = actualFirstRune(display);
+    final hasImage = imagePath.isNotEmpty && File(imagePath).existsSync();
+    final fallback = Text(
+      initial.toUpperCase(),
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: size * 0.4,
+        fontWeight: FontWeight.w700,
+        height: 1,
+      ),
+    );
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
+      clipBehavior: hasImage ? Clip.antiAlias : Clip.none,
       decoration: BoxDecoration(color: avatarColorFor(display), shape: BoxShape.circle),
-      child: Text(
-        initial.toUpperCase(),
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: size * 0.4,
-          fontWeight: FontWeight.w700,
-          height: 1,
-        ),
-      ),
+      child: hasImage
+          ? Image.file(
+              File(imagePath),
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stack) => fallback,
+            )
+          : fallback,
     );
   }
 }

@@ -193,7 +193,7 @@ class DirectConnectController extends ChangeNotifier {
     if (fallbackActive) {
       if (best != null) {
         final ms = bestMs == null ? '' : ' · 约 $bestMs ms';
-        return '直连不可用，已自动启用免代理线路：${best!.display}（${best!.protocolLabel}$ms）';
+        return '直连不可用，已自动启用免代理线路：${best!.display} · ${best!.protocolLabel}$ms';
       }
       return '已自动启用免代理线路';
     }
@@ -391,10 +391,10 @@ class DirectConnectController extends ChangeNotifier {
       if (token != _runToken) return;
       if (fastest == null) {
         _finishStep(1, 'fail', '$_tested 个节点全部不可用');
-        _fail('未找到可用的免代理节点（公开节点可能暂时失效），请稍后重试或填写自定义 MTProxy');
+        _fail('未找到可用的免代理节点 · 公开节点可能暂时失效，请稍后重试或填写自定义 MTProxy');
         return;
       }
-      _finishStep(1, 'ok', '最快 ${fastest.proxy.display} · ${fastest.ms} ms（${fastest.proxy.protocolLabel}）');
+      _finishStep(1, 'ok', '最快 ${fastest.proxy.display} · ${fastest.ms} ms · ${fastest.proxy.protocolLabel}');
 
       // 3. 应用
       _phase = 'applying';
@@ -430,7 +430,7 @@ class DirectConnectController extends ChangeNotifier {
         _retryTimer = null;
         if (applied > 0) {
           _finishStep(2, 'ok', '已静默对 $applied 个账号启用免代理线路');
-          if (fails.isNotEmpty) _steps[2].detail += '（${fails.first} 登录就绪后自动补应用）';
+          if (fails.isNotEmpty) _steps[2].detail += ' · ${fails.first} 登录就绪后自动补应用';
         } else {
           _finishStep(2, 'ok', '线路已保存，账号登录就绪后自动应用');
           _steps[2].detail = fails.isEmpty ? '暂无已登录账号，登录后自动应用' : '${fails.first}，登录就绪后自动应用';

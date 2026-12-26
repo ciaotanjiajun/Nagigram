@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Adaptive icon foreground + Android 13 monochrome layer.
      由 _setup/make_brand_icons.py 从 Material Icons `send_rounded` 字形（U+F0147）提取，
-     与 Windows / Linux / 母版 PNG 同一套几何：逆时针旋转 30°，旋转后外接框精确居中 (12,12)，
+     与 Windows / Linux / 母版 PNG 同一套几何：逆时针旋转 30°，旋转后墨迹视觉重心对齐 (12,12)，
      最长边占 108dp 画布的 42%（落在 66dp 安全区内，圆形/圆角/主题图标均不裁切）。
      fillColor 引用 @color/ic_launcher_foreground：Android 12+ 由 values-v31 / values-night-v31
      覆盖为系统莫奈动态取色；Android 13+ 主题图标也使用本层作为 monochrome 遮罩。 -->
@@ -12,5 +12,5 @@
     android:viewportHeight="24">
     <path
         android:fillColor="@color/ic_launcher_foreground"
-        android:pathData="M10.548 17.52 16.044 10.188C16.287 9.839 16.015 9.368 15.591 9.403L6.493 10.498C6.131 10.55 5.95 10.916 6.12 11.21L7.241 13.152C7.355 13.348 7.613 13.434 7.832 13.36L14.209 10.724L8.738 14.929C8.565 15.082 8.51 15.349 8.623 15.545L9.744 17.487C9.914 17.781 10.322 17.808 10.548 17.52Z" />
+        android:pathData="M10.642 18.509 16.138 11.177C16.381 10.828 16.11 10.357 15.685 10.393L6.588 11.487C6.225 11.539 6.044 11.905 6.214 12.199L7.335 14.141C7.449 14.337 7.708 14.423 7.926 14.349L14.303 11.714L8.832 15.918C8.659 16.071 8.604 16.338 8.717 16.534L9.838 18.476C10.008 18.771 10.416 18.797 10.642 18.509Z" />
 </vector>

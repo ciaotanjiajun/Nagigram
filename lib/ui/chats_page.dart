@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -226,6 +228,7 @@ class _ChatsPageState extends State<ChatsPage> {
                     final chat = chats[i];
                     return _ChatTile(
                       chat: chat,
+                      account: acc,
                       selected: widget.selectedChatId == chat.id,
                       onTap: () {
                         widget.onSelect(chat.id);
@@ -241,15 +244,19 @@ class _ChatsPageState extends State<ChatsPage> {
 }
 
 class _ChatTile extends StatelessWidget {
-  const _ChatTile({required this.chat, required this.selected, required this.onTap});
+  const _ChatTile({required this.chat, required this.account, required this.selected, required this.onTap});
 
   final TgChat chat;
+  final TdAccount account;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+      unawaited(account.downloadAvatar(chat));
+    }
     final preview = chat.lastText.isEmpty
         ? (chat.isChannel ? '频道 · 暂无帖子' : chat.isGroup ? '群组 · 暂无消息' : '暂无消息')
         : chat.lastText;
@@ -261,7 +268,7 @@ class _ChatTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             children: [
-              CircleAvatarName(name: chat.title, size: 48),
+              CircleAvatarName(name: chat.title, size: 48, imagePath: chat.photoPath),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

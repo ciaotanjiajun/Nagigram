@@ -90,7 +90,7 @@ class QrCode {
       }
     }
     if (version == 0) {
-      throw ArgumentError('内容过长（${data.length} 字节），超出 QR 版本 $_maxVersion 容量');
+      throw ArgumentError('内容过长 · ${data.length} 字节 · 超出 QR 版本 $_maxVersion 容量');
     }
 
     // 1) 位流：模式指示符 0100 + 字符计数 + 字节 + 终止符 + 补位

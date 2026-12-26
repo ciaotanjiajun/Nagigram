@@ -46,7 +46,7 @@ class _LoginPageState extends State<LoginPage> {
 
   String _step(TdAccount? acc) {
     if (acc == null) return 'loading';
-    if (acc.qrMode) return 'qr';
+    if (acc.qrMode) return _phoneChosen ? 'phone' : 'qr';
     switch (acc.authState) {
       case 'wait_phone':
         return 'phone';
@@ -125,6 +125,14 @@ class _LoginPageState extends State<LoginPage> {
     final acc = widget.state.account;
     if (acc == null) return;
     await _run(() => acc.checkPassword(pw));
+  }
+
+  Future<void> _switchToQr() async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    _autoQrDone = true;
+    _phoneChosen = false;
+    await _run(() => widget.state.startQrLogin());
   }
 
   @override
@@ -258,11 +266,19 @@ class _LoginPageState extends State<LoginPage> {
     switch (step) {
       case 'phone':
         return [
-          title('登录 Telegram'),
+          Row(
+            children: [
+              Expanded(child: title('登录 Telegram')),
+              TextButton.icon(
+                onPressed: _busy ? null : _switchToQr,
+                icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                label: const Text('扫码登录'),
+              ),
+            ],
+          ),
           desc('输入带国家/地区代码的手机号。验证码会优先发送到已登录的 Telegram 客户端，否则走短信。'),
           TextField(
             controller: _phoneCtrl,
-            autofocus: true,
             keyboardType: TextInputType.phone,
             decoration: const InputDecoration(
               labelText: '手机号',
@@ -274,20 +290,6 @@ class _LoginPageState extends State<LoginPage> {
           if (errText != null) errorBox(errText),
           const SizedBox(height: 20),
           busyButton('获取验证码', _submitPhone),
-          const SizedBox(height: 6),
-          Center(
-            child: TextButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () {
-                      _autoQrDone = true;
-                      _phoneChosen = false;
-                      _run(() => state.startQrLogin());
-                    },
-              icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-              label: const Text('扫码登录'),
-            ),
-          ),
         ];
 
       case 'code':
@@ -375,7 +377,7 @@ class _LoginPageState extends State<LoginPage> {
         final ready = link.isNotEmpty;
         return [
           title('扫码登录'),
-          desc('打开手机上的 Telegram，进入「设置 → 设备 → 关联桌面设备」（部分版本显示为「扫码登录」），扫描下方二维码并在手机上确认，本机就会直接登录。'),
+          desc('打开手机上的 Telegram，进入「设置 → 设备 → 关联桌面设备」。部分版本显示为「扫码登录」；扫描下方二维码并在手机上确认，本机就会直接登录。'),
           Center(
             child: Container(
               width: 240,
@@ -400,20 +402,8 @@ class _LoginPageState extends State<LoginPage> {
                     ),
             ),
           ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(ready ? Icons.hourglass_top_rounded : Icons.qr_code_scanner_rounded, size: 16, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 6),
-              Text(
-                ready ? '等待手机扫码确认…（过期会自动刷新）' : '正在向 TDLib 请求二维码…',
-                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
-              ),
-            ],
-          ),
-          if (errText != null) errorBox(errText),
           const SizedBox(height: 14),
+          if (errText != null) errorBox(errText),
           if (state.demo) ...[
             FilledButton.icon(
               onPressed: _busy || !ready

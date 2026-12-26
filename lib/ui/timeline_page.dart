@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -209,6 +210,7 @@ class _TimelinePageState extends State<TimelinePage> {
               key: ValueKey('${post.chatId}-${post.message.id}'),
               post: post,
               state: widget.state,
+              account: widget.account,
               onOpenChat: widget.onOpenChat,
             );
           },
@@ -246,11 +248,13 @@ class _TimelineCard extends StatefulWidget {
     super.key,
     required this.post,
     required this.state,
+    required this.account,
     this.onOpenChat,
   });
 
   final TimelinePost post;
   final AppState state;
+  final TdAccount account;
   final ValueChanged<int>? onOpenChat;
 
   @override
@@ -290,6 +294,10 @@ class _TimelineCardState extends State<_TimelineCard> {
     final scheme = Theme.of(context).colorScheme;
     final post = widget.post;
     final m = post.message;
+    final chat = widget.account.chats[post.chatId];
+    if (chat != null && chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+      unawaited(widget.account.downloadAvatar(chat));
+    }
     final photoOk = m.isPhoto && m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
     final body = m.isPhoto ? (m.caption.isEmpty ? '[图片]' : m.caption) : (m.isDocument ? (m.caption.isEmpty ? '[文件] ${m.docName}' : m.caption) : m.text);
     final onOpen = widget.onOpenChat == null ? null : () => widget.onOpenChat!(post.chatId);
@@ -312,7 +320,7 @@ class _TimelineCardState extends State<_TimelineCard> {
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Row(
                 children: [
-                  CircleAvatarName(name: post.chatTitle, size: 34),
+                  CircleAvatarName(name: post.chatTitle, size: 34, imagePath: chat?.photoPath ?? ''),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(

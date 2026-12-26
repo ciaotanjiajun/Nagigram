@@ -85,7 +85,7 @@ class RustCore {
         // 尝试下一个候选
       }
     }
-    throw StateError('找不到 $libName（可设置环境变量 TG_CORE_DLL）');
+    throw StateError('找不到 $libName · 可设置环境变量 TG_CORE_DLL');
   }
 
   String get version => _readString(_version());

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -46,6 +48,9 @@ class _HomePageState extends State<HomePage> {
         final state = widget.state;
         final acc = state.account;
         if (acc == null) return const SizedBox.shrink();
+        if (acc.mePhotoFileId > 0 && acc.mePhotoPath.isEmpty && !acc.mePhotoRequested) {
+          unawaited(acc.downloadMeAvatar());
+        }
 
         final Widget body = switch (_navIndex) {
           0 => ChatsPage(
@@ -85,7 +90,7 @@ class _HomePageState extends State<HomePage> {
               desc: '聚合收藏夹与各会话里的文件消息，做成文件管理入口。',
               bullets: [
                 '收藏夹与文件消息列表、按类型筛选、下载/转发',
-                'PikPak 入口（Turrit 的网盘实际是 Telegram 存储 + PikPak 跳转）',
+                'PikPak 入口 · Turrit 的网盘实际是 Telegram 存储 + PikPak 跳转',
                 '需要文件下载与本地缓存目录管理',
               ],
             ),
@@ -205,6 +210,7 @@ class _HomePageState extends State<HomePage> {
                               child: CircleAvatarName(
                                 name: acc.meName.isEmpty ? 'T' : acc.meName,
                                 size: 40,
+                                imagePath: acc.mePhotoPath,
                               ),
                             ),
                           ),
