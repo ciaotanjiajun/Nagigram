@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
 import 'language_picker.dart';
+import 'link_preview_card.dart';
 import 'linkified_text.dart';
 import 'photo_preview_page.dart';
 import 'translator_labels.dart';
@@ -34,12 +35,16 @@ class ChatView extends StatefulWidget {
     required this.state,
     required this.account,
     required this.chatId,
+    this.focusMessageId,
     this.onBack,
   });
 
   final AppState state;
   final TdAccount account;
   final int chatId;
+
+  /// 从 t.me 链接进入时定位并高亮到指定消息。
+  final int? focusMessageId;
 
   /// 窄屏（Android 手机）下从会话页返回会话列表；桌面两栏模式为空。
   final VoidCallback? onBack;
@@ -52,8 +57,10 @@ class _ChatViewState extends State<ChatView> {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final FocusNode _inputFocus = FocusNode();
+  final GlobalKey _focusKey = GlobalKey();
   final Set<int> _autoTried = {};
   int _lastCount = -1;
+  bool _focusScrolled = false;
   bool _sending = false;
 
   @override
@@ -61,7 +68,12 @@ class _ChatViewState extends State<ChatView> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      widget.account.openChat(widget.chatId);
+      final focus = widget.focusMessageId;
+      if (focus != null && focus > 0) {
+        widget.account.openChatAtMessage(widget.chatId, focus);
+      } else {
+        widget.account.openChat(widget.chatId);
+      }
     });
   }
 
@@ -87,9 +99,23 @@ class _ChatViewState extends State<ChatView> {
     if (_lastCount != messages.length) {
       final grew = _lastCount >= 0 && messages.length > _lastCount;
       _lastCount = messages.length;
-      if (grew) {
+      if (grew && widget.focusMessageId == null) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(animate: true));
       }
+    }
+    if (widget.focusMessageId != null && !_focusScrolled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _focusScrolled) return;
+        final targetContext = _focusKey.currentContext;
+        if (targetContext == null) return;
+        _focusScrolled = true;
+        Scrollable.ensureVisible(
+          targetContext,
+          alignment: 0.45,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      });
     }
     // 图片消息：还没下载的开始下载（downloadPhoto 内部会去重并触发重建）
     for (final m in messages) {
@@ -138,6 +164,37 @@ class _ChatViewState extends State<ChatView> {
         }
       });
     }
+  }
+
+  Widget _buildBubble(TgMessage m) {
+    return _MessageBubble(
+      key: ValueKey(m.id),
+      message: m,
+      state: widget.state,
+      targetLangLabel: '目标语言',
+      onTranslate: () => _translate(m),
+      onReveal: () => setState(() => m.revealed = true),
+      onRetryPhoto: () {
+        m.photoError = null;
+        widget.account.downloadPhoto(m);
+      },
+      onDownloadDocument: () {
+        m.docError = null;
+        widget.account.downloadDocument(m);
+      },
+      onDownloadVoice: () {
+        m.voiceError = null;
+        widget.account.downloadVoice(m);
+      },
+      onDownloadVideo: () {
+        m.videoError = null;
+        widget.account.downloadVideo(m);
+      },
+      onRetrySticker: () {
+        m.stickerError = null;
+        widget.account.downloadSticker(m);
+      },
+    );
   }
 
   Future<void> _send({String? translatedText}) async {
@@ -300,42 +357,33 @@ class _ChatViewState extends State<ChatView> {
                     style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
                   ),
                 )
-              : ListView.builder(
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                  itemCount: messages.length,
-                  itemBuilder: (context, i) {
-                    final m = messages[i];
-                    return _MessageBubble(
-                      key: ValueKey(m.id),
-                      message: m,
-                      state: widget.state,
-                      targetLangLabel: '目标语言',
-                      onTranslate: () => _translate(m),
-                      onReveal: () => setState(() => m.revealed = true),
-                      onRetryPhoto: () {
-                        m.photoError = null;
-                        widget.account.downloadPhoto(m);
-                      },
-                      onDownloadDocument: () {
-                        m.docError = null;
-                        widget.account.downloadDocument(m);
-                      },
-                      onDownloadVoice: () {
-                        m.voiceError = null;
-                        widget.account.downloadVoice(m);
-                      },
-                      onDownloadVideo: () {
-                        m.videoError = null;
-                        widget.account.downloadVideo(m);
-                      },
-                      onRetrySticker: () {
-                        m.stickerError = null;
-                        widget.account.downloadSticker(m);
-                      },
-                    );
-                  },
-                ),
+              : widget.focusMessageId == null
+                  ? ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                      itemCount: messages.length,
+                      itemBuilder: (context, i) => _buildBubble(messages[i]),
+                    )
+                  : SingleChildScrollView(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final m in messages)
+                            Container(
+                              key: m.id == widget.focusMessageId ? _focusKey : null,
+                              decoration: m.id == widget.focusMessageId
+                                  ? BoxDecoration(
+                                      color: scheme.secondaryContainer.withValues(alpha: 0.3),
+                                      borderRadius: BorderRadius.circular(14),
+                                    )
+                                  : null,
+                              child: _buildBubble(m),
+                            ),
+                        ],
+                      ),
+                    ),
         ),
         Container(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
@@ -421,6 +469,14 @@ class _MessageBubble extends StatelessWidget {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  static bool _bodyMentionsWebPage(TgMessage m) {
+    final body = m.translatableText;
+    if (body.isEmpty || !m.hasWebPage) return false;
+    final url = m.webPageUrl.trim();
+    final label = m.webPageLabel.trim();
+    return (url.isNotEmpty && body.contains(url)) || (label.isNotEmpty && body.contains(label));
   }
 
   Widget _documentView(BuildContext context) {
@@ -932,6 +988,10 @@ class _MessageBubble extends StatelessWidget {
                   links: message.textLinks,
                   style: TextStyle(fontSize: 15, height: 1.42, color: fg),
                 ),
+              if (message.hasWebPage && !_bodyMentionsWebPage(message)) ...[
+                const SizedBox(height: 8),
+                WebPageLinkCard(message: message, foreground: fg),
+              ],
               if (message.translation != null) ...[
                 const SizedBox(height: 8),
                 Container(height: 1, color: fg.withValues(alpha: 0.14)),

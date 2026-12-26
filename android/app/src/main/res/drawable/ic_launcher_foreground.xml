@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Adaptive icon foreground.
      由 _setup/make_brand_icons.py 写入：保留 Telegram 官方 logo（viewBox 240）三段路径与相对位置，
-     viewport 240 → 108dp；整组按 72/108 可见区等比缩放 0.5967 并平移居中，
-     纸飞机外接框约占可见 72dp 图标的 48.4% × 40.0%，位于 66dp 安全圆内。
+     viewport 240 → 108dp；整组绕画布圆心按 72/108 可见区等比缩放 0.5967，
+     保留官方纸飞机略向左偏的光学位置（可见区外接框中心约 48%），比例约 48.3% × 40.0%，位于 66dp 安全圆内。
      fillColor 引用 @color/ic_launcher_foreground：Android 12+ 由 values-v31 / values-night-v31
      覆盖为系统莫奈动态取色；折翼与尾翼用 fillAlpha 叠加同一颜色，得到两档浅色折面。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -13,8 +13,8 @@
     <group
         android:scaleX="0.5967"
         android:scaleY="0.5967"
-        android:translateX="51.8189"
-        android:translateY="47.6840">
+        android:translateX="48.4000"
+        android:translateY="48.4000">
         <path
             android:fillColor="@color/ic_launcher_foreground"
             android:fillAlpha="0.55"

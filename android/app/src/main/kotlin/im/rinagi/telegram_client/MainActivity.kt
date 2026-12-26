@@ -13,13 +13,36 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private var pendingInstallPath: String? = null
     private var pendingScanResult: MethodChannel.Result? = null
+    private var platformChannel: MethodChannel? = null
+    private var pendingDeepLink: String? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (pendingDeepLink == null) {
+            pendingDeepLink = extractTelegramDeepLink(intent)
+        }
         // 给 Dart 侧提供 Android 数据目录、nativeLibraryDir、外部链接打开与 APK 安装能力
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/platform")
-            .setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/platform")
+        platformChannel = channel
+        channel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "takeInitialLink" -> {
+                        val link = pendingDeepLink
+                        pendingDeepLink = null
+                        result.success(link)
+                    }
+                    "openLinkSettings" -> {
+                        try {
+                            val intent = Intent(
+                                Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                                Uri.parse("package:$packageName"),
+                            )
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "filesDir" -> result.success(filesDir.absolutePath)
                     "deviceInfo" -> {
@@ -121,6 +144,40 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // 处理外部默认打开点进来的 t.me / telegram.me / tg:// 链接。
+    private fun extractTelegramDeepLink(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val uri = intent.data ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme == "tg") return uri.toString()
+        if (scheme == "https" || scheme == "http") {
+            val host = uri.host?.lowercase() ?: return null
+            if (
+                host == "t.me" ||
+                host == "www.t.me" ||
+                host == "telegram.me" ||
+                host == "www.telegram.me" ||
+                host == "telegram.dog" ||
+                host == "www.telegram.dog"
+            ) {
+                return uri.toString()
+            }
+        }
+        return null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val link = extractTelegramDeepLink(intent) ?: return
+        val channel = platformChannel
+        if (channel != null) {
+            channel.invokeMethod("openDeepLink", link)
+        } else {
+            pendingDeepLink = link
+        }
     }
 
     // 调起系统 APK 安装器；Android 8+ 未授权「安装未知应用」时先跳授权页，

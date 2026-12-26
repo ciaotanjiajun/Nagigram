@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import '../core/link_text.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
+import '../core/telegram_link.dart';
 import 'chat_view.dart' show openWithSystem;
+import 'link_preview_card.dart';
 import 'linkified_text.dart';
 import 'photo_preview_page.dart';
 import 'widgets.dart';
@@ -249,6 +251,7 @@ class _CloudPageState extends State<CloudPage> {
               return _SavedRow(
                 key: ValueKey('saved-${m.chatId}-${m.id}'),
                 message: m,
+                account: widget.account,
               );
             }
             if (_index == 2) {
@@ -296,72 +299,248 @@ IconData _fileIcon(String name) {
   return Icons.insert_drive_file_outlined;
 }
 
-class _SavedRow extends StatelessWidget {
-  const _SavedRow({super.key, required this.message});
+class _SavedRow extends StatefulWidget {
+  const _SavedRow({super.key, required this.message, required this.account});
 
   final TgMessage message;
+  final TdAccount account;
 
-  List<TextLink> get _links => (message.isPhoto || message.isDocument || message.isVoice || message.isVideo)
-      ? message.captionLinks
-      : message.textLinks;
+  @override
+  State<_SavedRow> createState() => _SavedRowState();
+}
+
+class _SavedRowState extends State<_SavedRow> {
+  bool _busy = false;
+
+  TgMessage get m => widget.message;
+  TdAccount get acc => widget.account;
+
+  List<TextLink> get _links => (m.isPhoto || m.isDocument || m.isVoice || m.isVideo)
+      ? m.captionLinks
+      : m.textLinks;
 
   String get _text {
-    final body = message.translatableText.trim();
+    final body = m.translatableText.trim();
     if (body.isNotEmpty) return body;
-    if (message.isPhoto) return '图片';
-    if (message.isVideo) {
-      return message.videoName.trim().isEmpty ? '视频' : message.videoName.trim();
+    if (m.isVideo) {
+      final name = m.videoName.trim();
+      if (name.isNotEmpty) return name;
     }
-    if (message.isDocument) {
-      return message.docName.trim().isEmpty ? '文件' : message.docName.trim();
+    if (m.isDocument) {
+      final name = m.docName.trim();
+      if (name.isNotEmpty) return name;
     }
-    if (message.isVoice) return '语音消息';
-    if (message.isSticker) return '贴纸';
+    if (m.isPhoto) return '图片';
+    if (m.isVoice) return '语音消息';
+    if (m.isSticker) return '贴纸';
+    if (m.webPageTitle.trim().isNotEmpty) return m.webPageTitle.trim();
+    if (m.webPageDescription.trim().isNotEmpty) return m.webPageDescription.trim();
+    if (m.hasWebPage) return m.webPageLabel;
     return '消息';
   }
 
-  Future<void> _open(BuildContext context) async {
-    final scheme = Theme.of(context).colorScheme;
+  bool get _bodyMentionsWebPage {
+    if (!m.hasWebPage) return false;
+    final body = _text;
+    final label = m.webPageLabel.trim();
+    return body.contains(m.webPageUrl.trim()) || (label.isNotEmpty && body.contains(label));
+  }
+
+  bool get _showWebPageChip => m.hasWebPage && !_bodyMentionsWebPage;
+
+List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
+
+String get _primaryLink {
+    if (m.hasWebPage) return m.webPageUrl.trim();
+    final links = _resolvedLinks;
+    return links.isEmpty ? '' : links.first.url;
+  }
+
+  bool get _showLinkDetailButton => (m.isVideo || m.isVoice || m.isDocument || m.isSticker) &&
+      (_resolvedLinks.isNotEmpty || m.hasWebPage);
+
+  IconData get _leadingIcon {
+    if (m.isPhoto) return Icons.image_outlined;
+    if (m.isVideo) return Icons.movie_outlined;
+    if (m.isVoice) return Icons.mic_none_rounded;
+    if (m.isSticker) return Icons.emoji_emotions_outlined;
+    if (m.isDocument) {
+      final name = m.docName.trim().isNotEmpty ? m.docName.trim() : _text;
+      return _fileIcon(name);
+    }
+    return Icons.bookmark_outline_rounded;
+  }
+
+  IconData get _trailingIcon {
+    if (m.isPhoto || m.isSticker) return Icons.visibility_outlined;
+    if (m.isVideo || m.isVoice) return Icons.play_circle_outline_rounded;
+    if (m.isDocument) {
+      final local = m.docPath.isNotEmpty && File(m.docPath).existsSync();
+      return local ? Icons.open_in_new_rounded : Icons.download_rounded;
+    }
+    if (_primaryLink.isNotEmpty) return Icons.open_in_new_rounded;
+    return Icons.chevron_right_rounded;
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _openMedia({
+    required String Function() pathOf,
+    required Future<void> Function() download,
+    required String? Function() errorOf,
+    required String fallbackError,
+  }) async {
+    if (_busy) return;
+    final local = pathOf();
+    if (local.isNotEmpty && File(local).existsSync()) {
+      openWithSystem(local);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await download();
+      if (!mounted) return;
+      final next = pathOf();
+      if (next.isNotEmpty && File(next).existsSync()) {
+        openWithSystem(next);
+      } else {
+        _snack('下载失败：${errorOf() ?? fallbackError}');
+      }
+    } catch (e) {
+      if (mounted) _snack('下载失败：${e.toString().replaceFirst('Exception: ', '')}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openSticker() async {
+    if (_busy) return;
+    if (m.stickerPath.isNotEmpty && File(m.stickerPath).existsSync()) {
+      openPhotoPreview(context, m.stickerPath);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await acc.downloadSticker(m);
+      if (!mounted) return;
+      if (m.stickerPath.isNotEmpty && File(m.stickerPath).existsSync()) {
+        openPhotoPreview(context, m.stickerPath);
+      } else {
+        _snack('下载失败：${m.stickerError ?? '未完成'}');
+      }
+    } catch (e) {
+      if (mounted) _snack('下载失败：${e.toString().replaceFirst('Exception: ', '')}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _open() async {
+    if (_busy) return;
+    if (m.isPhoto) {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => _PhotoPreviewDialog(
+          message: m,
+          chatTitle: '我的收藏',
+          account: acc,
+        ),
+      );
+      return;
+    }
+    if (m.isSticker) {
+      await _openSticker();
+      return;
+    }
+    if (m.isVideo) {
+      await _openMedia(
+        pathOf: () => m.videoPath,
+        download: () => acc.downloadVideo(m),
+        errorOf: () => m.videoError,
+        fallbackError: '未完成',
+      );
+      return;
+    }
+    if (m.isDocument) {
+      await _openMedia(
+        pathOf: () => m.docPath,
+        download: () => acc.downloadDocument(m),
+        errorOf: () => m.docError,
+        fallbackError: '未完成',
+      );
+      return;
+    }
+    if (m.isVoice) {
+      await _openMedia(
+        pathOf: () => m.voicePath,
+        download: () => acc.downloadVoice(m),
+        errorOf: () => m.voiceError,
+        fallbackError: '未完成',
+      );
+      return;
+    }
+    await _showTextDialog();
+  }
+
+  Future<void> _showTextDialog() async {
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.bookmark_rounded, size: 20, color: scheme.primary),
-            const SizedBox(width: 8),
-            const Text('我的收藏'),
-          ],
-        ),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: LinkifiedText(
-              _text,
-              links: _links,
-              style: const TextStyle(fontSize: 14.5, height: 1.5),
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        final primary = _primaryLink;
+        final telegramPrimary = primary.isNotEmpty && parseTelegramLinkTarget(primary) != null;
+        return AlertDialog(
+          icon: Icon(Icons.bookmark_rounded, color: scheme.primary),
+          title: const Text('我的收藏'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LinkifiedText(
+                    _text,
+                    links: _links,
+                    style: const TextStyle(fontSize: 14.5, height: 1.5),
+                  ),
+                  if (m.hasWebPage && !_bodyMentionsWebPage) ...[
+                    const SizedBox(height: 10),
+                    WebPageLinkCard(message: m),
+                  ],
+                ],
+              ),
             ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('关闭'),
-          ),
-          FilledButton.tonalIcon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: _text));
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已复制收藏内容')),
-                );
-              }
-            },
-            icon: const Icon(Icons.copy_rounded, size: 16),
-            label: const Text('复制'),
-          ),
-        ],
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('关闭'),
+            ),
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: _text));
+                if (ctx.mounted) Navigator.pop(ctx);
+                _snack('已复制收藏内容');
+              },
+              icon: const Icon(Icons.copy_rounded, size: 16),
+              label: const Text('复制'),
+            ),
+            if (primary.isNotEmpty)
+              FilledButton.icon(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  await openLinkUrl(primary);
+                },
+                icon: Icon(telegramPrimary ? Icons.open_in_new_rounded : Icons.link_rounded, size: 17),
+                label: Text(telegramPrimary ? '在应用内打开' : '打开链接'),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -376,9 +555,9 @@ class _SavedRow extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _open(context),
+        onTap: _busy ? null : _open,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+          padding: const EdgeInsets.fromLTRB(12, 11, 8, 11),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -390,7 +569,7 @@ class _SavedRow extends StatelessWidget {
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
-                  Icons.bookmark_outline_rounded,
+                  _leadingIcon,
                   size: 20,
                   color: scheme.onPrimaryContainer,
                 ),
@@ -407,9 +586,13 @@ class _SavedRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 14, height: 1.4),
                     ),
+                    if (_showWebPageChip) ...[
+                      const SizedBox(height: 2),
+                      WebPageLinkCard(message: m, compact: true),
+                    ],
                     const SizedBox(height: 4),
                     Text(
-                      formatChatListTime(message.date),
+                      formatChatListTime(m.date),
                       style: TextStyle(
                         fontSize: 11.5,
                         color: scheme.onSurfaceVariant,
@@ -418,6 +601,30 @@ class _SavedRow extends StatelessWidget {
                   ],
                 ),
               ),
+              const SizedBox(width: 4),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2)),
+                )
+              else
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_showLinkDetailButton)
+                      IconButton(
+                        tooltip: '查看说明与链接',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                        onPressed: _showTextDialog,
+                        icon: Icon(Icons.link_rounded, size: 19, color: scheme.primary),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(_trailingIcon, size: 20, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -713,6 +920,10 @@ class _PhotoPreviewDialogState extends State<_PhotoPreviewDialog> {
     final title = m.caption.trim().isNotEmpty ? m.caption.trim() : (widget.chatTitle);
     final hasImage = m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
     final imageHeight = (MediaQuery.sizeOf(context).height * 0.55).clamp(220.0, 500.0);
+    final caption = m.caption.trim();
+    final pageLabel = m.webPageLabel.trim();
+    final showPage = m.hasWebPage &&
+        !(caption.contains(m.webPageUrl.trim()) || (pageLabel.isNotEmpty && caption.contains(pageLabel)));
     return Dialog(
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
@@ -780,6 +991,31 @@ class _PhotoPreviewDialogState extends State<_PhotoPreviewDialog> {
                 ),
               ),
             ),
+            if (caption.isNotEmpty || showPage)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 150),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (caption.isNotEmpty)
+                          LinkifiedText(
+                            m.caption,
+                            links: m.captionLinks,
+                            style: const TextStyle(fontSize: 14, height: 1.45),
+                          ),
+                        if (showPage) ...[
+                          if (caption.isNotEmpty) const SizedBox(height: 8),
+                          WebPageLinkCard(message: m),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             if (_error != null && !hasImage && !_loading)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),

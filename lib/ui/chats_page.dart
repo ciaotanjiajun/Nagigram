@@ -14,6 +14,7 @@ class ChatsPage extends StatefulWidget {
     required this.state,
     required this.account,
     required this.selectedChatId,
+    this.focusMessageId,
     required this.onSelect,
     this.swipeHandle,
   });
@@ -21,6 +22,9 @@ class ChatsPage extends StatefulWidget {
   final AppState state;
   final TdAccount account;
   final int? selectedChatId;
+
+  /// 从 t.me/频道/帖子 等链接进入时要定位的消息 id。
+  final int? focusMessageId;
 
   /// 选中会话；传 null 表示回到会话列表（窄屏返回时用）。
   final ValueChanged<int?> onSelect;
@@ -111,10 +115,11 @@ class _ChatsPageState extends State<ChatsPage> {
             if (!didPop) widget.onSelect(null);
           },
           child: ChatView(
-            key: ValueKey(widget.selectedChatId),
+            key: ValueKey('${widget.selectedChatId}-${widget.focusMessageId ?? 0}'),
             state: widget.state,
             account: acc,
             chatId: widget.selectedChatId!,
+            focusMessageId: widget.focusMessageId,
             onBack: () => widget.onSelect(null),
           ),
         );
@@ -142,10 +147,11 @@ class _ChatsPageState extends State<ChatsPage> {
                       ),
                     )
                   : ChatView(
-                      key: ValueKey(widget.selectedChatId),
+                      key: ValueKey('${widget.selectedChatId}-${widget.focusMessageId ?? 0}'),
                       state: widget.state,
                       account: acc,
                       chatId: widget.selectedChatId!,
+                      focusMessageId: widget.focusMessageId,
                     ),
             ),
           ],

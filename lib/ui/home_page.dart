@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/phone_mask.dart';
 import '../core/td_account.dart';
+import '../core/telegram_link.dart';
+import '../core/telegram_link_service.dart';
 import 'account_switcher.dart';
 import 'chats_page.dart';
 import 'cloud_page.dart';
@@ -27,6 +29,8 @@ class _HomePageState extends State<HomePage> {
 
   int _navIndex = 0;
   int? _selectedChatId;
+  int? _focusMessageId;
+  late final Future<bool> Function(String) _linkHandler = _openTelegramLink;
 
   /// 一级页签用 PageView 承载，点选与横滑都直接跳页，选中态与内容同帧切换。
   final PageController _page = PageController();
@@ -42,7 +46,16 @@ class _HomePageState extends State<HomePage> {
   String? _lastAccountKey;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) TelegramLinks.instance.attach(_linkHandler);
+    });
+  }
+
+  @override
   void dispose() {
+    TelegramLinks.instance.detach(_linkHandler);
     _page.dispose();
     super.dispose();
   }
@@ -108,9 +121,117 @@ class _HomePageState extends State<HomePage> {
   void _openChatFromFeed(int id) {
     setState(() {
       _selectedChatId = id;
+      _focusMessageId = null;
       _navIndex = 0;
     });
     _select(0);
+  }
+
+  void _openChatFromLink(int id, int? messageId) {
+    setState(() {
+      _selectedChatId = id;
+      _focusMessageId = messageId;
+      _navIndex = 0;
+    });
+    _select(0);
+  }
+
+  void _showLinkSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<bool> _openTelegramLink(String url) async {
+    final target = parseTelegramLinkTarget(url);
+    if (target == null) return false;
+    final acc = widget.state.account;
+    if (acc == null || acc.authState != 'ready') return true;
+    if (target.isInviteLink) {
+      return _openInviteLink(acc, target.inviteHash!);
+    }
+    final route = await acc.resolveTelegramLink(target);
+    if (!mounted) return true;
+    if (route == null) {
+      _showLinkSnack('无法在应用内打开该链接：未找到频道或尚未加入');
+      return true;
+    }
+    _openChatFromLink(route.chatId, route.messageId);
+    return true;
+  }
+
+  Future<bool> _openInviteLink(TdAccount acc, String hash) async {
+    final info = await acc.inspectTelegramInvite(hash);
+    if (!mounted) return true;
+    if (info == null) {
+      _showLinkSnack('无法读取该邀请链接');
+      return true;
+    }
+    if (info.chatId != 0) {
+      final route = await acc.resolveTelegramLink(TelegramLinkTarget(chatId: info.chatId));
+      if (!mounted) return true;
+      if (route != null) {
+        _openChatFromLink(route.chatId, route.messageId);
+        return true;
+      }
+    }
+    if (info.title.isEmpty) {
+      _showLinkSnack('无法打开该邀请链接');
+      return true;
+    }
+    final memberText = info.memberCount > 0 ? ' · ${info.memberCount} 位成员' : '';
+    final chatLabel = info.isChannel ? '频道' : '群组';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.group_add_rounded),
+        title: Text('加入$chatLabel'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(info.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Text(
+              '邀请链接$memberText',
+              style: TextStyle(fontSize: 13, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              info.requiresApproval
+                  ? '该链接需要管理员审批，提交申请后需等待通过。是否提交加入申请？'
+                  : '是否加入并在 Nagigram 中打开？',
+              style: const TextStyle(fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(info.requiresApproval ? '提交申请' : '加入并打开'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return true;
+    final route = await acc.joinTelegramInvite(hash);
+    if (!mounted) return true;
+    if (route == null) {
+      final reason = acc.lastError ?? '请稍后重试';
+      if (reason.startsWith('已提交加入申请')) {
+        _showLinkSnack(reason);
+      } else {
+        _showLinkSnack('加入失败：$reason');
+      }
+      return true;
+    }
+    _openChatFromLink(route.chatId, null);
+    return true;
   }
 
   List<Widget> _buildPages(AppState state, TdAccount acc) {
@@ -121,14 +242,21 @@ class _HomePageState extends State<HomePage> {
           state: state,
           account: acc,
           selectedChatId: _selectedChatId,
+          focusMessageId: _focusMessageId,
           swipeHandle: _chatTabs,
           onSelect: (id) {
             if (id == null) {
-              setState(() => _selectedChatId = null);
+              setState(() {
+                _selectedChatId = null;
+                _focusMessageId = null;
+              });
               return;
             }
             state.core.log('select chat $id');
-            setState(() => _selectedChatId = id);
+            setState(() {
+              _selectedChatId = id;
+              _focusMessageId = null;
+            });
           },
         ),
       ),
