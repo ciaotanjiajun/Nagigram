@@ -239,7 +239,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
 
-                // 设备与扫码
+                // 设备
                 SettingsGroupCard(
                   title: '设备',
                   children: [
@@ -249,18 +249,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       showChevron: true,
                       onTap: () => _openSection(
                         DeviceSessionsPage(state: state, account: acc),
-                      ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.qr_code_scanner_rounded,
-                      title: '扫码关联桌面设备',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        DeviceSessionsPage(
-                          state: state,
-                          account: acc,
-                          autoScan: true,
-                        ),
                       ),
                     ),
                   ],

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'theme.dart';
@@ -217,6 +218,110 @@ class SlidingTabBar extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// 让 PageView 的一级页签页在切走之后保持存活，不丢已加载内容与滚动位置。
+class KeepAlivePage extends StatefulWidget {
+  const KeepAlivePage({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<KeepAlivePage> createState() => _KeepAlivePageState();
+}
+
+class _KeepAlivePageState extends State<KeepAlivePage> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
+/// 一级主页页签和页面内部横向切换之间共享的边界快照。
+///
+/// 子页签自己消费未到边界的横滑；到达首尾后再由外层切换一级页签。
+class SwipeEdgeHandle {
+  int index = 0;
+  int length = 1;
+  bool active = false;
+
+  void update({required int index, required int length, bool active = true}) {
+    this.index = index;
+    this.length = length;
+    this.active = active;
+  }
+}
+
+/// 与 Music 操控逻辑一致的底层横滑监听：不参与滚动手势竞争，只在抬手时
+/// 判定水平位移 ≥ 64、且水平明显大于垂直，向左回调 1、向右回调 -1。
+class HorizontalSwipeListener extends StatefulWidget {
+  const HorizontalSwipeListener({
+    super.key,
+    required this.child,
+    required this.onSwipe,
+    this.enabled = true,
+    this.onSwipeStart,
+    this.ignoreMouse = true,
+  });
+
+  final Widget child;
+
+  /// 左滑（下一项）传 1，右滑（上一项）传 -1。
+  final ValueChanged<int> onSwipe;
+  final bool enabled;
+
+  /// 指针落下时记录当前内部页签边界，抬手时用于判断是否由内部消费。
+  final VoidCallback? onSwipeStart;
+  final bool ignoreMouse;
+
+  @override
+  State<HorizontalSwipeListener> createState() => _HorizontalSwipeListenerState();
+}
+
+class _HorizontalSwipeListenerState extends State<HorizontalSwipeListener> {
+  int? _pointer;
+  Offset? _start;
+
+  void _onPointerDown(PointerDownEvent e) {
+    if (!widget.enabled || _pointer != null) return;
+    if (widget.ignoreMouse && e.kind == PointerDeviceKind.mouse) return;
+    _pointer = e.pointer;
+    _start = e.position;
+    widget.onSwipeStart?.call();
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    if (e.pointer != _pointer) return;
+    _pointer = null;
+    final start = _start;
+    _start = null;
+    if (!widget.enabled || start == null) return;
+    final dx = e.position.dx - start.dx;
+    final dy = e.position.dy - start.dy;
+    if (dx.abs() < 64 || dx.abs() < dy.abs() * 1.5) return;
+    widget.onSwipe(dx < 0 ? 1 : -1);
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    if (e.pointer != _pointer) return;
+    _pointer = null;
+    _start = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: widget.child,
     );
   }
 }

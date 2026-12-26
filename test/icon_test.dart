@@ -22,7 +22,9 @@ const officialWing =
     ',39.4-70.506,43.607A3.21,3.21,0,0,1,81.486,130.178Z';
 const officialPlaneCenter = (x: 114.27, y: 121.20);
 // 官方纸飞机路径相对 viewBox 圆心 (120,120) 的最远着色半径，240 坐标系单位。
-const officialMaxRadius = 77.6;
+const officialMaxRadius = 82.8;
+// 官方纸飞机外接框宽度，240 坐标系单位（对应母版 48.4% 宽）。
+const officialPlaneWidth = 129.6;
 
 class IconMetrics {
   const IconMetrics({
@@ -143,11 +145,15 @@ void main() {
       final tx = _attr(xml, 'translateX');
       final ty = _attr(xml, 'translateY');
       expect(sx, closeTo(sy, 0.0001), reason: '只允许整组等比缩放');
-      expect(sx, inInclusiveRange(0.88, 0.90));
+      // 108dp 前景层只有中央 72dp 可见，前景按 72/108 缩小后才能与母版同比例。
+      expect(sx, closeTo(0.895 * 72 / 108, 0.001));
       expect(sx * officialPlaneCenter.x + tx, closeTo(120, 0.5));
       expect(sy * officialPlaneCenter.y + ty, closeTo(120, 0.5));
       // 108dp 画布的安全区为直径 66dp 的圆，缩放后前景最远点不能超出 33dp 半径。
       expect(sx * officialMaxRadius * 108 / 240, lessThanOrEqualTo(33.0));
+      // 纸飞机占可见 72dp 图标宽度应保持母版的 48%–50%，机头不贴遮罩边缘。
+      final visibleWidthRatio = sx * officialPlaneWidth * 108 / 240 / 72;
+      expect(visibleWidthRatio, inInclusiveRange(0.48, 0.50));
       expect(xml, isNot(contains('android:rotation')));
     }
     final colors = File('android/app/src/main/res/values/colors.xml').readAsStringSync();

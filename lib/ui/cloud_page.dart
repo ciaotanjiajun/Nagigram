@@ -1,20 +1,22 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/link_text.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openWithSystem;
+import 'linkified_text.dart';
 import 'photo_preview_page.dart';
 import 'widgets.dart';
 
 /// 网盘：我的收藏 + 跨会话聚合文件 / 图片 / 视频消息，支持分页、下载并用系统程序打开。
 class CloudPage extends StatefulWidget {
-  const CloudPage({super.key, required this.account});
+  const CloudPage({super.key, required this.account, this.swipeHandle});
 
   final TdAccount account;
+  final SwipeEdgeHandle? swipeHandle;
 
   @override
   State<CloudPage> createState() => _CloudPageState();
@@ -132,41 +134,45 @@ class _CloudPageState extends State<CloudPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 18, 16, 12),
-          child: Row(
-            children: [
-              const Text('网盘', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-              const Spacer(),
-              IconButton(
-                tooltip: '刷新网盘',
-                onPressed: _loading || _loadingMore ? null : _load,
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-            ],
+    widget.swipeHandle?.update(index: _index, length: _tabs.length, active: true);
+    return HorizontalSwipeListener(
+      onSwipe: (delta) => _switchTab(_index + delta),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 18, 16, 12),
+            child: Row(
+              children: [
+                const Text('网盘', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                const Spacer(),
+                IconButton(
+                  tooltip: '刷新网盘',
+                  onPressed: _loading || _loadingMore ? null : _load,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          child: LayoutBuilder(
-            builder: (context, constraints) => Align(
-              alignment: Alignment.centerLeft,
-              child: SizedBox(
-                width: constraints.maxWidth.clamp(0, 420).toDouble(),
-                child: SlidingTabBar(
-                  tabs: [for (final t in _tabs) t.$2],
-                  index: _index,
-                  onChanged: _switchTab,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  width: constraints.maxWidth.clamp(0, 420).toDouble(),
+                  child: SlidingTabBar(
+                    tabs: [for (final t in _tabs) t.$2],
+                    index: _index,
+                    onChanged: _switchTab,
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        const Divider(height: 1),
-        Expanded(child: _buildBody(context, scheme)),
-      ],
+          const Divider(height: 1),
+          Expanded(child: _buildBody(context, scheme)),
+        ],
+      ),
     );
   }
 
@@ -295,6 +301,10 @@ class _SavedRow extends StatelessWidget {
 
   final TgMessage message;
 
+  List<TextLink> get _links => (message.isPhoto || message.isDocument || message.isVoice || message.isVideo)
+      ? message.captionLinks
+      : message.textLinks;
+
   String get _text {
     final body = message.translatableText.trim();
     if (body.isNotEmpty) return body;
@@ -325,8 +335,9 @@ class _SavedRow extends StatelessWidget {
         content: SizedBox(
           width: 440,
           child: SingleChildScrollView(
-            child: SelectableText(
+            child: LinkifiedText(
               _text,
+              links: _links,
               style: const TextStyle(fontSize: 14.5, height: 1.5),
             ),
           ),
@@ -389,8 +400,9 @@ class _SavedRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    LinkifiedText(
                       _text,
+                      links: _links,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 14, height: 1.4),
