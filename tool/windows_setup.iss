@@ -5,7 +5,7 @@
 #define AppFull "2026.12.26.1"
 #define AppVer4 "2026.12.26.1"
 #define AppExeName "Nagigram.exe"
-#define SrcDir "D:\Telegram\程序"
+#define SrcDir "D:\Nagigram\程序"
 
 [Setup]
 AppId={{A7C4E912-2026-1224-NGRM-B8E2F1A4D6C3}
@@ -16,14 +16,14 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=D:\Telegram\dist
+OutputDir=D:\Nagigram\dist
 OutputBaseFilename=Nagigram-Setup-{#AppFull}-x64
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=force
 RestartApplications=yes
 ArchitecturesInstallIn64BitMode=x64
-SetupIconFile=D:\Telegram\_setup\app_icon.ico
+SetupIconFile=D:\Nagigram\_setup\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 WizardStyle=modern
 VersionInfoVersion={#AppVer4}
