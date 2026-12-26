@@ -115,7 +115,10 @@ class AppState extends ChangeNotifier {
     final state = AppState._(core, dataDir, core.getConfig());
     state.demo = isDemo;
     state.direct = DirectConnectController(state);
-    state.updates = UpdateChecker();
+    state.updates = UpdateChecker(
+      updateDir: dataDir,
+      channel: state.config['update_channel'],
+    );
     state.updates.addListener(state._onUpdateChanged);
     core.startPolling(state._onCoreEvent);
     if (state.demo) {
@@ -154,7 +157,7 @@ class AppState extends ChangeNotifier {
     core.log(
       'boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}',
     );
-    if (!state.demo) {
+    if (!state.demo && state.updateNotifications) {
       unawaited(state.updates.check(silent: true));
     }
     return state;
@@ -500,6 +503,26 @@ class AppState extends ChangeNotifier {
       .where((e) => e.isNotEmpty)
       .toList();
   String get translateEndpoint => config['translate_endpoint'] ?? '';
+
+  /// 发消息前自动翻译：译文目标语言（默认英语）。
+  bool get translateBeforeSend => config['translate_before_send'] == 'true';
+  String get outgoingLang => config['outgoing_lang'] ?? 'en';
+
+  /// 更新渠道：正式版只接收正式 Release，测试版接收 Pre-release。
+  String get updateChannel => updates.channel;
+  bool get updateNotifications => config['update_notifications'] != 'false';
+
+  Future<void> setUpdateChannel(String value) async {
+    final next = value == updateChannelBeta
+        ? updateChannelBeta
+        : updateChannelStable;
+    if (next == updates.channel) return;
+    setSetting('update_channel', next);
+    await updates.setChannel(next);
+  }
+
+  void setUpdateNotifications(bool value) =>
+      setBoolSetting('update_notifications', value);
 
   void setSetting(String key, String value) {
     final rc = core.configSet(key, value);

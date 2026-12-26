@@ -1,0 +1,181 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter_test/flutter_test.dart';
+
+// Telegram 官方 logo（viewBox 0 0 240 240）三段路径，逐字取自官方 SVG。
+const officialFold =
+    'M81.229,128.772l14.237,39.406s1.78,3.687,3.686,3.687,30.255-29.492,'
+    '30.255-29.492l31.525-60.89L81.737,118.6Z';
+const officialTail =
+    'M100.106,138.878l-2.733,29.046s-1.144,8.9,7.754,0,17.415-15.763,'
+    '17.415-15.763';
+const officialWing =
+    'M81.486,130.178,52.2,120.636s-3.5-1.42-2.373-4.64c.232-.664.7-1.229,'
+    '2.1-2.2,6.489-4.523,120.106-45.36,120.106-45.36s3.208-1.081,5.1-.362a'
+    '2.766,2.766,0,0,1,1.885,2.055,9.357,9.357,0,0,1,.254,2.585c-.009.752'
+    '-.1,1.449-.169,2.542-.692,11.165-21.4,94.493-21.4,94.493s-1.239,4.876'
+    '-5.678,5.043A8.13,8.13,0,0,1,146.1,172.5c-8.711-7.493-38.819-27.727'
+    '-45.472-32.177a1.27,1.27,0,0,1-.546-.9c-.093-.469.417-1.05.417-1.05s'
+    '52.426-46.6,53.821-51.492c.108-.379-.3-.566-.848-.4-3.482,1.281-63.844'
+    ',39.4-70.506,43.607A3.21,3.21,0,0,1,81.486,130.178Z';
+const officialPlaneCenter = (x: 114.27, y: 121.20);
+// 官方纸飞机路径相对 viewBox 圆心 (120,120) 的最远着色半径，240 坐标系单位。
+const officialMaxRadius = 77.6;
+
+class IconMetrics {
+  const IconMetrics({
+    required this.width,
+    required this.height,
+    required this.minX,
+    required this.maxX,
+    required this.minY,
+    required this.maxY,
+    required this.backgroundPixels,
+    required this.foregroundPixels,
+  });
+
+  final int width;
+  final int height;
+  final int minX;
+  final int maxX;
+  final int minY;
+  final int maxY;
+  final int backgroundPixels;
+  final int foregroundPixels;
+
+  double get boxWidth => maxX - minX + 1;
+  double get boxHeight => maxY - minY + 1;
+  double get centerX => (minX + maxX + 1) / 2 / width;
+  double get centerY => (minY + maxY + 1) / 2 / height;
+}
+
+Future<IconMetrics> measureIcon(String path) async {
+  final bytes = File(path).readAsBytesSync();
+  final codec = await ui.instantiateImageCodec(bytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+  final imageWidth = image.width;
+  final imageHeight = image.height;
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  expect(data, isNotNull);
+  final ByteData pixels = data!;
+  var minX = imageWidth, maxX = -1, minY = imageHeight, maxY = -1;
+  var bgCount = 0, fgCount = 0;
+  for (var y = 0; y < imageHeight; y++) {
+    for (var x = 0; x < imageWidth; x++) {
+      final i = (y * imageWidth + x) * 4;
+      final r = pixels.getUint8(i);
+      final g = pixels.getUint8(i + 1);
+      final b = pixels.getUint8(i + 2);
+      final a = pixels.getUint8(i + 3);
+      if (a > 240 && r == 234 && g == 221 && b == 255) bgCount++;
+      if (a >= 250 && r == 98 && g == 91 && b == 113) fgCount++;
+      // rawRgba 是预乘透明度；只统计完全不透明的像素，避免把圆角底色的半透明抗锯齿边误判为前景。
+      if (a >= 250 &&
+          r < 200 &&
+          (r - g).abs() < 40 &&
+          (g - b).abs() < 55 &&
+          b < 220) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  image.dispose();
+  return IconMetrics(
+    width: imageWidth,
+    height: imageHeight,
+    minX: minX,
+    maxX: maxX,
+    minY: minY,
+    maxY: maxY,
+    backgroundPixels: bgCount,
+    foregroundPixels: fgCount,
+  );
+}
+
+double _attr(String xml, String name) {
+  final match = RegExp('android:$name="(-?[0-9.]+)"').firstMatch(xml);
+  expect(match, isNotNull, reason: '缺少 android:$name');
+  return double.parse(match!.group(1)!);
+}
+
+List<String> _pathDataList(String xml) => RegExp('android:pathData="([^"]+)"')
+    .allMatches(xml)
+    .map((m) => m.group(1)!)
+    .toList();
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('1024 图标纸飞机外接框最长边 48%–50% 且中心偏差不超过 0.5%', () async {
+    final metrics = await measureIcon('assets/app_icon.png');
+    expect(metrics.width, 1024);
+    expect(metrics.height, 1024);
+    expect(metrics.minX, greaterThanOrEqualTo(0));
+    expect(metrics.maxX, lessThan(1024));
+    final widthRatio = metrics.boxWidth / metrics.width;
+    final heightRatio = metrics.boxHeight / metrics.height;
+    final longestRatio = widthRatio > heightRatio ? widthRatio : heightRatio;
+    expect(widthRatio, inInclusiveRange(0.48, 0.50));
+    expect(longestRatio, inInclusiveRange(0.48, 0.50));
+    expect(heightRatio, inInclusiveRange(0.38, 0.42));
+    expect((metrics.centerX - 0.5).abs(), lessThanOrEqualTo(0.005));
+    expect((metrics.centerY - 0.5).abs(), lessThanOrEqualTo(0.005));
+    // 背景 #EADDFF 与前景主色 #625B71 保持不变。
+    expect(metrics.backgroundPixels, greaterThan(1024 * 1024 ~/ 2));
+    expect(metrics.foregroundPixels, greaterThan(1024 * 1024 ~/ 20));
+  });
+
+  test('Android 自适应前景与单色层保留官方路径、等比缩放和相对位置', () {
+    const dir = 'android/app/src/main/res/drawable';
+    for (final file in ['ic_launcher_foreground.xml', 'ic_launcher_monochrome.xml']) {
+      final xml = File('$dir/$file').readAsStringSync();
+      expect(xml, contains('android:viewportWidth="240"'));
+      expect(xml, contains('android:viewportHeight="240"'));
+      expect(_pathDataList(xml), [officialFold, officialTail, officialWing]);
+      final sx = _attr(xml, 'scaleX');
+      final sy = _attr(xml, 'scaleY');
+      final tx = _attr(xml, 'translateX');
+      final ty = _attr(xml, 'translateY');
+      expect(sx, closeTo(sy, 0.0001), reason: '只允许整组等比缩放');
+      expect(sx, inInclusiveRange(0.88, 0.90));
+      expect(sx * officialPlaneCenter.x + tx, closeTo(120, 0.5));
+      expect(sy * officialPlaneCenter.y + ty, closeTo(120, 0.5));
+      // 108dp 画布的安全区为直径 66dp 的圆，缩放后前景最远点不能超出 33dp 半径。
+      expect(sx * officialMaxRadius * 108 / 240, lessThanOrEqualTo(33.0));
+      expect(xml, isNot(contains('android:rotation')));
+    }
+    final colors = File('android/app/src/main/res/values/colors.xml').readAsStringSync();
+    expect(colors, contains('#FFEADDFF'));
+    expect(colors, contains('#FF625B71'));
+  });
+
+  test('Android 传统图标、Windows 图标与打包源母版已同步导出', () async {
+    const densities = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192};
+    for (final entry in densities.entries) {
+      final icon = File('android/app/src/main/res/mipmap-${entry.key}/ic_launcher.png');
+      final round = File('android/app/src/main/res/mipmap-${entry.key}/ic_launcher_round.png');
+      expect(icon.existsSync(), isTrue);
+      expect(round.existsSync(), isTrue);
+      final bytes = icon.readAsBytesSync();
+      expect(bytes.length, greaterThan(0));
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      expect(frame.image.width, entry.value);
+      expect(frame.image.height, entry.value);
+      frame.image.dispose();
+    }
+    final legacy = await measureIcon('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png');
+    expect((legacy.centerX - 0.5).abs(), lessThanOrEqualTo(0.015));
+    expect((legacy.centerY - 0.5).abs(), lessThanOrEqualTo(0.015));
+    final ico = File('windows/runner/resources/app_icon.ico');
+    expect(ico.existsSync(), isTrue);
+    expect(ico.readAsBytesSync().sublist(0, 4), [0, 0, 1, 0]);
+    expect(File('../_setup/build/icon_master/icon_master.png').existsSync(), isTrue);
+  });
+}

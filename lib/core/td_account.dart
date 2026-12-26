@@ -1080,6 +1080,81 @@ class TdAccount extends ChangeNotifier {
     );
   }
 
+  /// 我的收藏：读取 Telegram 收藏夹（Saved Messages）里的消息。
+  /// 演示模式取「收藏夹」会话；真实模式按自己的用户 id 作为收藏夹 chat_id 调 searchChatMessages。
+  Future<MediaSlice> fetchSavedMessages({
+    String offset = '',
+    int limit = 40,
+  }) async {
+    if (demo) {
+      final saved = chats.values.where(
+        (c) => c.id == 5 || c.title == '收藏夹' || c.title == 'Saved Messages',
+      );
+      final all = <TgMessage>[];
+      if (saved.isNotEmpty) {
+        final id = saved.first.id;
+        all.addAll(messagesOf(id));
+      }
+      all.sort((a, b) => b.date.compareTo(a.date));
+      final start = int.tryParse(offset) ?? 0;
+      if (start >= all.length) {
+        return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+      }
+      final end = (start + limit).clamp(0, all.length);
+      return MediaSlice(
+        messages: all.sublist(start, end),
+        nextOffset: end < all.length ? '$end' : '',
+        hasMore: end < all.length,
+      );
+    }
+
+    var uid = meId;
+    if (uid <= 0) {
+      final me = await invokeChecked('getMe', null, const Duration(seconds: 15));
+      uid = _int(me['id']);
+      if (uid > 0) meId = uid;
+    }
+    if (uid <= 0) throw Exception('无法读取收藏夹');
+    final fromId = int.tryParse(offset) ?? 0;
+    final res = await invokeChecked('searchChatMessages', {
+      'chat_id': uid,
+      'query': '',
+      'from_message_id': fromId,
+      'offset': fromId > 0 ? 1 : 0,
+      'limit': limit,
+      'filter': {'@type': 'searchMessagesFilterEmpty'},
+      'message_thread_id': 0,
+    }, const Duration(seconds: 30));
+
+    final out = <TgMessage>[];
+    final seen = <String>{};
+    final rawList = res['messages'];
+    if (rawList is List) {
+      for (final raw in rawList) {
+        if (raw is! Map) continue;
+        final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+        if (m.id == 0) continue;
+        if (m.chatId <= 0) m.chatId = uid;
+        if (!seen.add('${m.chatId}:${m.id}')) continue;
+        final hasContent = m.translatableText.trim().isNotEmpty ||
+            m.isPhoto ||
+            m.isDocument ||
+            m.isVideo ||
+            m.isVoice ||
+            m.isSticker;
+        if (!hasContent) continue;
+        out.add(m);
+      }
+    }
+    final oldestId = out.isEmpty ? 0 : out.last.id;
+    final hasMore = rawList is List && rawList.length >= limit && oldestId > 0;
+    return MediaSlice(
+      messages: out,
+      nextOffset: hasMore ? '$oldestId' : '',
+      hasMore: hasMore,
+    );
+  }
+
   // ─────────────── channel timeline ───────────────
 
   /// 聚合已加入频道的最近帖子，按时间倒序（首页，一次性加载）。
@@ -1437,6 +1512,8 @@ class TdAccount extends ChangeNotifier {
       TgChat(id: 5, title: '收藏夹', type: 'private', order: 1000),
       [
         TgMessage(id: 501, chatId: 5, isOutgoing: true, date: now - 259200, text: 'Saved Messages：把想收藏的链接先丢到这里。'),
+        TgMessage(id: 502, chatId: 5, isOutgoing: true, date: now - 172800, text: '项目仓库：https://github.com/ciaotanjiajun/Nagigram'),
+        TgMessage(id: 503, chatId: 5, isOutgoing: true, date: now - 86400, text: 'Rust + Flutter 桌面开发实践：Rust 负责核心逻辑，Flutter 负责界面。'),
       ],
     );
     if (loginPreview) {

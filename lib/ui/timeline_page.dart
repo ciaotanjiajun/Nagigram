@@ -267,6 +267,19 @@ class _TimelineCardState extends State<_TimelineCard> {
   String? _translation;
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    final m = widget.post.message;
+    if (widget.state.autoTranslate &&
+        !m.isOutgoing &&
+        m.translatableText.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _translate();
+      });
+    }
+  }
+
   Future<void> _translate() async {
     final m = widget.post.message;
     if (_translating || m.translatableText.trim().isEmpty) return;

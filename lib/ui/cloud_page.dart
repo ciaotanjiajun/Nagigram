@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/models.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openWithSystem;
 import 'widgets.dart';
 
-/// 网盘：跨会话聚合文件 / 图片 / 视频消息，支持分页、下载并用系统程序打开。
+/// 网盘：我的收藏 + 跨会话聚合文件 / 图片 / 视频消息，支持分页、下载并用系统程序打开。
 class CloudPage extends StatefulWidget {
   const CloudPage({super.key, required this.account});
 
@@ -20,6 +21,7 @@ class CloudPage extends StatefulWidget {
 
 class _CloudPageState extends State<CloudPage> {
   static const _tabs = <(String, String)>[
+    ('saved', '收藏'),
     ('searchMessagesFilterDocument', '文件'),
     ('searchMessagesFilterPhoto', '图片'),
     ('searchMessagesFilterVideo', '视频'),
@@ -49,6 +51,17 @@ class _CloudPageState extends State<CloudPage> {
 
   String get _filter => _tabs[_index].$1;
 
+  Future<MediaSlice> _fetch(
+    String filter, {
+    String offset = '',
+    int limit = 40,
+  }) {
+    if (filter == 'saved') {
+      return widget.account.fetchSavedMessages(offset: offset, limit: limit);
+    }
+    return widget.account.searchMedia(filter, offset: offset, limit: limit);
+  }
+
   Future<void> _load() async {
     final req = ++_requestId;
     final filter = _filter;
@@ -62,7 +75,7 @@ class _CloudPageState extends State<CloudPage> {
     _nextOffset = '';
     _hasMore = false;
     try {
-      final slice = await widget.account.searchMedia(filter, limit: 40);
+      final slice = await _fetch(filter, limit: 40);
       if (!mounted || req != _requestId) return;
       final list = <TgMessage>[];
       for (final m in slice.messages) {
@@ -90,7 +103,7 @@ class _CloudPageState extends State<CloudPage> {
     final offset = _nextOffset;
     setState(() => _loadingMore = true);
     try {
-      final slice = await widget.account.searchMedia(filter, offset: offset, limit: 40);
+      final slice = await _fetch(filter, offset: offset, limit: 40);
       if (!mounted || req != _requestId) return;
       setState(() {
         for (final m in slice.messages) {
@@ -140,7 +153,7 @@ class _CloudPageState extends State<CloudPage> {
             builder: (context, constraints) => Align(
               alignment: Alignment.centerLeft,
               child: SizedBox(
-                width: constraints.maxWidth.clamp(0, 360).toDouble(),
+                width: constraints.maxWidth.clamp(0, 420).toDouble(),
                 child: SlidingTabBar(
                   tabs: [for (final t in _tabs) t.$2],
                   index: _index,
@@ -179,15 +192,20 @@ class _CloudPageState extends State<CloudPage> {
     }
     if (_items.isEmpty) {
       final emptyLabel = switch (_index) {
-        0 => '暂无文件',
-        1 => '暂无图片',
+        0 => '暂无收藏',
+        1 => '暂无文件',
+        2 => '暂无图片',
         _ => '暂无视频',
       };
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.cloud_outlined, size: 44, color: scheme.outline),
+            Icon(
+              _index == 0 ? Icons.bookmark_border_rounded : Icons.cloud_outlined,
+              size: 44,
+              color: scheme.outline,
+            ),
             const SizedBox(height: 12),
             Text(emptyLabel, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
           ],
@@ -217,8 +235,16 @@ class _CloudPageState extends State<CloudPage> {
               );
             }
             final m = _items[i];
-            final chatTitle = widget.account.chats[m.chatId]?.title ?? '未知会话';
-            if (_index == 1) {
+            final chatTitle = _index == 0
+                ? '我的收藏'
+                : (widget.account.chats[m.chatId]?.title ?? '未知会话');
+            if (_index == 0) {
+              return _SavedRow(
+                key: ValueKey('saved-${m.chatId}-${m.id}'),
+                message: m,
+              );
+            }
+            if (_index == 2) {
               return _PhotoRow(
                 key: ValueKey('${m.chatId}-${m.id}'),
                 message: m,
@@ -231,7 +257,7 @@ class _CloudPageState extends State<CloudPage> {
               message: m,
               chatTitle: chatTitle,
               account: widget.account,
-              videoMode: _index == 2,
+              videoMode: _index == 3,
             );
           },
         ),
@@ -261,6 +287,130 @@ IconData _fileIcon(String name) {
   if (const {'apk', 'exe', 'dmg', 'deb', 'msi'}.contains(ext)) return Icons.install_desktop_outlined;
   if (const {'txt', 'md', 'json', 'xml', 'yaml', 'yml', 'log'}.contains(ext)) return Icons.article_outlined;
   return Icons.insert_drive_file_outlined;
+}
+
+class _SavedRow extends StatelessWidget {
+  const _SavedRow({super.key, required this.message});
+
+  final TgMessage message;
+
+  String get _text {
+    final body = message.translatableText.trim();
+    if (body.isNotEmpty) return body;
+    if (message.isPhoto) return '图片';
+    if (message.isVideo) {
+      return message.videoName.trim().isEmpty ? '视频' : message.videoName.trim();
+    }
+    if (message.isDocument) {
+      return message.docName.trim().isEmpty ? '文件' : message.docName.trim();
+    }
+    if (message.isVoice) return '语音消息';
+    if (message.isSticker) return '贴纸';
+    return '消息';
+  }
+
+  Future<void> _open(BuildContext context) async {
+    final scheme = Theme.of(context).colorScheme;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(Icons.bookmark_rounded, size: 20, color: scheme.primary),
+            const SizedBox(width: 8),
+            const Text('我的收藏'),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              _text,
+              style: const TextStyle(fontSize: 14.5, height: 1.5),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: _text));
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已复制收藏内容')),
+                );
+              }
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('复制'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _open(context),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.7),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.bookmark_outline_rounded,
+                  size: 20,
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _text,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14, height: 1.4),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      formatChatListTime(message.date),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _MediaRow extends StatefulWidget {
