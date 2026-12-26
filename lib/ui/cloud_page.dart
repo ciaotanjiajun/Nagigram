@@ -41,6 +41,43 @@ class _CloudPageState extends State<CloudPage> {
   bool _loadingMore = false;
   String? _error;
   int _requestId = 0;
+  bool _savedSearchOpen = false;
+  String _savedQuery = '';
+  String _savedTag = '';
+
+  static String _textOf(TgMessage m) {
+    final body = m.translatableText.trim();
+    if (body.isNotEmpty) return body;
+    if (m.isVideo) {
+      final name = m.videoName.trim();
+      if (name.isNotEmpty) return name;
+    }
+    if (m.isDocument) {
+      final name = m.docName.trim();
+      if (name.isNotEmpty) return name;
+    }
+    if (m.isPhoto) return '图片';
+    if (m.isVoice) return '语音消息';
+    if (m.isSticker) return '贴纸';
+    if (m.webPageTitle.trim().isNotEmpty) return m.webPageTitle.trim();
+    if (m.webPageDescription.trim().isNotEmpty) return m.webPageDescription.trim();
+    if (m.hasWebPage) return m.webPageLabel;
+    return '消息';
+  }
+
+  bool _matchesSaved(TgMessage m) {
+    final text = _textOf(m);
+    if (_savedTag.isNotEmpty) {
+      final lower = text.toLowerCase();
+      if (!lower.contains('#${_savedTag.toLowerCase()}')) return false;
+    }
+    if (_savedQuery.isNotEmpty) {
+      final lower = text.toLowerCase();
+      final q = _savedQuery.toLowerCase();
+      if (!lower.contains(q) && !lower.contains('#$q')) return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
@@ -129,8 +166,26 @@ class _CloudPageState extends State<CloudPage> {
 
   void _switchTab(int i) {
     if (i == _index || i < 0 || i >= _tabs.length) return;
-    setState(() => _index = i);
+    setState(() {
+      _index = i;
+      _savedSearchOpen = false;
+      _savedQuery = '';
+      _savedTag = '';
+    });
     _load();
+  }
+
+  void _toggleSavedSearch() {
+    setState(() {
+      _savedSearchOpen = !_savedSearchOpen;
+      if (!_savedSearchOpen) _savedQuery = '';
+    });
+  }
+
+  void _selectSavedTag(String tag) {
+    setState(() {
+      _savedTag = _savedTag == tag ? '' : tag;
+    });
   }
 
   @override
@@ -171,6 +226,62 @@ class _CloudPageState extends State<CloudPage> {
               ),
             ),
           ),
+          if (_index == 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        _savedTag.isNotEmpty
+                            ? '我的收藏 · 话题 #$_savedTag'
+                            : '我的收藏 · 共 ${_items.length} 条',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if (_savedTag.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: '清除话题筛选',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                          onPressed: () => setState(() => _savedTag = ''),
+                          icon: Icon(Icons.close_rounded, size: 16, color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                      const Spacer(),
+                      IconButton(
+                        tooltip: _savedSearchOpen ? '关闭搜索' : '搜索收藏',
+                        onPressed: _toggleSavedSearch,
+                        icon: Icon(_savedSearchOpen ? Icons.close_rounded : Icons.search_rounded),
+                      ),
+                    ],
+                  ),
+                  if (_savedSearchOpen)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, right: 4),
+                      child: TextField(
+                        key: const ValueKey('saved-search-field'),
+                        autofocus: true,
+                        onChanged: (v) => setState(() => _savedQuery = v.trim()),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '搜索收藏内容或 #话题',
+                          prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           const Divider(height: 1),
           Expanded(
             child: AnimatedSwitcher(
@@ -206,6 +317,107 @@ class _CloudPageState extends State<CloudPage> {
     );
   }
 
+  Widget _buildSavedTimeline(BuildContext context, ColorScheme scheme) {
+    final filtered = _items.where(_matchesSaved).toList();
+    if (filtered.isEmpty) {
+      final hasFilter = _savedQuery.isNotEmpty || _savedTag.isNotEmpty;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(hasFilter ? Icons.search_off_rounded : Icons.bookmark_border_rounded, size: 44, color: scheme.outline),
+            const SizedBox(height: 12),
+            Text(
+              hasFilter ? '没有匹配的收藏' : '暂无收藏',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface),
+            ),
+            if (hasFilter) ...[
+              const SizedBox(height: 6),
+              Text(
+                '已加载 ${_items.length} 条收藏，可继续加载更多或清除筛选',
+                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final entries = <Object>[];
+    var lastDay = '';
+    for (final m in filtered) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(m.date * 1000);
+      final day = '${dt.year}-${dt.month}-${dt.day}';
+      if (day != lastDay) {
+        lastDay = day;
+        entries.add(DateTime(dt.year, dt.month, dt.day));
+      }
+      entries.add(m);
+    }
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: ListView.builder(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+          itemCount: entries.length + (_hasMore ? 1 : 0),
+          itemBuilder: (context, i) {
+            if (i >= entries.length) {
+              return Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 8),
+                child: Center(
+                  child: OutlinedButton.icon(
+                    onPressed: _loadingMore ? null : _loadMore,
+                    icon: _loadingMore
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.expand_more_rounded, size: 18),
+                    label: Text(_loadingMore ? '正在加载…' : '加载更多'),
+                  ),
+                ),
+              );
+            }
+            final entry = entries[i];
+            if (entry is DateTime) {
+              return Padding(
+                padding: const EdgeInsets.only(top: 12, bottom: 10),
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${entry.year}年${entry.month}月${entry.day}日',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+            final m = entry as TgMessage;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: _SavedRow(
+                  key: ValueKey('saved-${m.chatId}-${m.id}'),
+                  message: m,
+                  account: widget.account,
+                  onHashtag: _selectSavedTag,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildBody(BuildContext context, ColorScheme scheme) {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
@@ -227,6 +439,7 @@ class _CloudPageState extends State<CloudPage> {
         ),
       );
     }
+    if (_index == 0) return _buildSavedTimeline(context, scheme);
     if (_items.isEmpty) {
       final emptyLabel = switch (_index) {
         0 => '暂无收藏',
@@ -328,10 +541,11 @@ IconData _fileIcon(String name) {
 }
 
 class _SavedRow extends StatefulWidget {
-  const _SavedRow({super.key, required this.message, required this.account});
+  const _SavedRow({super.key, required this.message, required this.account, this.onHashtag});
 
   final TgMessage message;
   final TdAccount account;
+  final ValueChanged<String>? onHashtag;
 
   @override
   State<_SavedRow> createState() => _SavedRowState();
@@ -374,9 +588,7 @@ class _SavedRowState extends State<_SavedRow> {
     return body.contains(m.webPageUrl.trim()) || (label.isNotEmpty && body.contains(label));
   }
 
-  bool get _showWebPageChip => m.hasWebPage && !_bodyMentionsWebPage;
-
-List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
+  List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
 
   /// 收藏详情里需要列出的全部链接：链接预览优先，其后是正文与说明里解析出的链接。
   List<({String label, String url})> get _allLinks {
@@ -402,36 +614,16 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
     return links.isEmpty ? '' : links.first.url;
   }
 
-  /// 兼容旧字段名：任何一条消息只要带正文链接或链接预览，都提供直接打开入口。
-  bool get _showLinkDetailButton => _resolvedLinks.isNotEmpty || m.hasWebPage;
-
-  Future<void> _openPrimaryLink() async {
-    final url = _primaryLink;
-    if (url.isEmpty) return;
-    await openLinkUrl(url);
-  }
-
-  IconData get _leadingIcon {
-    if (m.isPhoto) return Icons.image_outlined;
-    if (m.isVideo) return Icons.movie_outlined;
-    if (m.isVoice) return Icons.mic_none_rounded;
-    if (m.isSticker) return Icons.emoji_emotions_outlined;
-    if (m.isDocument) {
-      final name = m.docName.trim().isNotEmpty ? m.docName.trim() : _text;
-      return _fileIcon(name);
+  Future<bool> _openLinkOrHashtag(String url, {BuildContext? dialogContext}) async {
+    final tag = hashtagFromUrl(url);
+    if (tag.isNotEmpty) {
+      if (dialogContext != null && Navigator.of(dialogContext).canPop()) {
+        Navigator.pop(dialogContext);
+      }
+      widget.onHashtag?.call(tag);
+      return true;
     }
-    return Icons.bookmark_outline_rounded;
-  }
-
-  IconData get _trailingIcon {
-    if (m.isPhoto || m.isSticker) return Icons.visibility_outlined;
-    if (m.isVideo || m.isVoice) return Icons.play_circle_outline_rounded;
-    if (m.isDocument) {
-      final local = m.docPath.isNotEmpty && File(m.docPath).existsSync();
-      return local ? Icons.open_in_new_rounded : Icons.download_rounded;
-    }
-    if (_primaryLink.isNotEmpty) return Icons.open_in_new_rounded;
-    return Icons.chevron_right_rounded;
+    return openLinkUrl(url);
   }
 
   void _snack(String text) {
@@ -445,6 +637,7 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
     required String? Function() errorOf,
     required String fallbackError,
     bool video = false,
+    Future<String?> Function()? prepareVideo,
   }) async {
     if (_busy) return;
     final local = pathOf();
@@ -458,6 +651,16 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
     }
     setState(() => _busy = true);
     try {
+      if (video && prepareVideo != null) {
+        final target = await prepareVideo();
+        if (!mounted) return;
+        if (target != null && target.isNotEmpty) {
+          openVideoWithSystem(target);
+        } else {
+          _snack('视频加载失败：${errorOf() ?? fallbackError}');
+        }
+        return;
+      }
       await download();
       if (!mounted) return;
       final next = pathOf();
@@ -471,7 +674,7 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
         _snack('下载失败：${errorOf() ?? fallbackError}');
       }
     } catch (e) {
-      if (mounted) _snack('下载失败：${e.toString().replaceFirst('Exception: ', '')}');
+      if (mounted) _snack('加载失败：${e.toString().replaceFirst('Exception: ', '')}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -520,6 +723,7 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
       await _openMedia(
         pathOf: () => m.videoPath,
         download: () => acc.downloadVideo(m),
+        prepareVideo: () => acc.prepareVideoPlayback(m),
         errorOf: () => m.videoError,
         fallbackError: '未完成',
         video: true,
@@ -569,6 +773,7 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
                     _text,
                     links: _links,
                     style: const TextStyle(fontSize: 14.5, height: 1.5),
+                    opener: (url) => _openLinkOrHashtag(url, dialogContext: ctx),
                   ),
                   if (m.hasWebPage && !_bodyMentionsWebPage) ...[
                     const SizedBox(height: 10),
@@ -593,7 +798,7 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
                           child: OutlinedButton.icon(
                             onPressed: () async {
                               Navigator.pop(ctx);
-                              await openLinkUrl(link.url);
+                              await _openLinkOrHashtag(link.url);
                             },
                             icon: Icon(
                               parseTelegramLinkTarget(link.url) != null
@@ -635,7 +840,7 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
               FilledButton.icon(
                 onPressed: () async {
                   Navigator.pop(ctx);
-                  await openLinkUrl(primary);
+                  await _openLinkOrHashtag(primary);
                 },
                 icon: Icon(telegramPrimary ? Icons.open_in_new_rounded : Icons.link_rounded, size: 17),
                 label: Text(telegramPrimary ? '在应用内打开' : '打开链接'),
@@ -649,82 +854,64 @@ List<TextLink> get _resolvedLinks => resolveLinks(_text, _links);
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: _busy ? null : _open,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 11, 8, 11),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer.withValues(alpha: 0.7),
-                  shape: BoxShape.circle,
+    final fg = scheme.onPrimaryContainer;
+    final viewWidth = MediaQuery.sizeOf(context).width;
+    final maxBubble = viewWidth > 700 ? 560.0 : viewWidth * 0.84;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxBubble),
+      child: Material(
+        color: scheme.primaryContainer,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(18),
+            topRight: Radius.circular(18),
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(5),
+          ),
+          side: BorderSide(color: scheme.primary.withValues(alpha: 0.16)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _busy ? null : _open,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(13, 10, 11, 7),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LinkifiedText(
+                  _text,
+                  links: _links,
+                  style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                  opener: (url) => _openLinkOrHashtag(url),
                 ),
-                child: Icon(
-                  _leadingIcon,
-                  size: 20,
-                  color: scheme.onPrimaryContainer,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                const SizedBox(height: 5),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    LinkifiedText(
-                      _text,
-                      links: _links,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 14, height: 1.4),
-                    ),
-                    if (_showWebPageChip) ...[
-                      const SizedBox(height: 2),
-                      WebPageLinkCard(message: m, compact: true),
+                    if (_busy) ...[
+                      SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(strokeWidth: 1.8, color: fg.withValues(alpha: 0.7)),
+                      ),
+                      const SizedBox(width: 6),
                     ],
-                    const SizedBox(height: 4),
                     Text(
-                      formatChatListTime(m.date),
+                      formatTimeHm(m.date),
                       style: TextStyle(
-                        fontSize: 11.5,
-                        color: scheme.onSurfaceVariant,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                        color: fg.withValues(alpha: 0.68),
                       ),
                     ),
+                    const SizedBox(width: 3),
+                    Icon(Icons.check_rounded, size: 13, color: fg.withValues(alpha: 0.72)),
                   ],
                 ),
-              ),
-              const SizedBox(width: 4),
-              if (_busy)
-                const Padding(
-                  padding: EdgeInsets.all(10),
-                  child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2)),
-                )
-              else if (_showLinkDetailButton)
-                IconButton(
-                  tooltip: parseTelegramLinkTarget(_primaryLink) != null
-                      ? '在应用内打开链接'
-                      : '打开链接',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-                  onPressed: _openPrimaryLink,
-                  icon: Icon(Icons.open_in_new_rounded, size: 19, color: scheme.primary),
-                )
-              else
-                Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Icon(_trailingIcon, size: 20, color: scheme.onSurfaceVariant),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -769,22 +956,25 @@ class _MediaRowState extends State<_MediaRow> {
     setState(() => _busy = true);
     try {
       if (widget.videoMode) {
-        await widget.account.downloadVideo(m);
-      } else {
-        await widget.account.downloadDocument(m);
+        final target = await widget.account.prepareVideoPlayback(m);
+        if (!mounted) return;
+        if (target != null && target.isNotEmpty) {
+          openVideoWithSystem(target);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('视频加载失败：${m.videoError ?? '未完成'}')),
+          );
+        }
+        return;
       }
+      await widget.account.downloadDocument(m);
       if (!mounted) return;
       final path = _localPath;
       if (path.isNotEmpty && File(path).existsSync()) {
-        if (widget.videoMode) {
-          openVideoWithSystem(path);
-        } else {
-          openWithSystem(path);
-        }
+        openWithSystem(path);
       } else {
-        final err = widget.videoMode ? m.videoError : m.docError;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('下载失败：${err ?? '未完成'}')),
+          SnackBar(content: Text('下载失败：${m.docError ?? '未完成'}')),
         );
       }
     } finally {

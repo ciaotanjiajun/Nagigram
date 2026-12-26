@@ -39,6 +39,7 @@ class CircleAvatarName extends StatelessWidget {
               width: size,
               height: size,
               fit: BoxFit.cover,
+              gaplessPlayback: true,
               errorBuilder: (context, error, stack) => fallback,
             )
           : fallback,

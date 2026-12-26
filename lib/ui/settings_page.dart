@@ -5,13 +5,13 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
-import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
 import 'brand_mark.dart';
 import 'device_sessions_page.dart';
+import 'management_pages.dart';
 import 'privacy_page.dart';
 import 'settings_sections.dart';
 import 'settings_widgets.dart';
@@ -48,6 +48,13 @@ class _SettingsPageState extends State<SettingsPage> {
       default:
         return '跟随系统';
     }
+  }
+
+  String _autoDeleteLabel(AppState state) {
+    final seconds = int.tryParse(state.config['auto_delete_seconds'] ?? '0') ?? 0;
+    if (seconds <= 0) return '关闭';
+    final days = seconds ~/ 86400;
+    return '$days 天';
   }
 
   String _connLabel(String s) {
@@ -122,6 +129,12 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!ok) _snack('无法打开系统默认打开设置');
   }
 
+  Future<void> _openTelegramSupport() async {
+    final ok = await openExternalUrl('https://telegram.org/support');
+    if (!mounted) return;
+    if (!ok) _snack('无法打开 Telegram 客服页面');
+  }
+
   Future<void> _handleUpdateTap(UpdateChecker u) async {
     if (u.busy) return;
     // 与 Music 一致：发现新版本后再点一次就直接下载安装，不再弹确认框。
@@ -157,13 +170,6 @@ class _SettingsPageState extends State<SettingsPage> {
       unawaited(acc.downloadMeAvatar());
     }
     final compact = MediaQuery.sizeOf(context).width < 600;
-    // 手机号统一脱敏后再展示，避免在设置页与账号弹窗暴露完整号码。
-    final accountMeta = [
-      if (acc.mePhone.isNotEmpty) maskPhone(acc.mePhone),
-      _connLabel(acc.connectionState),
-      if (acc.chatCountLabel.isNotEmpty) acc.chatCountLabel,
-    ].join(' · ');
-
     return ListView(
       padding: EdgeInsets.symmetric(
         vertical: compact ? 16 : 26,
@@ -178,7 +184,7 @@ class _SettingsPageState extends State<SettingsPage> {
               children: [
                 Row(
                   children: [
-                    const BrandMark(size: 28),
+                    const BrandMark(size: 28, circle: true),
                     const SizedBox(width: 8),
                     const Text(
                       'Nagigram',
@@ -207,7 +213,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         imagePath: acc.mePhotoPath,
                       ),
                       title: acc.meName.isEmpty ? '未获取到账号信息' : acc.meName,
-                      subtitle: accountMeta,
+                      trailingText: _connLabel(acc.connectionState),
                       showChevron: true,
                       onTap: () => showAccountSwitcher(context, state),
                     ),
@@ -261,13 +267,81 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: () =>
                           _openSection(AdblockSettingsPage(state: state)),
                     ),
+                  ],
+                ),
+
+                // 消息与隐私
+                SettingsGroupCard(
+                  title: '消息与隐私',
+                  children: [
+                    SettingsRow(
+                      icon: Icons.auto_delete_outlined,
+                      title: '自动删除消息',
+                      trailingText: _autoDeleteLabel(state),
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        AutoDeleteSettingsPage(state: state, account: acc),
+                      ),
+                    ),
                     SettingsRow(
                       icon: Icons.privacy_tip_rounded,
-                      title: '隐私检测',
+                      title: '隐私与安全',
                       showChevron: true,
                       onTap: () => _openSection(
                         PrivacyPage(state: state, account: acc),
                       ),
+                    ),
+                    SettingsRow(
+                      icon: Icons.phone_in_talk_outlined,
+                      title: '最近通话',
+                      trailingText: '暂无记录',
+                      showChevron: true,
+                      onTap: () => _openSection(const RecentCallsPage()),
+                    ),
+                    SettingsRow(
+                      icon: Icons.support_agent_rounded,
+                      title: 'Telegram 客服',
+                      showChevron: true,
+                      onTap: _openTelegramSupport,
+                    ),
+                  ],
+                ),
+
+                // 通知与存储
+                SettingsGroupCard(
+                  title: '通知与存储',
+                  children: [
+                    SettingsRow(
+                      icon: Icons.notifications_active_outlined,
+                      title: '通知管理',
+                      trailingText: state.notificationsEnabled ? '已开启' : '已关闭',
+                      showChevron: true,
+                      onTap: () => _openSection(NotificationSettingsPage(state: state)),
+                    ),
+                    SettingsRow(
+                      icon: Icons.download_rounded,
+                      title: '下载管理',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        DownloadManagerPage(state: state, account: acc),
+                      ),
+                    ),
+                    SettingsRow(
+                      icon: Icons.sd_storage_outlined,
+                      title: '存储空间管理',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        StorageManagerPage(state: state, account: acc),
+                      ),
+                    ),
+                    SettingsRow(
+                      icon: Icons.bolt_rounded,
+                      title: '下载加速',
+                      trailing: Switch(
+                        value: state.downloadAcceleration,
+                        onChanged: state.setDownloadAcceleration,
+                      ),
+                      onTap: () => state.setDownloadAcceleration(!state.downloadAcceleration),
                     ),
                   ],
                 ),
@@ -276,10 +350,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 SettingsGroupCard(
                   title: '关于与更新',
                   children: [
-                    const SettingsRow(
+                    SettingsRow(
                       icon: Icons.send_rounded,
                       title: 'Nagigram',
-                      subtitle: '版本 ${AppVersion.display}',
+                      trailingText: '版本 ${AppVersion.display}',
                     ),
                     SettingsRow(
                       icon: Icons.swap_horiz_rounded,
@@ -386,7 +460,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       SettingsRow(
                         icon: Icons.link_rounded,
                         title: '默认打开链接',
-                        subtitle: '在系统设置中让 t.me 链接使用 Nagigram 打开',
                         trailingText: '系统设置',
                         showChevron: true,
                         onTap: _openLinkDefaults,

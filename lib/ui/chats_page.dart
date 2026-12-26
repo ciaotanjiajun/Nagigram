@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/models.dart';
+import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
+import '../core/telegram_link_service.dart';
+import 'adaptive_layout.dart';
 import 'chat_view.dart';
 import 'widgets.dart';
 
@@ -63,6 +66,199 @@ class _ChatsPageState extends State<ChatsPage> {
     setState(() => _filter = next);
   }
 
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<String?> _promptText({required String title, required String hint}) async {
+    final ctrl = TextEditingController();
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          decoration: InputDecoration(hintText: hint),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('确定')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    return (result == null || result.isEmpty) ? null : result;
+  }
+
+  void _openCreatedChat(int id) {
+    widget.account.openChat(id);
+    widget.onSelect(id);
+  }
+
+  Future<void> _addFriend(TdAccount acc) async {
+    final username = await _promptText(title: '加好友', hint: '@用户名或 t.me 链接');
+    if (username == null) return;
+    final id = await acc.searchPublicChatByUsername(username);
+    if (!mounted) return;
+    if (id == null) {
+      _snack(acc.lastError ?? '未找到该用户');
+    } else {
+      _openCreatedChat(id);
+    }
+  }
+
+  Future<void> _createChat(TdAccount acc, {required bool channel}) async {
+    final title = await _promptText(title: channel ? '新建频道' : '新建群组', hint: channel ? '频道名称' : '群组名称');
+    if (title == null) return;
+    final id = await acc.createGroupOrChannel(title, isChannel: channel);
+    if (!mounted) return;
+    if (id == null) {
+      _snack(acc.lastError ?? '创建失败');
+    } else {
+      _openCreatedChat(id);
+    }
+  }
+
+  Future<void> _createSecretChat(TdAccount acc) async {
+    final username = await _promptText(title: '新建私密聊天', hint: '对方用户名 @username');
+    if (username == null) return;
+    final id = await acc.createSecretChatWithUsername(username);
+    if (!mounted) return;
+    if (id == null) {
+      _snack(acc.lastError ?? '创建私密聊天失败');
+    } else {
+      _openCreatedChat(id);
+    }
+  }
+
+  Future<void> _editChatList(TdAccount acc) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        child: SizedBox(
+          width: 420,
+          height: 520,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('编辑会话列表', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
+                    IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded)),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: AnimatedBuilder(
+                  animation: acc,
+                  builder: (context, _) {
+                    final all = acc.sortedChats(query: '', filter: 'all');
+                    if (all.isEmpty) {
+                      return const Center(child: Text('暂无会话', style: TextStyle(fontSize: 15)));
+                    }
+                    return ListView.builder(
+                      itemCount: all.length,
+                      itemBuilder: (context, i) {
+                        final chat = all[i];
+                        return CheckboxListTile(
+                          value: chat.pinned,
+                          title: Text(chat.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          secondary: CircleAvatarName(name: chat.title, size: 36, imagePath: chat.photoPath),
+                          onChanged: (v) async {
+                            try {
+                              await acc.toggleChatPinned(chat.id, v ?? false);
+                            } catch (e) {
+                              if (mounted) _snack('置顶状态修改失败：${e.toString().replaceFirst('Exception: ', '')}');
+                            }
+                          },
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('勾选会话即可置顶，取消勾选恢复普通排序', style: TextStyle(fontSize: 14, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _scanQr() async {
+    if (!QrScanner.cameraSupported) {
+      _snack('当前平台不支持相机扫码');
+      return;
+    }
+    final text = await QrScanner.scan();
+    if (text == null || text.isEmpty) return;
+    final handled = await TelegramLinks.instance.open(text);
+    if (!handled && mounted) _snack('未识别到 Telegram 链接');
+  }
+
+  Future<void> _showQuickMenu(TdAccount acc) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final item in const [
+                ('friend', '加好友', Icons.person_add_alt_1_rounded),
+                ('group', '新建群组', Icons.group_add_outlined),
+                ('channel', '新建频道', Icons.campaign_outlined),
+                ('secret', '新建私密聊天', Icons.lock_outline_rounded),
+                ('edit', '编辑会话列表', Icons.edit_outlined),
+                ('scan', '扫一扫', Icons.qr_code_scanner_rounded),
+              ])
+                ListTile(
+                  leading: Icon(item.$3, color: Theme.of(ctx).colorScheme.primary),
+                  title: Text(item.$2, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  onTap: () => Navigator.pop(ctx, item.$1),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || picked == null) return;
+    switch (picked) {
+      case 'friend':
+        await _addFriend(acc);
+        break;
+      case 'group':
+        await _createChat(acc, channel: false);
+        break;
+      case 'channel':
+        await _createChat(acc, channel: true);
+        break;
+      case 'secret':
+        await _createSecretChat(acc);
+        break;
+      case 'edit':
+        await _editChatList(acc);
+        break;
+      case 'scan':
+        await _scanQr();
+        break;
+    }
+  }
+
   String _connLabel(String s) {
     switch (s) {
       case 'connectionStateReady':
@@ -89,8 +285,8 @@ class _ChatsPageState extends State<ChatsPage> {
     widget.swipeHandle?.update(index: filterIndex, length: _filters.length, active: true);
 
     return LayoutBuilder(builder: (context, constraints) {
-      // 桌面（Windows/Linux）两栏；手机（Android）窄屏单栏：列表 ⇄ 聊天页
-      final narrow = constraints.maxWidth < 760;
+      // 桌面（Windows/Linux）两栏；手机（Android）窄屏与矮横屏单栏：列表 ⇄ 聊天页
+      final narrow = useCompactSinglePane(context, constraints);
       final hasChat = widget.selectedChatId != null && acc.chats.containsKey(widget.selectedChatId);
 
       if (!narrow && !_autoSelected && widget.selectedChatId == null && chats.isNotEmpty) {
@@ -230,6 +426,12 @@ class _ChatsPageState extends State<ChatsPage> {
             children: [
               const Text('聊天', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
               const Spacer(),
+              IconButton(
+                tooltip: '新建与快捷操作',
+                onPressed: () => _showQuickMenu(acc),
+                icon: const Icon(Icons.add_circle_outline_rounded),
+              ),
+              const SizedBox(width: 2),
               Tooltip(
                 message: '连接状态：${_connLabel(acc.connectionState)}',
                 child: Row(
@@ -246,7 +448,7 @@ class _ChatsPageState extends State<ChatsPage> {
                     const SizedBox(width: 6),
                     Text(
                       _connLabel(acc.connectionState),
-                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                      style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
                     ),
                   ],
                 ),
@@ -278,66 +480,40 @@ class _ChatsPageState extends State<ChatsPage> {
         const SizedBox(height: 8),
         const Divider(),
         Expanded(
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
-            reverseDuration: const Duration(milliseconds: 170),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              fit: StackFit.expand,
-              children: [
-                ...previousChildren,
-                if (currentChild != null) currentChild,
-              ],
-            ),
-            transitionBuilder: (child, animation) {
-              final slide = Tween<Offset>(
-                begin: const Offset(0.04, 0),
-                end: Offset.zero,
-              ).animate(animation);
-              return FadeTransition(
-                opacity: animation,
-                child: SlideTransition(position: slide, child: child),
-              );
-            },
-            child: KeyedSubtree(
-              key: ValueKey('chat-filter-$_filter'),
-              child: chats.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.forum_outlined, size: 44, color: scheme.outline),
-                            const SizedBox(height: 12),
-                            Text(
-                              acc.chats.isEmpty ? '还没有会话\n登录并同步后，Telegram 会话会显示在这里' : '没有符合条件的会话',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 13.5, height: 1.5, color: scheme.onSurfaceVariant),
-                            ),
-                          ],
+          child: chats.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.forum_outlined, size: 44, color: scheme.outline),
+                        const SizedBox(height: 12),
+                        Text(
+                          acc.chats.isEmpty ? '还没有会话\n登录并同步后，Telegram 会话会显示在这里' : '没有符合条件的会话',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 14, height: 1.5, color: scheme.onSurfaceVariant),
                         ),
-                      ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      itemCount: chats.length,
-                      itemBuilder: (context, i) {
-                        final chat = chats[i];
-                        return _ChatTile(
-                          chat: chat,
-                          account: acc,
-                          selected: widget.selectedChatId == chat.id,
-                          onTap: () {
-                            widget.onSelect(chat.id);
-                            acc.openChat(chat.id);
-                          },
-                        );
-                      },
+                      ],
                     ),
-            ),
-          ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  itemCount: chats.length,
+                  itemBuilder: (context, i) {
+                    final chat = chats[i];
+                    return _ChatTile(
+                      chat: chat,
+                      account: acc,
+                      selected: widget.selectedChatId == chat.id,
+                      onTap: () {
+                        widget.onSelect(chat.id);
+                        acc.openChat(chat.id);
+                      },
+                    );
+                  },
+                ),
         ),
       ],
     );

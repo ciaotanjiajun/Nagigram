@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../core/td_account.dart';
-import 'chat_view.dart' show openWithSystem;
+import 'chat_view.dart' show openVideoWithSystem;
 
 /// 视频：跨会话聚合主列表里的视频消息，按时间倒序分页展示封面、时长与来源会话。
 class VideoPage extends StatefulWidget {
@@ -259,15 +259,19 @@ class _VideoCardState extends State<_VideoCard> {
     final m = widget.message;
     setState(() => _busy = true);
     try {
-      if (m.videoPath.isEmpty || !File(m.videoPath).existsSync()) {
-        await widget.account.downloadVideo(m);
-      }
+      final target = await widget.account.prepareVideoPlayback(m);
       if (!mounted) return;
-      if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
-        openWithSystem(m.videoPath);
+      if (target != null && target.isNotEmpty) {
+        openVideoWithSystem(target);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('视频下载失败：${m.videoError ?? '未完成'}')),
+          SnackBar(content: Text('视频加载失败：${m.videoError ?? '未完成'}')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('视频加载失败：${e.toString().replaceFirst('Exception: ', '')}')),
         );
       }
     } finally {

@@ -174,6 +174,9 @@ class TgMessage {
     this.videoPath = '',
     this.videoThumbFileId = 0,
     this.videoThumbPath = '',
+    this.senderUserId = 0,
+    this.senderChatId = 0,
+    this.authorSignature = '',
     this.isSticker = false,
     this.stickerFileId = 0,
     this.stickerEmoji = '',
@@ -262,9 +265,25 @@ class TgMessage {
   bool videoLoading = false;
   String? videoError;
 
+  /// 边下边播运行期字段：TDLib 本地路径（下载中也可能已可读）、
+  /// 已落盘前缀大小、文件总大小。
+  String videoLocalPath = '';
+  int videoDownloadedBytes = 0;
+  int videoTotalBytes = 0;
+
   /// 视频缩略图下载状态（运行期）
   bool videoThumbLoading = false;
   bool videoThumbRequested = false;
+
+  /// 消息发送者：群组里用于显示发言人昵称与头像。
+  /// sender_id 为 messageSenderUser 时写 senderUserId，
+  /// 为 messageSenderChat（匿名管理员/频道身份）时写 senderChatId。
+  int senderUserId;
+  int senderChatId;
+  String authorSignature;
+
+  /// 是否有可用于群聊发言人展示的身份信息
+  bool get hasSenderIdentity => senderUserId > 0 || senderChatId > 0 || authorSignature.isNotEmpty;
 
   /// messageSticker：贴纸，缩略图（或贴纸本体）的 TDLib file_id、emoji、本地图片路径
   bool isSticker;
@@ -322,6 +341,17 @@ class TgMessage {
   factory TgMessage.fromRaw(Map<String, dynamic> raw) {
     final content = raw['content'] is Map ? Map<String, dynamic>.from(raw['content'] as Map) : null;
     final type = content?['@type'] as String? ?? '';
+    var senderUserId = 0;
+    var senderChatId = 0;
+    final senderId = raw['sender_id'];
+    if (senderId is Map) {
+      if (senderId['@type'] == 'messageSenderUser') {
+        senderUserId = (senderId['user_id'] is num) ? (senderId['user_id'] as num).toInt() : 0;
+      } else if (senderId['@type'] == 'messageSenderChat') {
+        senderChatId = (senderId['chat_id'] is num) ? (senderId['chat_id'] as num).toInt() : 0;
+      }
+    }
+    final authorSignature = ((raw['author_signature'] as String?) ?? '').trim();
     var isPhoto = type == 'messagePhoto';
     var photoFileId = 0;
     var photoPath = '';
@@ -529,6 +559,9 @@ class TgMessage {
       videoPath: videoPath,
       videoThumbFileId: videoThumbFileId,
       videoThumbPath: videoThumbPath,
+      senderUserId: senderUserId,
+      senderChatId: senderChatId,
+      authorSignature: authorSignature,
       isSticker: isSticker,
       stickerFileId: stickerFileId,
       stickerEmoji: stickerEmoji,

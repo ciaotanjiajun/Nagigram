@@ -8,6 +8,7 @@ import '../core/td_account.dart';
 import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'account_switcher.dart';
+import 'adaptive_layout.dart';
 import 'brand_mark.dart';
 import 'chats_page.dart';
 import 'cloud_page.dart';
@@ -32,6 +33,9 @@ class _HomePageState extends State<HomePage> {
   int? _selectedChatId;
   int? _focusMessageId;
   late final Future<bool> Function(String) _linkHandler = _openTelegramLink;
+
+  /// 站内链接跳转到其它会话时保存来源会话，返回时逐级回到上一个消息页面。
+  final List<_ChatLocation> _chatHistory = [];
 
   /// 一级页签用 PageView 承载，点选与横滑都直接跳页，选中态与内容同帧切换。
   final PageController _page = PageController();
@@ -131,6 +135,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _openChatFromFeed(int id) {
+    _chatHistory.clear();
     setState(() {
       _selectedChatId = id;
       _focusMessageId = null;
@@ -140,12 +145,34 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _openChatFromLink(int id, int? messageId) {
+    final currentChat = _selectedChatId;
+    if (_navIndex == 0 && currentChat != null) {
+      if (currentChat == id && _focusMessageId == messageId) return;
+      _chatHistory.add(_ChatLocation(currentChat, _focusMessageId));
+    } else {
+      _chatHistory.clear();
+    }
     setState(() {
       _selectedChatId = id;
       _focusMessageId = messageId;
       _navIndex = 0;
     });
     _select(0);
+  }
+
+  void _returnFromChat() {
+    if (_chatHistory.isEmpty) {
+      setState(() {
+        _selectedChatId = null;
+        _focusMessageId = null;
+      });
+      return;
+    }
+    final previous = _chatHistory.removeLast();
+    setState(() {
+      _selectedChatId = previous.chatId;
+      _focusMessageId = previous.focusMessageId;
+    });
   }
 
   void _showLinkSnack(String message) {
@@ -258,14 +285,12 @@ class _HomePageState extends State<HomePage> {
           swipeHandle: _chatTabs,
           onSelect: (id) {
             if (id == null) {
-              setState(() {
-                _selectedChatId = null;
-                _focusMessageId = null;
-              });
+              _returnFromChat();
               return;
             }
             state.core.log('select chat $id');
             setState(() {
+              _chatHistory.clear();
               _selectedChatId = id;
               _focusMessageId = null;
             });
@@ -325,6 +350,7 @@ class _HomePageState extends State<HomePage> {
         }
         if (_lastAccountKey != acc.key) {
           _lastAccountKey = acc.key;
+          _chatHistory.clear();
           WidgetsBinding.instance.addPostFrameCallback((_) => _syncPageToNav());
         }
 
@@ -333,8 +359,9 @@ class _HomePageState extends State<HomePage> {
         return LayoutBuilder(
           builder: (context, constraints) {
             // 桌面（Windows/Linux）左侧 NavigationRail 两栏；
-            // 手机（Android）窄屏改为底部 NavigationBar 单栏 + 安全区。
-            final narrow = constraints.maxWidth < 760;
+            // 手机（Android）窄屏与矮横屏改为底部 NavigationBar 单栏 + 安全区。
+            final shortLandscape = isShortLandscape(context, constraints);
+            final narrow = useCompactSinglePane(context, constraints);
             if (_lastNarrow != narrow) {
               _lastNarrow = narrow;
               WidgetsBinding.instance.addPostFrameCallback(
@@ -353,6 +380,7 @@ class _HomePageState extends State<HomePage> {
                 bottomNavigationBar: chatOpen
                     ? null
                     : NavigationBar(
+                        height: shortLandscape ? 58 : null,
                         selectedIndex: _navIndex,
                         onDestinationSelected: _select,
                         destinations: const [
@@ -472,4 +500,11 @@ class _HomePageState extends State<HomePage> {
       },
     );
   }
+}
+
+class _ChatLocation {
+  const _ChatLocation(this.chatId, this.focusMessageId);
+
+  final int chatId;
+  final int? focusMessageId;
 }
