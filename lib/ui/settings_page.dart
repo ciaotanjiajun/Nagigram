@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
-import '../core/qr_scanner.dart';
+import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
@@ -170,8 +170,9 @@ class _SettingsPageState extends State<SettingsPage> {
       unawaited(acc.downloadMeAvatar());
     }
     final compact = MediaQuery.sizeOf(context).width < 600;
+    // 手机号统一脱敏后再展示，避免在设置页与账号弹窗暴露完整号码。
     final accountMeta = [
-      if (acc.mePhone.isNotEmpty) acc.mePhone,
+      if (acc.mePhone.isNotEmpty) maskPhone(acc.mePhone),
       _connLabel(acc.connectionState),
       if (acc.chatCountLabel.isNotEmpty) acc.chatCountLabel,
     ].join(' · ');
@@ -245,7 +246,6 @@ class _SettingsPageState extends State<SettingsPage> {
                     SettingsRow(
                       icon: Icons.devices_rounded,
                       title: '设备管理',
-                      subtitle: '当前设备与活跃会话',
                       showChevron: true,
                       onTap: () => _openSection(
                         DeviceSessionsPage(state: state, account: acc),
@@ -254,9 +254,6 @@ class _SettingsPageState extends State<SettingsPage> {
                     SettingsRow(
                       icon: Icons.qr_code_scanner_rounded,
                       title: '扫码关联桌面设备',
-                      subtitle: QrScanner.cameraSupported
-                          ? '扫描桌面端 Telegram 登录二维码'
-                          : '粘贴桌面端二维码链接完成关联',
                       showChevron: true,
                       onTap: () => _openSection(
                         DeviceSessionsPage(
@@ -316,25 +313,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 SettingsGroupCard(
                   title: '关于与更新',
                   children: [
-                    SettingsRow(
-                      bareIcon: true,
-                      iconWidget: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.asset(
-                          'assets/app_icon.png',
-                          width: 40,
-                          height: 40,
-                          errorBuilder: (_, __, ___) => Container(
-                            width: 40,
-                            height: 40,
-                            color: scheme.primaryContainer,
-                            child: Icon(
-                              Icons.send_rounded,
-                              color: scheme.onPrimaryContainer,
-                            ),
-                          ),
-                        ),
-                      ),
+                    const SettingsRow(
+                      icon: Icons.send_rounded,
                       title: 'Nagigram',
                       subtitle: '版本 ${AppVersion.display}',
                     ),

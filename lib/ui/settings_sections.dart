@@ -78,7 +78,6 @@ class AppearanceSettingsPage extends StatelessWidget {
                   SettingsRow(
                     icon: Icons.palette_rounded,
                     title: '动态取色',
-                    subtitle: '颜色跟随系统主题',
                     trailing: Switch(
                       value: state.dynamicColor,
                       onChanged: (v) => state.setBoolSetting('dynamic_color', v),
@@ -171,7 +170,6 @@ class TranslationSettingsPage extends StatelessWidget {
                   SettingsRow(
                     icon: Icons.send_rounded,
                     title: '发送前翻译',
-                    subtitle: '发送时将消息翻译为下方语言',
                     trailing: Switch(
                       value: state.translateBeforeSend,
                       onChanged: (v) =>

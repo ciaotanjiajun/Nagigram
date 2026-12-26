@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import 'qr_view.dart';
 
@@ -193,19 +194,22 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                           ),
                           const SizedBox(width: 14),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('Nagigram', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-                              Text(
-                                'Rust + Flutter 第三方 Telegram 客户端',
-                                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
-                              ),
-                            ],
+                          const Expanded(
+                            child: Text(
+                              'Nagigram',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                            ),
                           ),
-                          const Spacer(),
                           if (state.canCancelAdd)
                             TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                                minimumSize: const Size(0, 36),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: VisualDensity.compact,
+                              ),
                               onPressed: _busy ? null : () => state.cancelAddAccount(),
                               icon: const Icon(Icons.arrow_back_rounded, size: 16),
                               label: const Text('返回原账号'),
@@ -296,7 +300,7 @@ class _LoginPageState extends State<LoginPage> {
         final phone = state.phoneFor(acc?.key ?? state.activeKey);
         return [
           title('输入验证码'),
-          desc('${acc?.codeTypeHint ?? '验证码已发送'}${phone.isEmpty ? '' : '\n发送至 $phone'}'),
+          desc('${acc?.codeTypeHint ?? '验证码已发送'}${phone.isEmpty ? '' : '\n发送至 ${maskPhone(phone)}'}'),
           TextField(
             controller: _codeCtrl,
             autofocus: true,

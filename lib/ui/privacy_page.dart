@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/td_account.dart';
+import 'settings_widgets.dart';
 
 class PrivacyPage extends StatefulWidget {
   const PrivacyPage({super.key, required this.state, required this.account});
@@ -140,7 +141,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                           const SizedBox(height: 8),
                           Text(
                             _loading ? '正在读取隐私设置…' : _summary,
-                            style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onPrimaryContainer.withValues(alpha: 0.85)),
+                            style: TextStyle(fontSize: 13.5, height: 1.4, color: scheme.onPrimaryContainer.withValues(alpha: 0.9)),
                           ),
                         ],
                       ),
@@ -162,13 +163,6 @@ class _PrivacyPageState extends State<PrivacyPage> {
                 ),
               if (!_loading && _items.isNotEmpty)
                 for (final item in _items) _buildItem(context, item),
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  '说明：评分是本地演示模型 · 每有一项对「所有人」公开扣 15 分。修改操作直接调用 TDLib 的 setUserPrivacySettingRules；若某设置项在当前 TDLib 版本被移除，会显示「不支持查询」。',
-                  style: TextStyle(fontSize: 12, height: 1.5, color: scheme.onSurfaceVariant),
-                ),
-              ),
             ],
           ),
         ),
@@ -189,32 +183,23 @@ class _PrivacyPageState extends State<PrivacyPage> {
       ),
       child: Row(
         children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: risky ? scheme.errorContainer : scheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(
-              risky ? Icons.warning_amber_rounded : Icons.verified_user_outlined,
-              size: 20,
-              color: risky ? scheme.onErrorContainer : scheme.onSecondaryContainer,
-            ),
+          SettingsIconBox(
+            risky ? Icons.warning_amber_rounded : Icons.verified_user_rounded,
+            size: 38,
+            background: risky ? scheme.errorContainer : null,
+            foreground: risky ? scheme.onErrorContainer : null,
           ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.label, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 2),
-                Text(item.desc, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                Text(item.label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),
                 Text(
                   '当前：${item.current}',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: !item.supported ? scheme.onSurfaceVariant : (risky ? scheme.error : scheme.primary),
                   ),

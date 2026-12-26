@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import 'account_switcher.dart';
 import 'chats_page.dart';
@@ -188,7 +189,7 @@ class _HomePageState extends State<HomePage> {
                         padding: const EdgeInsets.symmetric(vertical: 14),
                         child: Tooltip(
                           message: '${acc.meName.isEmpty ? '未登录' : acc.meName}'
-                              '${acc.mePhone.isEmpty ? '' : '\n${acc.mePhone}'}'
+                              '${acc.mePhone.isEmpty ? '' : '\n${maskPhone(acc.mePhone)}'}'
                               '\n状态：${_connLabel(acc)}'
                               '\n账号数：${state.accounts.length} · 点击切换账号',
                           child: InkWell(
