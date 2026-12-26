@@ -81,6 +81,54 @@ void main() {
     });
   });
 
+  group('release fallback parsing', () {
+    test('uses GitHub API endpoint instead of HTML releases page', () {
+      expect(
+        updateReleaseListUrl,
+        'https://api.github.com/repos/ciaotanjiajun/Nagigram/releases?per_page=50',
+      );
+      expect(
+        updateReleaseListUrl,
+        isNot(contains('github.com/ciaotanjiajun/Nagigram/releases?')),
+      );
+    });
+
+    test('extracts tags from releases atom in descending version order', () {
+      const atom = '''
+<feed>
+  <entry><link href="https://github.com/ciaotanjiajun/Nagigram/releases/tag/v2026.12.27.1"/></entry>
+  <entry><link href="https://github.com/ciaotanjiajun/Nagigram/releases/tag/v2026.12.27.2"/></entry>
+  <entry><link href="https://github.com/ciaotanjiajun/Nagigram/releases/tag/v2026.12.26.10"/></entry>
+</feed>
+''';
+      expect(parseReleaseTagsFromAtom(atom), [
+        'v2026.12.27.2',
+        'v2026.12.27.1',
+        'v2026.12.26.10',
+      ]);
+    });
+
+    test('extracts assets and sha256 digest from expanded assets html', () {
+      const html = '''
+<a href="/ciaotanjiajun/Nagigram/releases/download/v2026.12.27.2/Nagigram-Android-2026.12.27.2-arm64.apk">
+  <span>Nagigram-Android-2026.12.27.2-arm64.apk</span>
+</a>
+<clipboard-copy aria-label="Copy to clipboard digest for Nagigram-Android-2026.12.27.2-arm64.apk" value="sha256:44b918738c65bf27300cde26c63315083ee0b704cab900b6e76d077f4ba19261"></clipboard-copy>
+''';
+      final assets = parseExpandedAssetsHtml(html, 'v2026.12.27.2');
+      expect(assets, hasLength(1));
+      expect(assets.first['name'], 'Nagigram-Android-2026.12.27.2-arm64.apk');
+      expect(
+        assets.first['browser_download_url'],
+        'https://github.com/ciaotanjiajun/Nagigram/releases/download/v2026.12.27.2/Nagigram-Android-2026.12.27.2-arm64.apk',
+      );
+      expect(
+        assets.first['digest'],
+        'sha256:44b918738c65bf27300cde26c63315083ee0b704cab900b6e76d077f4ba19261',
+      );
+    });
+  });
+
   group('release selection', () {
     final raw = [
       _release(tag: 'v2026.12.26.10', prerelease: true),
@@ -183,26 +231,29 @@ void main() {
       expect(checker.latestVersion, '2026.12.26.10');
     });
 
-    test('manual failure is visible while silent failure stays quiet', () async {
-      final manual = UpdateChecker(
-        currentVersion: '2026.12.26.2',
-        channel: updateChannelBeta,
-        platform: 'windows',
-        fetchReleases: () async => throw Exception('offline'),
-      );
-      await manual.check();
-      expect(manual.error, isNotNull);
+    test(
+      'manual failure is visible while silent failure stays quiet',
+      () async {
+        final manual = UpdateChecker(
+          currentVersion: '2026.12.26.2',
+          channel: updateChannelBeta,
+          platform: 'windows',
+          fetchReleases: () async => throw Exception('offline'),
+        );
+        await manual.check();
+        expect(manual.error, isNotNull);
 
-      final silent = UpdateChecker(
-        currentVersion: '2026.12.26.2',
-        channel: updateChannelBeta,
-        platform: 'windows',
-        fetchReleases: () async => throw Exception('offline'),
-      );
-      await silent.check(silent: true);
-      expect(silent.error, isNull);
-      expect(silent.latestVersion, isNull);
-    });
+        final silent = UpdateChecker(
+          currentVersion: '2026.12.26.2',
+          channel: updateChannelBeta,
+          platform: 'windows',
+          fetchReleases: () async => throw Exception('offline'),
+        );
+        await silent.check(silent: true);
+        expect(silent.error, isNull);
+        expect(silent.latestVersion, isNull);
+      },
+    );
 
     test('setChannel switches channel and clears old result', () async {
       final raw = [
@@ -251,10 +302,7 @@ void main() {
       expect(file.readAsStringSync(), 'hello');
       expect(checker.progress, 1);
       expect(checker.downloadedFile?.path, file.path);
-      expect(
-        File('${file.path}.part').existsSync(),
-        isFalse,
-      );
+      expect(File('${file.path}.part').existsSync(), isFalse);
     });
 
     test('rejects a download whose SHA-256 does not match', () async {
@@ -292,7 +340,9 @@ void main() {
           ),
         ),
       );
-      final updateDir = Directory('${temp.path}${Platform.pathSeparator}update');
+      final updateDir = Directory(
+        '${temp.path}${Platform.pathSeparator}update',
+      );
       if (updateDir.existsSync()) {
         expect(updateDir.listSync(), isEmpty);
       }

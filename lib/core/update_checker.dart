@@ -10,6 +10,10 @@ import 'link_text.dart';
 import 'sha256.dart';
 
 const String updateRepo = 'https://github.com/ciaotanjiajun/Nagigram';
+const String updateApiRepo =
+    'https://api.github.com/repos/ciaotanjiajun/Nagigram';
+const String updateReleaseListUrl = '$updateApiRepo/releases?per_page=50';
+const String updateAtomUrl = '$updateRepo/releases.atom';
 
 /// 更新渠道：正式渠道只接收非 Pre-release 的 Release；测试渠道包含 Pre-release。
 const String updateChannelStable = 'stable';
@@ -70,6 +74,48 @@ String updateAssetUrl(String tag, String version, {String? platform}) =>
     '$updateRepo/releases/download/$tag/${updateAssetName(version, platform: platform)}';
 
 String updateReleasePageUrl(String tag) => '$updateRepo/releases/tag/$tag';
+
+/// 从 Releases Atom 列表里提取按版本号倒序排列的 tag。
+List<String> parseReleaseTagsFromAtom(String atom) {
+  final tags = <String>{};
+  final re = RegExp(r'/releases/tag/(v?\d+(?:\.\d+)+)');
+  for (final m in re.allMatches(atom)) {
+    final tag = m.group(1)!;
+    if (RegExp(r'^[vV]?\d+(?:\.\d+)+$').hasMatch(tag)) tags.add(tag);
+  }
+  final list = tags.toList();
+  list.sort(
+    (a, b) => compareVersions(normalizeVersion(b), normalizeVersion(a)),
+  );
+  return list;
+}
+
+/// 解析 GitHub `releases/expanded_assets/<tag>` 片段里的资产名、下载地址与 sha256。
+List<Map<String, dynamic>> parseExpandedAssetsHtml(String html, String tag) {
+  final digestRe = RegExp(
+    r'aria-label="Copy to clipboard digest for ([^"]+)"[^>]*value="(sha256:[0-9a-fA-F]{64})"',
+  );
+  final digests = <String, String>{};
+  for (final m in digestRe.allMatches(html)) {
+    digests[m.group(1)!] = m.group(2)!;
+  }
+  final hrefRe = RegExp(
+    'href="/ciaotanjiajun/Nagigram/releases/download/${RegExp.escape(tag)}/([^"]+)"',
+  );
+  final assets = <Map<String, dynamic>>[];
+  final seen = <String>{};
+  for (final m in hrefRe.allMatches(html)) {
+    final name = m.group(1)!;
+    if (!seen.add(name)) continue;
+    assets.add(<String, dynamic>{
+      'name': name,
+      'browser_download_url': '$updateRepo/releases/download/$tag/$name',
+      'size': 0,
+      'digest': digests[name],
+    });
+  }
+  return assets;
+}
 
 bool _assetMatchesPlatform(String name, String platform) {
   final n = name.toLowerCase();
@@ -208,7 +254,8 @@ typedef ReleasesFetcher = Future<String> Function();
 String? _defaultCurrentVersion() {
   final override = Platform.environment['NAGIGRAM_UPDATE_CURRENT_VERSION']
       ?.trim();
-  if (override != null && override.isNotEmpty) return normalizeVersion(override);
+  if (override != null && override.isNotEmpty)
+    return normalizeVersion(override);
   return AppVersion.display;
 }
 
@@ -316,7 +363,7 @@ class UpdateChecker extends ChangeNotifier {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       final request = await client
-          .getUrl(Uri.parse('$updateRepo/releases?per_page=50'))
+          .getUrl(Uri.parse(updateReleaseListUrl))
           .timeout(const Duration(seconds: 10));
       request.headers.set(
         HttpHeaders.userAgentHeader,
@@ -334,8 +381,10 @@ class UpdateChecker extends ChangeNotifier {
         await response.drain<void>().catchError((_) {});
         throw UpdateException('仓库还没有发布版本');
       }
-      if (response.statusCode == 403) {
+      if (response.statusCode == 403 || response.statusCode == 429) {
         await response.drain<void>().catchError((_) {});
+        final fallback = await _fetchReleaseListFromHtml(client);
+        if (fallback != null) return fallback;
         throw UpdateException('GitHub 接口限流，请稍后再试');
       }
       if (response.statusCode != 200) {
@@ -356,6 +405,70 @@ class UpdateChecker extends ChangeNotifier {
       throw UpdateException('网络连接失败，请稍后重试');
     } finally {
       client.close(force: true);
+    }
+  }
+
+  /// API 被共享出口 IP 的 60 次/小时匿名限流命中时，改读公开 Releases Atom 与
+  /// expanded_assets 片段。回退结果统一标记 prerelease=true，避免正式渠道误报。
+  static Future<String?> _fetchReleaseListFromHtml(HttpClient client) async {
+    try {
+      final atomReq = await client
+          .getUrl(Uri.parse(updateAtomUrl))
+          .timeout(const Duration(seconds: 8));
+      atomReq.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Nagigram/${AppVersion.display}',
+      );
+      atomReq.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/atom+xml, application/xml;q=0.9, */*;q=0.8',
+      );
+      final atomResp = await atomReq.close().timeout(
+        const Duration(seconds: 10),
+      );
+      final atom = await utf8.decoder
+          .bind(atomResp)
+          .join()
+          .timeout(const Duration(seconds: 10));
+      if (atomResp.statusCode != 200) return null;
+      final tags = parseReleaseTagsFromAtom(atom);
+      if (tags.isEmpty) return null;
+
+      final releases = <Map<String, dynamic>>[];
+      for (final tag in tags.take(12)) {
+        final req = await client
+            .getUrl(Uri.parse('$updateRepo/releases/expanded_assets/$tag'))
+            .timeout(const Duration(seconds: 8));
+        req.headers.set(
+          HttpHeaders.userAgentHeader,
+          'Nagigram/${AppVersion.display}',
+        );
+        req.headers.set(
+          HttpHeaders.acceptHeader,
+          'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        );
+        final resp = await req.close().timeout(const Duration(seconds: 10));
+        final html = await utf8.decoder
+            .bind(resp)
+            .join()
+            .timeout(const Duration(seconds: 10));
+        if (resp.statusCode != 200) continue;
+        final assets = parseExpandedAssetsHtml(html, tag);
+        if (assets.isEmpty) continue;
+        releases.add(<String, dynamic>{
+          'tag_name': tag,
+          'name': tag,
+          'prerelease': true,
+          'draft': false,
+          'html_url': updateReleasePageUrl(tag),
+          'assets': assets,
+        });
+        if (releases.length >= 8) break;
+      }
+      if (releases.isEmpty) return null;
+      return jsonEncode(releases);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -381,19 +494,17 @@ class UpdateChecker extends ChangeNotifier {
     notifyListeners();
     try {
       if (part.existsSync()) part.deleteSync();
-      await _downloadTo(
-        Uri.parse(asset.url),
-        part,
-        asset.size,
-        (received, total) {
-          if (total <= 0) return;
-          final next = (received / total).clamp(0.0, 1.0).toDouble();
-          if (next >= 1.0 || next - progress >= 0.005) {
-            progress = next;
-            notifyListeners();
-          }
-        },
-      );
+      await _downloadTo(Uri.parse(asset.url), part, asset.size, (
+        received,
+        total,
+      ) {
+        if (total <= 0) return;
+        final next = (received / total).clamp(0.0, 1.0).toDouble();
+        if (next >= 1.0 || next - progress >= 0.005) {
+          progress = next;
+          notifyListeners();
+        }
+      });
       downloading = false;
       verifying = true;
       notifyListeners();
@@ -435,7 +546,8 @@ class UpdateChecker extends ChangeNotifier {
     int expectedSize,
     void Function(int received, int total) onProgress,
   ) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
     IOSink? sink;
     try {
       final request = await client
@@ -530,11 +642,11 @@ class UpdateChecker extends ChangeNotifier {
       installing = true;
       notifyListeners();
       try {
-        await Process.start(
-          file.path,
-          const ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'],
-          mode: ProcessStartMode.detached,
-        );
+        await Process.start(file.path, const [
+          '/SILENT',
+          '/CLOSEAPPLICATIONS',
+          '/RESTARTAPPLICATIONS',
+        ], mode: ProcessStartMode.detached);
       } catch (_) {
         installing = false;
         notifyListeners();
@@ -628,9 +740,8 @@ class UpdateChecker extends ChangeNotifier {
   }
 
   static String? _sha256FromDigest(String? digest) {
-    final m = RegExp(
-      r'^sha256:([0-9a-fA-F]{64})$',
-    ).firstMatch(digest?.trim() ?? '');
+    final m = RegExp(r'^sha256:([0-9a-fA-F]{64})$')
+        .firstMatch(digest?.trim() ?? '');
     return m?.group(1)?.toLowerCase();
   }
 }
