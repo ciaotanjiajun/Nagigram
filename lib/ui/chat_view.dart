@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
+import '../core/translator.dart';
+import 'language_picker.dart';
 import 'linkified_text.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
@@ -137,16 +139,47 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
-  Future<void> _send() async {
-    final text = _inputCtrl.text;
-    if (text.trim().isEmpty || _sending) return;
+  Future<void> _send({String? translatedText}) async {
+    final original = _inputCtrl.text;
+    final source = (translatedText ?? original).trim();
+    if (source.isEmpty || _sending) return;
     setState(() => _sending = true);
-    _inputCtrl.clear();
+    if (translatedText == null) _inputCtrl.clear();
+    var toSend = source;
     try {
-      await widget.account.sendText(widget.chatId, text);
+      // 发送前翻译：先把输入内容翻成设定的发送语言，再发送译文。
+      if (translatedText == null && widget.state.translateBeforeSend) {
+        try {
+          final out = await Translator.translate(
+            text: toSend,
+            targetLang: widget.state.outgoingLang,
+            endpoint: widget.state.translateEndpoint,
+          );
+          if (out.trim().isNotEmpty) toSend = out.trim();
+        } catch (e) {
+          if (mounted) {
+            _inputCtrl.text = original;
+            _inputCtrl.selection = TextSelection.collapsed(
+              offset: _inputCtrl.text.length,
+            );
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '翻译失败，未发送：${e.toString().replaceFirst('Exception: ', '')}',
+                ),
+              ),
+            );
+          }
+          return;
+        }
+      }
+      await widget.account.sendText(widget.chatId, toSend);
     } catch (e) {
       if (mounted) {
-        _inputCtrl.text = text;
+        _inputCtrl.text = original;
+        _inputCtrl.selection = TextSelection.collapsed(
+          offset: _inputCtrl.text.length,
+        );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('发送失败：${e.toString().replaceFirst('Exception: ', '')}')),
         );
@@ -157,6 +190,32 @@ class _ChatViewState extends State<ChatView> {
         _inputFocus.requestFocus();
       }
     }
+  }
+
+  Future<void> _translateDraft() async {
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('先输入要翻译的内容')),
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final outcome = await showDialog<_DraftTranslateOutcome>(
+      context: context,
+      builder: (_) => _DraftTranslateDialog(state: widget.state, text: text),
+    );
+    if (!mounted || outcome == null) return;
+    if (outcome.action == _DraftAction.replace) {
+      _inputCtrl.text = outcome.text;
+      _inputCtrl.selection = TextSelection.collapsed(
+        offset: _inputCtrl.text.length,
+      );
+      _inputFocus.requestFocus();
+      return;
+    }
+    _inputCtrl.clear();
+    await _send(translatedText: outcome.text);
   }
 
   @override
@@ -301,16 +360,27 @@ class _ChatViewState extends State<ChatView> {
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              FilledButton(
-                onPressed: _sending ? null : _send,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(52, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: '翻译输入内容',
+                onPressed: _sending ? null : _translateDraft,
+                icon: const Icon(Icons.translate_rounded, size: 20),
+              ),
+              const SizedBox(width: 2),
+              Tooltip(
+                message: widget.state.translateBeforeSend
+                    ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
+                    : '发送',
+                child: FilledButton(
+                  onPressed: _sending ? null : _send,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(52, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                  ),
+                  child: _sending
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.send_rounded, size: 20),
                 ),
-                child: _sending
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.send_rounded, size: 20),
               ),
             ],
           ),
@@ -958,6 +1028,276 @@ class _MessageBubble extends StatelessWidget {
                   Text(
                     formatTimeHm(message.date),
                     style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.62)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+enum _DraftAction { replace, send }
+
+class _DraftTranslateOutcome {
+  const _DraftTranslateOutcome(this.text, this.action);
+  final String text;
+  final _DraftAction action;
+}
+
+/// 发送前翻译预览：可切换目标语言、替换输入框或直接发送译文。
+class _DraftTranslateDialog extends StatefulWidget {
+  const _DraftTranslateDialog({required this.state, required this.text});
+
+  final AppState state;
+  final String text;
+
+  @override
+  State<_DraftTranslateDialog> createState() => _DraftTranslateDialogState();
+}
+
+class _DraftTranslateDialogState extends State<_DraftTranslateDialog> {
+  late String _lang;
+  bool _loading = false;
+  String? _result;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _lang = Translator.languages.containsKey(widget.state.outgoingLang)
+        ? widget.state.outgoingLang
+        : 'en';
+    WidgetsBinding.instance.addPostFrameCallback((_) => _run());
+  }
+
+  Future<void> _run() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _result = null;
+    });
+    try {
+      final out = await Translator.translate(
+        text: widget.text,
+        targetLang: _lang,
+        endpoint: widget.state.translateEndpoint,
+      );
+      if (!mounted) return;
+      setState(() {
+        _result = out;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _pickLang() async {
+    final picked = await showLanguagePicker(
+      context,
+      selected: _lang,
+      title: '翻译为',
+    );
+    if (!mounted || picked == null || picked == _lang) return;
+    setState(() => _lang = picked);
+    // 记住本次选择，后续自动发送沿用
+    widget.state.setSetting('outgoing_lang', picked);
+    await _run();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final canUse = !_loading && _error == null && (_result ?? '').isNotEmpty;
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.translate_rounded, size: 20),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      '翻译后发送',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Material(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: _loading ? null : _pickLang,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '翻译为',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          TranslatorLabels.labelOf(_lang),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 360),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      widget.text,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.4,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Icon(Icons.arrow_downward_rounded, size: 16),
+                    ),
+                    if (_loading)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: const [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            SizedBox(width: 8),
+                            Text('翻译中…', style: TextStyle(fontSize: 13)),
+                          ],
+                        ),
+                      )
+                    else if (_error != null)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _error!,
+                            style: TextStyle(fontSize: 13, color: scheme.error),
+                          ),
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: OutlinedButton(
+                              onPressed: _run,
+                              child: const Text('重试'),
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            _result ?? '',
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              height: 1.45,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                  OutlinedButton(
+                    onPressed: canUse
+                        ? () => Navigator.of(context).pop(
+                            _DraftTranslateOutcome(
+                              _result!,
+                              _DraftAction.replace,
+                            ),
+                          )
+                        : null,
+                    child: const Text('替换输入'),
+                  ),
+                  FilledButton(
+                    onPressed: canUse
+                        ? () => Navigator.of(context).pop(
+                            _DraftTranslateOutcome(
+                              _result!,
+                              _DraftAction.send,
+                            ),
+                          )
+                        : null,
+                    child: const Text('翻译并发送'),
                   ),
                 ],
               ),

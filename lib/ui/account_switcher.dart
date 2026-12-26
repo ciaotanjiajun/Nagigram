@@ -36,6 +36,32 @@ class _AccountSwitcherDialog extends StatelessWidget {
     }
   }
 
+  /// 退出当前账号：二次确认后注销并回到手机号登录页。
+  Future<void> _confirmLogout(BuildContext context, TdAccount acc) async {
+    final name = acc.meName.isEmpty ? acc.key : acc.meName;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('退出登录'),
+        content: Text('退出「$name」后将回到登录界面；本地消息缓存会保留在本机。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('退出'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      if (context.mounted) Navigator.of(context).pop();
+      await state.logout();
+    }
+  }
+
   Future<void> _confirmRemove(BuildContext context, TdAccount acc) async {
     final name = acc.meName.isEmpty ? acc.key : acc.meName;
     final ok = await showDialog<bool>(
@@ -168,6 +194,17 @@ class _AccountSwitcherDialog extends StatelessWidget {
                     icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
                     label: Text(state.demo ? '添加示例账号 · 工作号' : '添加账号'),
                   ),
+                  if (!state.demo && active != null) ...[
+                    const SizedBox(height: 4),
+                    TextButton.icon(
+                      onPressed: () => _confirmLogout(context, active),
+                      icon: const Icon(Icons.logout_rounded, size: 17),
+                      label: const Text('退出登录'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: scheme.error,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

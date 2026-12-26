@@ -1,6 +1,12 @@
 import 'package:flutter/material.dart';
 
-const Color kBrandSeed = Color(0xFF3390EC);
+const Color kBrandSeed = Color(0xFF8B5CF6);
+
+/// 关闭动态取色或系统取色不可用时回退品牌紫；开启且取到系统强调色时沿用系统种子。
+Color resolveThemeSeed({required bool dynamicColor, Color? systemAccent}) {
+  if (dynamicColor && systemAccent != null) return systemAccent;
+  return kBrandSeed;
+}
 
 const List<Color> kAvatarPalette = [
   Color(0xFFD96B6B),
@@ -23,7 +29,11 @@ Color avatarColorFor(String name) {
 }
 
 ThemeData buildAppTheme(Brightness brightness, {Color seedColor = kBrandSeed}) {
-  final scheme = ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
+  final scheme = ColorScheme.fromSeed(
+    seedColor: seedColor,
+    brightness: brightness,
+    dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
+  );
   final base = ThemeData(useMaterial3: true, colorScheme: scheme);
 
   OutlineInputBorder border(Color color, double width) => OutlineInputBorder(

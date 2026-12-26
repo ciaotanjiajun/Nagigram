@@ -147,71 +147,76 @@ class SlidingTabBar extends StatelessWidget {
     final safeIndex = index.clamp(0, n - 1);
     const pad = 4.0;
     const radius = 14.0;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
-        final seg = (width - pad * 2) / n;
-        return Container(
-          height: height,
-          decoration: BoxDecoration(
-            color: trackColor ?? scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-            borderRadius: BorderRadius.circular(radius),
-            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: [
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                left: pad + safeIndex * seg,
-                top: pad,
-                bottom: pad,
-                width: seg,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: thumbColor ?? scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(radius - pad),
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: trackColor ?? scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(pad),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // 在边框与内边距扣除后的同一块轨道里等分，滑块与文字中心逐段重合。
+            final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
+            final seg = width / n;
+            return Stack(
+              children: [
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  left: safeIndex * seg,
+                  top: 0,
+                  bottom: 0,
+                  width: seg,
+                  child: DecoratedBox(
+                    key: const ValueKey('sliding-tab-thumb'),
+                    decoration: BoxDecoration(
+                      color: thumbColor ?? scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(radius - pad),
+                    ),
                   ),
                 ),
-              ),
-              Positioned.fill(
-                child: Row(
-                  children: [
-                    for (var i = 0; i < n; i++)
-                      Expanded(
-                        child: Semantics(
-                          button: true,
-                          selected: i == safeIndex,
-                          label: tabs[i],
-                          child: MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => onChanged(i),
-                              child: Center(
-                                child: AnimatedDefaultTextStyle(
-                                  duration: const Duration(milliseconds: 180),
-                                  curve: Curves.easeOut,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: i == safeIndex ? FontWeight.w700 : FontWeight.w500,
-                                    color: i == safeIndex ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                Positioned.fill(
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < n; i++)
+                        Expanded(
+                          child: Semantics(
+                            button: true,
+                            selected: i == safeIndex,
+                            label: tabs[i],
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => onChanged(i),
+                                child: Center(
+                                  child: AnimatedDefaultTextStyle(
+                                    duration: const Duration(milliseconds: 180),
+                                    curve: Curves.easeOut,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: i == safeIndex ? FontWeight.w700 : FontWeight.w500,
+                                      color: i == safeIndex ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                                    ),
+                                    child: Text(tabs[i], maxLines: 1, overflow: TextOverflow.ellipsis),
                                   ),
-                                  child: Text(tabs[i], maxLines: 1, overflow: TextOverflow.ellipsis),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          ),
-        );
-      },
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }

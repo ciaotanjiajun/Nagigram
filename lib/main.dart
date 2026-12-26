@@ -125,9 +125,10 @@ class _TelegramAppState extends State<TelegramApp> {
         };
         final acc = state.account;
         _ensureDynamicAccent(state);
-        final seed = state.dynamicColor && _systemSeed != null
-            ? _systemSeed!
-            : kBrandSeed;
+        final seed = resolveThemeSeed(
+          dynamicColor: state.dynamicColor,
+          systemAccent: _systemSeed,
+        );
         final Widget home = (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)
             : HomePage(key: ValueKey('home-${state.activeKey}'), state: state);

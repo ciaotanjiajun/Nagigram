@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/app_version.dart';
 import '../core/td_account.dart';
-import '../core/translator.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
 import 'privacy_page.dart';
+import 'settings_sections.dart';
+import 'settings_widgets.dart';
+import 'translator_labels.dart';
 import 'widgets.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -22,35 +24,9 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _rulesCtrl;
-  late final TextEditingController _endpointCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _rulesCtrl = TextEditingController(
-      text: widget.state.adblockRules.join('\n'),
-    );
-    _endpointCtrl = TextEditingController(text: widget.state.translateEndpoint);
-  }
-
-  @override
-  void dispose() {
-    _rulesCtrl.dispose();
-    _endpointCtrl.dispose();
-    super.dispose();
-  }
-
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  Future<void> _openUpdate(UpdateChecker updates) async {
-    final url = updates.downloadUrl ?? updates.releasePageUrl;
-    if (url == null) return;
-    final ok = await openExternalUrl(url);
-    if (!ok) _snack('无法打开浏览器，请访问 GitHub Releases 下载');
   }
 
   Future<void> _openRepo() async {
@@ -58,27 +34,14 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!ok) _snack('无法打开浏览器，请访问 $updateRepo');
   }
 
-  Future<void> _confirmLogout() async {
-    final state = widget.state;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('退出登录'),
-        content: const Text('退出后将回到手机号登录界面；本地消息缓存会保留在本机。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('退出'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) {
-      await state.logout();
+  String _themeLabel(String mode) {
+    switch (mode) {
+      case 'light':
+        return '浅色';
+      case 'dark':
+        return '深色';
+      default:
+        return '跟随系统';
     }
   }
 
@@ -99,6 +62,101 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  void _openSection(Widget page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
+
+  Future<void> _pickUpdateChannel() async {
+    final state = widget.state;
+    final current = state.updateChannel;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '更新渠道',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              RadioListTile<String>(
+                value: updateChannelStable,
+                groupValue: current,
+                onChanged: (v) => Navigator.of(ctx).pop(v),
+                title: const Text('正式版'),
+              ),
+              RadioListTile<String>(
+                value: updateChannelBeta,
+                groupValue: current,
+                onChanged: (v) => Navigator.of(ctx).pop(v),
+                title: const Text('测试版'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || picked == current) return;
+    await state.setUpdateChannel(picked);
+    if (!mounted) return;
+    _snack(picked == updateChannelStable ? '已切换到正式版渠道' : '已切换到测试版渠道');
+  }
+
+  Future<void> _handleUpdateTap(UpdateChecker u) async {
+    if (u.busy) return;
+    if (!u.hasUpdate) {
+      await u.check();
+      if (!mounted) return;
+      if (u.error != null) {
+        _snack('检查更新失败：${u.error}');
+      } else if (u.hasUpdate) {
+        _snack('发现新版本 ${u.latestVersion}');
+      } else {
+        _snack('已是最新版本');
+      }
+      return;
+    }
+    final size = u.currentAsset?.sizeText ?? '';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('发现新版本 ${u.latestVersion}'),
+        content: Text(
+          size.isEmpty
+              ? '下载完成后会自动校验安装包并调起安装。'
+              : '安装包大小 $size · 下载完成后自动校验 SHA-256 并调起安装。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('下载并安装'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final result = await u.startUpdate();
+    if (!mounted) return;
+    if (result != null) {
+      _snack(result);
+    } else if (u.downloadError != null) {
+      _snack(u.downloadError!);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -110,490 +168,246 @@ class _SettingsPageState extends State<SettingsPage> {
       unawaited(acc.downloadMeAvatar());
     }
     final compact = MediaQuery.sizeOf(context).width < 600;
-    final lang = Translator.languages.containsKey(state.targetLang)
-        ? state.targetLang
-        : 'zh-CN';
-    final themeValue = ['system', 'light', 'dark'].contains(state.themeMode)
-        ? state.themeMode
-        : 'system';
+    final accountMeta = [
+      if (acc.mePhone.isNotEmpty) acc.mePhone,
+      _connLabel(acc.connectionState),
+      if (acc.chatCountLabel.isNotEmpty) acc.chatCountLabel,
+    ].join(' · ');
 
     return ListView(
       padding: EdgeInsets.symmetric(
-        vertical: compact ? 14 : 26,
+        vertical: compact ? 16 : 26,
         horizontal: compact ? 14 : 26,
       ),
       children: [
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 860),
+            constraints: const BoxConstraints(maxWidth: 720),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.asset(
+                        'assets/app_icon.png',
+                        width: 26,
+                        height: 26,
+                        errorBuilder: (_, __, ___) => Icon(
+                          Icons.send_rounded,
+                          size: 22,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Nagigram',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
                 const Text(
                   '设置',
-                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
+                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
 
                 // 账号
-                SectionCard(
-                  icon: Icons.person_outline_rounded,
-                  title: '账号',
-                  child: LayoutBuilder(
-                    builder: (context, c) {
-                      final stack = c.maxWidth < 520;
-                      final avatar = CircleAvatarName(
+                SettingsGroupCard(
+                  children: [
+                    SettingsRow(
+                      bareIcon: true,
+                      iconWidget: CircleAvatarName(
                         name: acc.meName.isEmpty ? 'T' : acc.meName,
-                        size: 54,
+                        size: 42,
                         imagePath: acc.mePhotoPath,
-                      );
-                      final info = Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              acc.meName.isEmpty ? '未获取到账号信息' : acc.meName,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              [
-                                if (acc.mePhone.isNotEmpty) acc.mePhone,
-                                _connLabel(acc.connectionState),
-                                if (acc.chatCountLabel.isNotEmpty)
-                                  acc.chatCountLabel,
-                              ].join(' · '),
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                      final switchBtn = OutlinedButton.icon(
-                        onPressed: () => showAccountSwitcher(context, state),
-                        icon: const Icon(
-                          Icons.switch_account_rounded,
-                          size: 18,
-                        ),
-                        label: const Text('切换账号'),
-                      );
-                      final logoutBtn = OutlinedButton.icon(
-                        onPressed: state.demo ? null : _confirmLogout,
-                        icon: const Icon(Icons.logout_rounded, size: 18),
-                        label: const Text('退出登录'),
-                      );
-                      if (stack) {
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                avatar,
-                                const SizedBox(width: 14),
-                                info,
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [switchBtn, logoutBtn],
-                            ),
-                          ],
-                        );
-                      }
-                      return Row(
-                        children: [
-                          avatar,
-                          const SizedBox(width: 14),
-                          info,
-                          switchBtn,
-                          const SizedBox(width: 8),
-                          logoutBtn,
-                        ],
-                      );
-                    },
-                  ),
+                      ),
+                      title: acc.meName.isEmpty ? '未获取到账号信息' : acc.meName,
+                      subtitle: accountMeta,
+                      showChevron: true,
+                      onTap: () => showAccountSwitcher(context, state),
+                    ),
+                  ],
                 ),
 
-                // 外观
-                SectionCard(
-                  icon: Icons.palette_outlined,
-                  title: '外观',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text('主题模式', style: TextStyle(fontSize: 14)),
+                // 个性化
+                SettingsGroupCard(
+                  title: '个性化',
+                  children: [
+                    SettingsRow(
+                      icon: Icons.palette_outlined,
+                      title: '外观设置',
+                      trailingText:
+                          '${_themeLabel(state.themeMode)}${state.dynamicColor ? ' · 动态取色' : ''}',
+                      showChevron: true,
+                      onTap: () =>
+                          _openSection(AppearanceSettingsPage(state: state)),
+                    ),
+                    SettingsRow(
+                      icon: Icons.translate_rounded,
+                      title: '翻译',
+                      trailingText:
+                          '${TranslatorLabels.labelOf(state.targetLang)}${state.autoTranslate ? ' · 自动' : ''}',
+                      showChevron: true,
+                      onTap: () =>
+                          _openSection(TranslationSettingsPage(state: state)),
+                    ),
+                    SettingsRow(
+                      icon: Icons.shield_outlined,
+                      title: '广告过滤',
+                      trailingText: state.adblockEnabled
+                          ? '已启用 · ${state.adblockRules.length} 条'
+                          : '已关闭',
+                      showChevron: true,
+                      onTap: () =>
+                          _openSection(AdblockSettingsPage(state: state)),
+                    ),
+                    SettingsRow(
+                      icon: Icons.privacy_tip_outlined,
+                      title: '隐私检测',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        PrivacyPage(state: state, account: acc),
+                      ),
+                    ),
+                  ],
+                ),
+
+                // 关于与更新
+                SettingsGroupCard(
+                  title: '关于与更新',
+                  children: [
+                    SettingsRow(
+                      bareIcon: true,
+                      iconWidget: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.asset(
+                          'assets/app_icon.png',
+                          width: 40,
+                          height: 40,
+                          errorBuilder: (_, __, ___) => Container(
+                            width: 40,
+                            height: 40,
+                            color: scheme.primaryContainer,
+                            child: Icon(
+                              Icons.send_rounded,
+                              color: scheme.onPrimaryContainer,
+                            ),
                           ),
-                          SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(value: 'system', label: Text('跟随系统')),
-                              ButtonSegment(value: 'light', label: Text('浅色')),
-                              ButtonSegment(value: 'dark', label: Text('深色')),
+                        ),
+                      ),
+                      title: 'Nagigram',
+                      subtitle: '版本 ${AppVersion.display}',
+                    ),
+                    SettingsRow(
+                      icon: Icons.swap_horiz_rounded,
+                      title: '更新渠道',
+                      trailingText: state.updateChannel == updateChannelStable
+                          ? '正式版'
+                          : '测试版',
+                      showChevron: true,
+                      onTap: _pickUpdateChannel,
+                    ),
+                    SettingsRow(
+                      icon: Icons.notifications_none_rounded,
+                      title: '接收更新通知',
+                      trailing: Switch(
+                        value: state.updateNotifications,
+                        onChanged: state.setUpdateNotifications,
+                      ),
+                    ),
+                    ListenableBuilder(
+                      listenable: state.updates,
+                      builder: (context, _) {
+                        final u = state.updates;
+                        final String title;
+                        if (u.downloading) {
+                          title = '正在下载更新';
+                        } else if (u.verifying) {
+                          title = '正在校验安装包';
+                        } else if (u.installing) {
+                          title = '正在安装更新';
+                        } else if (u.checking) {
+                          title = '正在检查更新';
+                        } else {
+                          title = '检查更新';
+                        }
+                        Widget? trailing;
+                        String trailingText = '';
+                        if (u.downloading) {
+                          trailing = Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                  value: u.progress > 0 ? u.progress : null,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '${(u.progress * 100).clamp(0, 100).round()}%',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.primary,
+                                ),
+                              ),
                             ],
-                            selected: {themeValue},
-                            onSelectionChanged: (s) {
-                              if (s.isNotEmpty)
-                                state.setSetting('theme_mode', s.first);
-                            },
-                            showSelectedIcon: false,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Divider(color: scheme.outlineVariant.withValues(alpha: 0.35)),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text('动态取色', style: TextStyle(fontSize: 14)),
-                          ),
-                          Switch(
-                            value: state.dynamicColor,
-                            onChanged: (v) => state.setBoolSetting('dynamic_color', v),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-
-                // 翻译
-                SectionCard(
-                  icon: Icons.translate_rounded,
-                  title: '翻译',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text('目标语言', style: TextStyle(fontSize: 14)),
-                          ),
-                          SizedBox(
-                            width: 220,
-                            child: InputDecorator(
-                              decoration: InputDecoration(
-                                labelText: '翻译为',
-                                floatingLabelBehavior:
-                                    FloatingLabelBehavior.never,
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
-                                ),
-                              ),
-                              child: DropdownButtonHideUnderline(
-                                child: DropdownButton<String>(
-                                  value: lang,
-                                  isDense: true,
-                                  isExpanded: true,
-                                  items: Translator.languages.entries
-                                      .map(
-                                        (e) => DropdownMenuItem<String>(
-                                          value: e.key,
-                                          child: Text(
-                                            e.value,
-                                            style: const TextStyle(
-                                              fontSize: 14,
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                      .toList(),
-                                  onChanged: (v) {
-                                    if (v != null)
-                                      state.setSetting('target_lang', v);
-                                  },
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          '自动翻译收到的消息',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        value: state.autoTranslate,
-                        onChanged: (v) =>
-                            state.setBoolSetting('auto_translate', v),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _endpointCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '翻译服务地址 · 可选',
-                          hintText: '默认 ${Translator.defaultBase}',
-                          prefixIcon: Icon(Icons.link_rounded),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: FilledButton.tonal(
-                          onPressed: () {
-                            state.setSetting(
-                              'translate_endpoint',
-                              _endpointCtrl.text.trim(),
-                            );
-                            _snack('翻译服务地址已保存');
-                          },
-                          child: const Text('保存'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // 广告过滤
-                SectionCard(
-                  icon: Icons.shield_outlined,
-                  title: '广告过滤',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          '启用广告词过滤',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        value: state.adblockEnabled,
-                        onChanged: (v) =>
-                            state.setBoolSetting('adblock_enabled', v),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _rulesCtrl,
-                        minLines: 4,
-                        maxLines: 8,
-                        decoration: const InputDecoration(
-                          labelText: '广告关键词 · 每行一个',
-                          hintText: '例如：\n代开发票\n加微信\n博彩',
-                          alignLabelWithHint: true,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: FilledButton.tonal(
-                          onPressed: () {
-                            state.setSetting('adblock_rules', _rulesCtrl.text);
-                            _snack(
-                              '广告过滤规则已保存 · ${state.adblockRules.length} 条',
-                            );
-                          },
-                          child: const Text('保存规则'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // 隐私检测
-                SectionCard(
-                  icon: Icons.privacy_tip_outlined,
-                  title: '隐私检测',
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: FilledButton.tonalIcon(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                PrivacyPage(state: state, account: acc),
-                          ),
+                          );
+                        } else if (u.verifying || u.installing || u.checking) {
+                          trailing = const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2.2),
+                          );
+                        } else if (u.hasUpdate) {
+                          trailingText = 'v${u.latestVersion} · 可更新';
+                        } else if (u.error != null) {
+                          trailingText = '重试';
+                        } else {
+                          trailingText = 'v${u.currentVersion}';
+                        }
+                        return SettingsRow(
+                          icon: Icons.system_update_alt_rounded,
+                          title: title,
+                          trailing: trailing,
+                          trailingText: trailingText,
+                          showChevron: !u.busy,
+                          enabled: !u.busy,
+                          onTap: u.busy ? null : () => _handleUpdateTap(u),
                         );
                       },
-                      icon: const Icon(Icons.fact_check_outlined, size: 18),
-                      label: const Text('开始隐私检测'),
                     ),
-                  ),
-                ),
-
-                // 更新
-                SectionCard(
-                  icon: Icons.system_update_alt_rounded,
-                  title: '更新',
-                  child: ListenableBuilder(
-                    listenable: state.updates,
-                    builder: (context, _) {
-                      final u = state.updates;
-                      final String status;
-                      final String label;
-                      VoidCallback? action;
-                      if (u.checking) {
-                        status = '正在检查更新…';
-                        label = '检查中';
-                      } else if (u.hasUpdate) {
-                        status = '发现新版本 ${u.latestVersion}';
-                        label = '下载更新';
-                        action = () => _openUpdate(u);
-                      } else if (u.error != null) {
-                        status = u.error!;
-                        label = '重试';
-                        action = () => u.check();
-                      } else if (u.latestVersion != null) {
-                        status = '已是最新版本 · ${u.currentVersion}';
-                        label = '检查更新';
-                        action = () => u.check();
-                      } else {
-                        status = '当前版本 · ${u.currentVersion}';
-                        label = '检查更新';
-                        action = () => u.check();
-                      }
-                      return LayoutBuilder(
-                        builder: (context, c) {
-                          final text = Text(
-                            status,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          );
-                          final button = FilledButton.tonal(
-                            onPressed: action,
-                            child: Text(label),
-                          );
-                          if (c.maxWidth < 360) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                text,
-                                const SizedBox(height: 10),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: button,
-                                ),
-                              ],
-                            );
-                          }
-                          return Row(
-                            children: [
-                              Expanded(child: text),
-                              const SizedBox(width: 12),
-                              button,
-                            ],
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
-
-                // 关于
-                SectionCard(
-                  icon: Icons.info_outline_rounded,
-                  title: '关于',
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      InkWell(
-                        onTap: _openRepo,
-                        borderRadius: BorderRadius.circular(10),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Row(
-                            children: [
-                              Icon(Icons.code_rounded, size: 19, color: scheme.primary),
-                              const SizedBox(width: 9),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'GitHub 仓库',
-                                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                                    ),
-                                    const SizedBox(height: 1),
-                                    Text(
-                                      updateRepo.replaceFirst('https://github.com/', ''),
-                                      style: TextStyle(fontSize: 12.5, color: scheme.primary),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(Icons.open_in_new_rounded, size: 17, color: scheme.primary),
-                            ],
-                          ),
-                        ),
+                    SettingsRow(
+                      icon: Icons.code_rounded,
+                      title: 'GitHub 仓库',
+                      trailingText: updateRepo.replaceFirst(
+                        'https://github.com/',
+                        '',
                       ),
-                      const SizedBox(height: 4),
-                      _kv(context, '应用', 'Nagigram · 第三方 Telegram 客户端 · 非官方'),
-                      _kv(
-                        context,
-                        '版本',
-                        '${AppVersion.display} · Rust core ${state.core.version}',
+                      trailing: Icon(
+                        Icons.open_in_new_rounded,
+                        size: 17,
+                        color: scheme.onSurfaceVariant,
                       ),
-                      _kv(
-                        context,
-                        'TDLib',
-                        acc.tdVersion.isEmpty ? '1.8.72' : acc.tdVersion,
-                      ),
-                      _kv(
-                        context,
-                        '核心',
-                        'telegram_core · Rust · 零第三方 crate｜Flutter UI · 零第三方 Dart 包',
-                      ),
-                      _kv(context, '数据目录', state.dataDir, selectable: true),
-                      _kv(
-                        context,
-                        'TDLib 日志',
-                        '${state.dataDir}\\logs\\tdlib.log',
-                        selectable: true,
-                      ),
-                    ],
-                  ),
+                      onTap: _openRepo,
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
         ),
       ],
-    );
-  }
-
-  Widget _kv(
-    BuildContext context,
-    String k,
-    String v, {
-    bool selectable = false,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 92,
-            child: Text(
-              k,
-              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-            ),
-          ),
-          Expanded(
-            child: selectable
-                ? SelectableText(
-                    v,
-                    style: const TextStyle(fontSize: 13, height: 1.4),
-                  )
-                : Text(v, style: const TextStyle(fontSize: 13, height: 1.4)),
-          ),
-        ],
-      ),
     );
   }
 }
