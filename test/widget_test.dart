@@ -274,11 +274,19 @@ void main() {
               'expected_size': 123456,
               'local': {'is_downloading_completed': false, 'path': ''},
             },
+            'thumbnail': {
+              'file': {
+                'id': 67,
+                'local': {'is_downloading_completed': true, 'path': r'C:\data\clip_thumb.jpg'},
+              },
+            },
           },
         },
       });
       expect(m.isVideo, isTrue);
       expect(m.videoFileId, 66);
+      expect(m.videoThumbFileId, 67);
+      expect(m.videoThumbPath, r'C:\data\clip_thumb.jpg');
       expect(m.videoName, 'clip.mp4');
       expect(m.videoDuration, 42);
       expect(m.videoSize, 123456);

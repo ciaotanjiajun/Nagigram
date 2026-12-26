@@ -490,6 +490,7 @@ class AppState extends ChangeNotifier {
 
   /// system / light / dark
   String get themeMode => config['theme_mode'] ?? 'system';
+  bool get dynamicColor => config['dynamic_color'] == 'true';
   String get targetLang => config['target_lang'] ?? 'zh-CN';
   bool get autoTranslate => config['auto_translate'] == 'true';
   bool get adblockEnabled => config['adblock_enabled'] == 'true';

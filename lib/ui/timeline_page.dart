@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
+import 'linkified_text.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
 
@@ -300,6 +301,7 @@ class _TimelineCardState extends State<_TimelineCard> {
     }
     final photoOk = m.isPhoto && m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
     final body = m.isPhoto ? (m.caption.isEmpty ? '[图片]' : m.caption) : (m.isDocument ? (m.caption.isEmpty ? '[文件] ${m.docName}' : m.caption) : m.text);
+    final bodyLinks = m.isPhoto ? m.captionLinks : (m.isDocument ? (m.caption.isEmpty ? m.textLinks : m.captionLinks) : m.textLinks);
     final onOpen = widget.onOpenChat == null ? null : () => widget.onOpenChat!(post.chatId);
 
     return Container(
@@ -377,8 +379,9 @@ class _TimelineCardState extends State<_TimelineCard> {
           ],
           if (body.trim().isNotEmpty) ...[
             const SizedBox(height: 10),
-            SelectableText(
+            LinkifiedText(
               body,
+              links: bodyLinks,
               style: TextStyle(fontSize: 14.5, height: 1.5, color: scheme.onSurface),
             ),
           ],

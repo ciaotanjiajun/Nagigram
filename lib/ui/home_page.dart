@@ -6,8 +6,10 @@ import '../core/app_state.dart';
 import '../core/td_account.dart';
 import 'account_switcher.dart';
 import 'chats_page.dart';
+import 'cloud_page.dart';
 import 'settings_page.dart';
 import 'timeline_page.dart';
+import 'video_page.dart';
 import 'widgets.dart';
 
 class HomePage extends StatefulWidget {
@@ -74,26 +76,14 @@ class _HomePageState extends State<HomePage> {
                 _navIndex = 0;
               }),
             ),
-          2 => const PlaceholderPage(
-              icon: Icons.smart_display_outlined,
-              title: '短视频流',
-              desc: '类 TikTok 的竖屏视频流，自动播放频道里的视频内容。',
-              bullets: [
-                '需要补齐媒体文件下载、缓存与视频播放管线',
-                'Windows 端计划用 FFI 调用系统媒体能力或嵌入开源播放器',
-                '先完成文本会话 MVP，再立项媒体播放',
-              ],
+          2 => VideoPage(
+              account: acc,
+              onOpenChat: (id) => setState(() {
+                _selectedChatId = id;
+                _navIndex = 0;
+              }),
             ),
-          3 => const PlaceholderPage(
-              icon: Icons.cloud_outlined,
-              title: '云盘',
-              desc: '聚合收藏夹与各会话里的文件消息，做成文件管理入口。',
-              bullets: [
-                '收藏夹与文件消息列表、按类型筛选、下载/转发',
-                'PikPak 入口 · Turrit 的网盘实际是 Telegram 存储 + PikPak 跳转',
-                '需要文件下载与本地缓存目录管理',
-              ],
-            ),
+          3 => CloudPage(account: acc),
           _ => SettingsPage(state: state, account: acc),
         };
 

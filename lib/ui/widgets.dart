@@ -120,6 +120,102 @@ class SectionCard extends StatelessWidget {
   }
 }
 
+/// 统一导航栏滑块：单条胶囊轨道 + 随选中项滑动的指示块，文字颜色与滑块同一动画进度。
+class SlidingTabBar extends StatelessWidget {
+  const SlidingTabBar({
+    super.key,
+    required this.tabs,
+    required this.index,
+    required this.onChanged,
+    this.height = 40,
+    this.trackColor,
+    this.thumbColor,
+  });
+
+  final List<String> tabs;
+  final int index;
+  final ValueChanged<int> onChanged;
+  final double height;
+  final Color? trackColor;
+  final Color? thumbColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final n = tabs.length;
+    if (n == 0) return const SizedBox.shrink();
+    final safeIndex = index.clamp(0, n - 1);
+    const pad = 4.0;
+    const radius = 14.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
+        final seg = (width - pad * 2) / n;
+        return Container(
+          height: height,
+          decoration: BoxDecoration(
+            color: trackColor ?? scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                left: pad + safeIndex * seg,
+                top: pad,
+                bottom: pad,
+                width: seg,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: thumbColor ?? scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(radius - pad),
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: Row(
+                  children: [
+                    for (var i = 0; i < n; i++)
+                      Expanded(
+                        child: Semantics(
+                          button: true,
+                          selected: i == safeIndex,
+                          label: tabs[i],
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => onChanged(i),
+                              child: Center(
+                                child: AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 180),
+                                  curve: Curves.easeOut,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: i == safeIndex ? FontWeight.w700 : FontWeight.w500,
+                                    color: i == safeIndex ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                                  ),
+                                  child: Text(tabs[i], maxLines: 1, overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// 下一阶段功能的占位页（明确标注未实现，避免误导）。
 class PlaceholderPage extends StatelessWidget {
   const PlaceholderPage({

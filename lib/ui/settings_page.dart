@@ -53,6 +53,11 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!ok) _snack('无法打开浏览器，请访问 GitHub Releases 下载');
   }
 
+  Future<void> _openRepo() async {
+    final ok = await openExternalUrl(updateRepo);
+    if (!ok) _snack('无法打开浏览器，请访问 $updateRepo');
+  }
+
   Future<void> _confirmLogout() async {
     final state = widget.state;
     final ok = await showDialog<bool>(
@@ -220,23 +225,42 @@ class _SettingsPageState extends State<SettingsPage> {
                 SectionCard(
                   icon: Icons.palette_outlined,
                   title: '外观',
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Expanded(
-                        child: Text('主题模式', style: TextStyle(fontSize: 14)),
-                      ),
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'system', label: Text('跟随系统')),
-                          ButtonSegment(value: 'light', label: Text('浅色')),
-                          ButtonSegment(value: 'dark', label: Text('深色')),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text('主题模式', style: TextStyle(fontSize: 14)),
+                          ),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(value: 'system', label: Text('跟随系统')),
+                              ButtonSegment(value: 'light', label: Text('浅色')),
+                              ButtonSegment(value: 'dark', label: Text('深色')),
+                            ],
+                            selected: {themeValue},
+                            onSelectionChanged: (s) {
+                              if (s.isNotEmpty)
+                                state.setSetting('theme_mode', s.first);
+                            },
+                            showSelectedIcon: false,
+                          ),
                         ],
-                        selected: {themeValue},
-                        onSelectionChanged: (s) {
-                          if (s.isNotEmpty)
-                            state.setSetting('theme_mode', s.first);
-                        },
-                        showSelectedIcon: false,
+                      ),
+                      const SizedBox(height: 12),
+                      Divider(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text('动态取色', style: TextStyle(fontSize: 14)),
+                          ),
+                          Switch(
+                            value: state.dynamicColor,
+                            onChanged: (v) => state.setBoolSetting('dynamic_color', v),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -476,6 +500,37 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      InkWell(
+                        onTap: _openRepo,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: [
+                              Icon(Icons.code_rounded, size: 19, color: scheme.primary),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'GitHub 仓库',
+                                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      updateRepo.replaceFirst('https://github.com/', ''),
+                                      style: TextStyle(fontSize: 12.5, color: scheme.primary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(Icons.open_in_new_rounded, size: 17, color: scheme.primary),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
                       _kv(context, '应用', 'Nagigram · 第三方 Telegram 客户端 · 非官方'),
                       _kv(
                         context,

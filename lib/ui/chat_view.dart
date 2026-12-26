@@ -2,19 +2,26 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
+import 'linkified_text.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
 
-/// 用系统默认程序打开本地文件：Windows 走 cmd start，Linux 走 xdg-open，Android 暂不支持。
+/// 用系统默认程序打开本地文件：Windows 走 cmd start，Linux 走 xdg-open，
+/// Android 通过 MethodChannel 以 FileProvider URI 调 ACTION_VIEW。
 void openWithSystem(String path) {
   if (Platform.isWindows) {
     Process.run('cmd', ['/c', 'start', '', path]).catchError((_) => ProcessResult(0, 1, '', ''));
   } else if (Platform.isLinux) {
     Process.run('xdg-open', [path]).catchError((_) => ProcessResult(0, 1, '', ''));
+  } else if (Platform.isAndroid) {
+    const MethodChannel('nagigram/platform')
+        .invokeMethod('openFile', {'path': path})
+        .catchError((_) => null);
   }
 }
 
@@ -804,8 +811,9 @@ class _MessageBubble extends StatelessWidget {
                 _photoView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text(
+                  LinkifiedText(
                     message.caption,
+                    links: message.captionLinks,
                     style: TextStyle(fontSize: 15, height: 1.42, color: fg),
                   ),
                 ],
@@ -813,8 +821,9 @@ class _MessageBubble extends StatelessWidget {
                 _documentView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text(
+                  LinkifiedText(
                     message.caption,
+                    links: message.captionLinks,
                     style: TextStyle(fontSize: 15, height: 1.42, color: fg),
                   ),
                 ],
@@ -822,8 +831,9 @@ class _MessageBubble extends StatelessWidget {
                 _voiceView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text(
+                  LinkifiedText(
                     message.caption,
+                    links: message.captionLinks,
                     style: TextStyle(fontSize: 15, height: 1.42, color: fg),
                   ),
                 ],
@@ -831,14 +841,16 @@ class _MessageBubble extends StatelessWidget {
                 _videoView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Text(
+                  LinkifiedText(
                     message.caption,
+                    links: message.captionLinks,
                     style: TextStyle(fontSize: 15, height: 1.42, color: fg),
                   ),
                 ],
               ] else
-                Text(
+                LinkifiedText(
                   message.text,
+                  links: message.textLinks,
                   style: TextStyle(fontSize: 15, height: 1.42, color: fg),
                 ),
               if (message.translation != null) ...[

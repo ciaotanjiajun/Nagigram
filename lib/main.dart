@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'core/app_state.dart';
+import 'core/system_accent.dart';
 import 'ui/home_page.dart';
 import 'ui/login_page.dart';
 import 'ui/theme.dart';
@@ -35,6 +36,22 @@ class TelegramApp extends StatefulWidget {
 
 class _TelegramAppState extends State<TelegramApp> {
   Timer? _titleTimer;
+  Color? _systemSeed;
+  bool _accentLoading = false;
+  bool _accentLoaded = false;
+
+  void _ensureDynamicAccent(AppState state) {
+    if (!state.dynamicColor || _accentLoaded || _accentLoading) return;
+    _accentLoading = true;
+    loadSystemAccentColor().then((color) {
+      if (!mounted) return;
+      setState(() {
+        _systemSeed = color;
+        _accentLoaded = true;
+        _accentLoading = false;
+      });
+    });
+  }
 
   @override
   void initState() {
@@ -107,14 +124,18 @@ class _TelegramAppState extends State<TelegramApp> {
           _ => ThemeMode.system,
         };
         final acc = state.account;
+        _ensureDynamicAccent(state);
+        final seed = state.dynamicColor && _systemSeed != null
+            ? _systemSeed!
+            : kBrandSeed;
         final Widget home = (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)
             : HomePage(key: ValueKey('home-${state.activeKey}'), state: state);
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'Nagigram',
-          theme: buildAppTheme(Brightness.light),
-          darkTheme: buildAppTheme(Brightness.dark),
+          theme: buildAppTheme(Brightness.light, seedColor: seed),
+          darkTheme: buildAppTheme(Brightness.dark, seedColor: seed),
           themeMode: themeMode,
           home: home,
         );

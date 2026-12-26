@@ -30,13 +30,47 @@ extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> Hmodule;
     fn GetProcAddress(hModule: Hmodule, lpProcName: *const u8) -> *mut c_void;
     fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
+    fn GetCurrentProcessId() -> u32;
 }
 
 #[cfg(target_os = "windows")]
 #[link(name = "user32")]
 extern "system" {
-    fn FindWindowW(lpClassName: *const u16, lpWindowName: *const u16) -> *mut c_void;
     fn SetWindowTextW(hWnd: *mut c_void, lpString: *const u16) -> i32;
+    fn EnumWindows(lpEnumFunc: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32, lParam: *mut c_void) -> i32;
+    fn GetWindowThreadProcessId(hWnd: *mut c_void, lpdwProcessId: *mut u32) -> u32;
+    fn GetClassNameW(hWnd: *mut c_void, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+    fn IsWindowVisible(hWnd: *mut c_void) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+struct WindowLookup {
+    pid: u32,
+    class: Vec<u16>,
+    found: *mut c_void,
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn find_own_window_proc(hwnd: *mut c_void, lparam: *mut c_void) -> i32 {
+    let ctx = &mut *(lparam as *mut WindowLookup);
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid != ctx.pid {
+        return 1;
+    }
+    let mut buf = [0u16; 128];
+    let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if len <= 0 {
+        return 1;
+    }
+    if &buf[..len as usize] == ctx.class.as_slice() {
+        ctx.found = hwnd;
+        return 0;
+    }
+    1
 }
 
 #[cfg(unix)]
@@ -784,7 +818,17 @@ pub extern "C" fn tg_set_window_title(title: *const c_char) -> i32 {
         let res = std::panic::catch_unwind(|| {
             let text = unsafe { cstr_to_string(title) }.unwrap_or_default();
             let class = wide("FLUTTER_RUNNER_WIN32_WINDOW");
-            let hwnd = unsafe { FindWindowW(class.as_ptr(), ptr::null()) };
+            // 只查找当前进程的可见 Flutter 窗口：其它 Flutter 应用（例如 Hiddify）
+            // 可能也有同窗口类的隐藏 / 可见窗口，FindWindowW 会改错窗口标题。
+            let mut ctx = WindowLookup {
+                pid: unsafe { GetCurrentProcessId() },
+                class: class[..class.len().saturating_sub(1)].to_vec(),
+                found: ptr::null_mut(),
+            };
+            unsafe {
+                EnumWindows(find_own_window_proc, &mut ctx as *mut WindowLookup as *mut c_void);
+            }
+            let hwnd = ctx.found;
             if hwnd.is_null() {
                 return 0;
             }
