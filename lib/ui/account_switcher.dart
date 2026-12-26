@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import 'widgets.dart';
 
@@ -21,7 +22,7 @@ class _AccountSwitcherDialog extends StatelessWidget {
 
   String _status(TdAccount acc) {
     if (acc.isReady) {
-      if (acc.mePhone.isNotEmpty) return acc.mePhone;
+      if (acc.mePhone.isNotEmpty) return maskPhone(acc.mePhone);
       return acc.chatCountLabel.isEmpty ? '已登录' : '${acc.chatCountLabel} · 已登录';
     }
     switch (acc.authState) {
@@ -158,7 +159,7 @@ class _AccountSwitcherDialog extends StatelessWidget {
                                       const SizedBox(height: 2),
                                       Text(
                                         _status(acc),
-                                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                                        style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                                       ),
                                     ],
                                   ),

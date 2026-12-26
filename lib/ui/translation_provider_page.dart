@@ -282,14 +282,14 @@ class _ProviderBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final (icon, color) = _providerVisual(providerId);
     return Container(
-      width: 40,
-      height: 40,
+      width: 38,
+      height: 38,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(12),
+        shape: BoxShape.circle,
       ),
-      child: Icon(icon, size: 21, color: color),
+      child: Icon(icon, size: 20, color: color),
     );
   }
 }
