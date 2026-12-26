@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 
 import 'app_version.dart';
+import 'link_text.dart';
 
 const String updateRepo = 'https://github.com/ciaotanjiajun/Nagigram';
 
@@ -155,10 +156,12 @@ class UpdateChecker extends ChangeNotifier {
 
 /// 用系统默认浏览器打开链接。
 Future<bool> openExternalUrl(String url) async {
+  final target = url.trim();
+  if (!isAllowedExternalUrl(target)) return false;
   if (Platform.isAndroid) {
     try {
       final ok = await const MethodChannel('nagigram/platform')
-          .invokeMethod<bool>('openUrl', {'url': url});
+          .invokeMethod<bool>('openUrl', {'url': target});
       if (ok == true) return true;
     } catch (_) {}
     try {
@@ -167,7 +170,7 @@ Future<bool> openExternalUrl(String url) async {
         '-a',
         'android.intent.action.VIEW',
         '-d',
-        url,
+        target,
       ]);
       return r.exitCode == 0;
     } catch (_) {
@@ -176,15 +179,16 @@ Future<bool> openExternalUrl(String url) async {
   }
   try {
     if (Platform.isWindows) {
-      final r = await Process.run('cmd', ['/c', 'start', '', url]);
+      // 不走 cmd start，避免链接里的 & 被 shell 截断。
+      final r = await Process.run('rundll32', ['url.dll,FileProtocolHandler', target]);
       return r.exitCode == 0;
     }
     if (Platform.isLinux) {
-      final r = await Process.run('xdg-open', [url]);
+      final r = await Process.run('xdg-open', [target]);
       return r.exitCode == 0;
     }
     if (Platform.isMacOS) {
-      final r = await Process.run('open', [url]);
+      final r = await Process.run('open', [target]);
       return r.exitCode == 0;
     }
   } catch (_) {}

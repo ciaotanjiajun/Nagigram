@@ -356,7 +356,7 @@ class TdAccount extends ChangeNotifier {
         if (list != null && content is Map) {
           final i = list.indexWhere((x) => x.id == msgId);
           if (i >= 0) {
-            list[i].text = messageTextFromContent(Map<String, dynamic>.from(content));
+            list[i].updateFromContent(Map<String, dynamic>.from(content));
             notifyListeners();
           }
         }
@@ -967,6 +967,119 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 静默下载视频缩略图；失败保持渐变占位，不打扰用户。
+  Future<void> downloadVideoThumb(TgMessage m) async {
+    if (demo || !m.isVideo || m.videoThumbFileId <= 0 || m.videoThumbRequested || m.videoThumbLoading) return;
+    if (m.videoThumbPath.isNotEmpty && File(m.videoThumbPath).existsSync()) return;
+    m.videoThumbRequested = true;
+    m.videoThumbLoading = true;
+    final fid = m.videoThumbFileId;
+    try {
+      final res = await invokeChecked('downloadFile', {
+        'file_id': fid,
+        'priority': 12,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 45));
+      if (_disposed || m.videoThumbFileId != fid) return;
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) m.videoThumbPath = path;
+    } catch (_) {
+      // 缩略图加载失败保持占位，不打扰用户
+    } finally {
+      if (m.videoThumbFileId == fid) m.videoThumbLoading = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  // ─────────────── cross-chat media search (videos / netdisk) ───────────────
+
+  /// 跨主会话列表聚合媒体消息：
+  /// - [filter] 传 TDLib SearchMessagesFilter 类型，例如 searchMessagesFilterVideo /
+  ///   searchMessagesFilterDocument / searchMessagesFilterPhoto；
+  /// - 返回本页消息与下一页游标；演示模式从本地演示消息里按类型过滤。
+  Future<MediaSlice> searchMedia(
+    String filter, {
+    String offset = '',
+    int limit = 40,
+  }) async {
+    if (demo) {
+      final all = <TgMessage>[];
+      final seen = <String>{};
+      for (final list in messages.values) {
+        for (final m in list) {
+          final match = switch (filter) {
+            'searchMessagesFilterVideo' => m.isVideo,
+            'searchMessagesFilterDocument' => m.isDocument,
+            'searchMessagesFilterPhoto' => m.isPhoto,
+            _ => false,
+          };
+          if (!match) continue;
+          if (seen.add('${m.chatId}:${m.id}')) all.add(m);
+        }
+      }
+      all.sort((a, b) => b.date.compareTo(a.date));
+      final start = int.tryParse(offset) ?? 0;
+      if (start >= all.length) {
+        return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+      }
+      final end = (start + limit).clamp(0, all.length);
+      return MediaSlice(
+        messages: all.sublist(start, end),
+        nextOffset: end < all.length ? '$end' : '',
+        hasMore: end < all.length,
+      );
+    }
+
+    final res = await invokeChecked('searchMessages', {
+      'chat_list': {'@type': 'chatListMain'},
+      'query': '',
+      'offset': offset,
+      'limit': limit,
+      'filter': {'@type': filter},
+      'min_date': 0,
+      'max_date': 0,
+    }, const Duration(seconds: 30));
+
+    dynamic rawList = res['messages'];
+    dynamic found = res['found_messages'];
+    if (rawList == null && found is Map) rawList = found['messages'];
+    final out = <TgMessage>[];
+    final seen = <String>{};
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        Map<String, dynamic> raw;
+        if (item['message'] is Map) {
+          raw = Map<String, dynamic>.from(item['message'] as Map);
+          raw['chat_id'] ??= item['chat_id'];
+        } else {
+          raw = Map<String, dynamic>.from(item);
+        }
+        final m = TgMessage.fromRaw(raw);
+        if (m.id == 0) continue;
+        if (!seen.add('${m.chatId}:${m.id}')) continue;
+        out.add(m);
+      }
+    }
+
+    String next = '';
+    final directNext = res['next_offset'];
+    if (directNext is String) {
+      next = directNext;
+    } else if (found is Map && found['next_offset'] is String) {
+      next = found['next_offset'] as String;
+    }
+    return MediaSlice(
+      messages: out,
+      nextOffset: next,
+      hasMore: next.isNotEmpty && out.isNotEmpty,
+    );
+  }
+
   // ─────────────── channel timeline ───────────────
 
   /// 聚合已加入频道的最近帖子，按时间倒序（首页，一次性加载）。
@@ -1231,6 +1344,7 @@ class TdAccount extends ChangeNotifier {
         TgMessage(id: 101, chatId: 1, isOutgoing: false, date: now - 3600, text: 'Hey! Have you tried the new Rust + Flutter Nagigram client?'),
         TgMessage(id: 102, chatId: 1, isOutgoing: true, date: now - 3500, text: '刚刚把骨架搭好，正在接 TDLib。'),
         TgMessage(id: 103, chatId: 1, isOutgoing: false, date: now - 1800, text: 'Looks great! Can it translate messages?'),
+        TgMessage(id: 107, chatId: 1, isOutgoing: false, date: now - 1500, text: '项目仓库：https://github.com/ciaotanjiajun/Nagigram'),
         TgMessage(
           id: 105,
           chatId: 1,

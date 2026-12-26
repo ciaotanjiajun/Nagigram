@@ -180,24 +180,12 @@ class _ChatsPageState extends State<ChatsPage> {
           ),
         ),
         const SizedBox(height: 10),
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: _filters.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
-            itemBuilder: (context, i) {
-              final f = _filters[i];
-              return ChoiceChip(
-                label: Text(f[1], style: const TextStyle(fontSize: 12.5)),
-                selected: _filter == f[0],
-                onSelected: (_) => setState(() => _filter = f[0]),
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-              );
-            },
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SlidingTabBar(
+            tabs: [for (final f in _filters) f[1]],
+            index: _filters.indexWhere((f) => f[0] == _filter),
+            onChanged: (i) => setState(() => _filter = _filters[i][0]),
           ),
         ),
         const SizedBox(height: 8),

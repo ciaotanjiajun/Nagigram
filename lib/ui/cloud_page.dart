@@ -1,0 +1,640 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../core/models.dart';
+import '../core/td_account.dart';
+import 'chat_view.dart' show openWithSystem;
+import 'widgets.dart';
+
+/// 网盘：跨会话聚合文件 / 图片 / 视频消息，支持分页、下载并用系统程序打开。
+class CloudPage extends StatefulWidget {
+  const CloudPage({super.key, required this.account});
+
+  final TdAccount account;
+
+  @override
+  State<CloudPage> createState() => _CloudPageState();
+}
+
+class _CloudPageState extends State<CloudPage> {
+  static const _tabs = <(String, String)>[
+    ('searchMessagesFilterDocument', '文件'),
+    ('searchMessagesFilterPhoto', '图片'),
+    ('searchMessagesFilterVideo', '视频'),
+  ];
+
+  int _index = 0;
+  List<TgMessage> _items = [];
+  final Set<String> _seen = {};
+  String _nextOffset = '';
+  bool _hasMore = false;
+  bool _loading = true;
+  bool _loadingMore = false;
+  String? _error;
+  int _requestId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant CloudPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.account != widget.account) _load();
+  }
+
+  String get _filter => _tabs[_index].$1;
+
+  Future<void> _load() async {
+    final req = ++_requestId;
+    final filter = _filter;
+    setState(() {
+      _loading = true;
+      _loadingMore = false;
+      _error = null;
+    });
+    _items = [];
+    _seen.clear();
+    _nextOffset = '';
+    _hasMore = false;
+    try {
+      final slice = await widget.account.searchMedia(filter, limit: 40);
+      if (!mounted || req != _requestId) return;
+      final list = <TgMessage>[];
+      for (final m in slice.messages) {
+        if (_seen.add('${m.chatId}:${m.id}')) list.add(m);
+      }
+      setState(() {
+        _items = list;
+        _nextOffset = slice.nextOffset;
+        _hasMore = slice.hasMore;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || req != _requestId) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    final req = _requestId;
+    final filter = _filter;
+    final offset = _nextOffset;
+    setState(() => _loadingMore = true);
+    try {
+      final slice = await widget.account.searchMedia(filter, offset: offset, limit: 40);
+      if (!mounted || req != _requestId) return;
+      setState(() {
+        for (final m in slice.messages) {
+          if (_seen.add('${m.chatId}:${m.id}')) _items.add(m);
+        }
+        _nextOffset = slice.nextOffset;
+        _hasMore = slice.hasMore;
+        _loadingMore = false;
+      });
+    } catch (e) {
+      if (!mounted || req != _requestId) return;
+      setState(() => _loadingMore = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('加载更多失败：${e.toString().replaceFirst('Exception: ', '')}')),
+      );
+    }
+  }
+
+  void _switchTab(int i) {
+    if (i == _index || i < 0 || i >= _tabs.length) return;
+    setState(() => _index = i);
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 16, 12),
+          child: Row(
+            children: [
+              const Text('网盘', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              const Spacer(),
+              IconButton(
+                tooltip: '刷新网盘',
+                onPressed: _loading || _loadingMore ? null : _load,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: LayoutBuilder(
+            builder: (context, constraints) => Align(
+              alignment: Alignment.centerLeft,
+              child: SizedBox(
+                width: constraints.maxWidth.clamp(0, 360).toDouble(),
+                child: SlidingTabBar(
+                  tabs: [for (final t in _tabs) t.$2],
+                  index: _index,
+                  onChanged: _switchTab,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(child: _buildBody(context, scheme)),
+      ],
+    );
+  }
+
+  Widget _buildBody(BuildContext context, ColorScheme scheme) {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.cloud_off_outlined, size: 44, color: scheme.onSurfaceVariant),
+              const SizedBox(height: 12),
+              const Text('读取网盘失败', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Text(_error!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: scheme.error)),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _load, child: const Text('重试')),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_items.isEmpty) {
+      final emptyLabel = switch (_index) {
+        0 => '暂无文件',
+        1 => '暂无图片',
+        _ => '暂无视频',
+      };
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_outlined, size: 44, color: scheme.outline),
+            const SizedBox(height: 12),
+            Text(emptyLabel, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+          ],
+        ),
+      );
+    }
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 960),
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          itemCount: _items.length + (_hasMore ? 1 : 0),
+          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          itemBuilder: (context, i) {
+            if (i >= _items.length) {
+              return Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Center(
+                  child: OutlinedButton.icon(
+                    onPressed: _loadingMore ? null : _loadMore,
+                    icon: _loadingMore
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.expand_more_rounded, size: 18),
+                    label: Text(_loadingMore ? '正在加载…' : '加载更多'),
+                  ),
+                ),
+              );
+            }
+            final m = _items[i];
+            final chatTitle = widget.account.chats[m.chatId]?.title ?? '未知会话';
+            if (_index == 1) {
+              return _PhotoRow(
+                key: ValueKey('${m.chatId}-${m.id}'),
+                message: m,
+                chatTitle: chatTitle,
+                account: widget.account,
+              );
+            }
+            return _MediaRow(
+              key: ValueKey('${m.chatId}-${m.id}'),
+              message: m,
+              chatTitle: chatTitle,
+              account: widget.account,
+              videoMode: _index == 2,
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+String _formatBytes(int bytes) {
+  if (bytes <= 0) return '';
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+}
+
+IconData _fileIcon(String name) {
+  final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+  if (ext == 'pdf') return Icons.picture_as_pdf_outlined;
+  if (const {'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'}.contains(ext)) return Icons.folder_zip_outlined;
+  if (const {'doc', 'docx', 'odt', 'rtf'}.contains(ext)) return Icons.description_outlined;
+  if (const {'xls', 'xlsx', 'csv', 'ods'}.contains(ext)) return Icons.table_chart_outlined;
+  if (const {'ppt', 'pptx', 'odp'}.contains(ext)) return Icons.slideshow_outlined;
+  if (const {'mp4', 'mov', 'mkv', 'avi', 'webm', 'm4v'}.contains(ext)) return Icons.movie_outlined;
+  if (const {'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'}.contains(ext)) return Icons.audiotrack_outlined;
+  if (const {'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic'}.contains(ext)) return Icons.image_outlined;
+  if (const {'apk', 'exe', 'dmg', 'deb', 'msi'}.contains(ext)) return Icons.install_desktop_outlined;
+  if (const {'txt', 'md', 'json', 'xml', 'yaml', 'yml', 'log'}.contains(ext)) return Icons.article_outlined;
+  return Icons.insert_drive_file_outlined;
+}
+
+class _MediaRow extends StatefulWidget {
+  const _MediaRow({
+    super.key,
+    required this.message,
+    required this.chatTitle,
+    required this.account,
+    this.videoMode = false,
+  });
+
+  final TgMessage message;
+  final String chatTitle;
+  final TdAccount account;
+  final bool videoMode;
+
+  @override
+  State<_MediaRow> createState() => _MediaRowState();
+}
+
+class _MediaRowState extends State<_MediaRow> {
+  bool _busy = false;
+
+  String get _localPath => widget.videoMode ? widget.message.videoPath : widget.message.docPath;
+
+  Future<void> _openOrDownload() async {
+    if (_busy) return;
+    final m = widget.message;
+    if (_localPath.isNotEmpty && File(_localPath).existsSync()) {
+      openWithSystem(_localPath);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      if (widget.videoMode) {
+        await widget.account.downloadVideo(m);
+      } else {
+        await widget.account.downloadDocument(m);
+      }
+      if (!mounted) return;
+      final path = _localPath;
+      if (path.isNotEmpty && File(path).existsSync()) {
+        openWithSystem(path);
+      } else {
+        final err = widget.videoMode ? m.videoError : m.docError;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('下载失败：${err ?? '未完成'}')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final m = widget.message;
+    final rawName = widget.videoMode
+        ? (m.videoName.trim().isNotEmpty ? m.videoName.trim() : (m.caption.trim().isNotEmpty ? m.caption.trim() : '未命名视频'))
+        : (m.docName.trim().isNotEmpty ? m.docName.trim() : '未命名文件');
+    final size = _formatBytes(widget.videoMode ? m.videoSize : m.docSize);
+    final parts = <String>[
+      if (widget.videoMode && m.videoDuration > 0) formatDuration(m.videoDuration),
+      if (size.isNotEmpty) size,
+      widget.chatTitle,
+      formatChatListTime(m.date),
+    ];
+    final hasLocal = _localPath.isNotEmpty && File(_localPath).existsSync();
+    final icon = widget.videoMode ? Icons.movie_outlined : _fileIcon(rawName);
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _busy ? null : _openOrDownload,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, size: 22, color: scheme.onPrimaryContainer),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      rawName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      parts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2)),
+                )
+              else
+                IconButton(
+                  tooltip: hasLocal ? '打开' : (widget.videoMode ? '播放' : '下载'),
+                  onPressed: _openOrDownload,
+                  icon: Icon(hasLocal ? Icons.open_in_new_rounded : (widget.videoMode ? Icons.play_circle_outline_rounded : Icons.download_rounded)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PhotoRow extends StatefulWidget {
+  const _PhotoRow({
+    super.key,
+    required this.message,
+    required this.chatTitle,
+    required this.account,
+  });
+
+  final TgMessage message;
+  final String chatTitle;
+  final TdAccount account;
+
+  @override
+  State<_PhotoRow> createState() => _PhotoRowState();
+}
+
+class _PhotoRowState extends State<_PhotoRow> {
+  Future<void> _open() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _PhotoPreviewDialog(
+        message: widget.message,
+        chatTitle: widget.chatTitle,
+        account: widget.account,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final m = widget.message;
+    final title = m.caption.trim().isNotEmpty ? m.caption.trim() : '图片';
+    final hasThumb = m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _open,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: hasThumb
+                      ? Image.file(File(m.photoPath), fit: BoxFit.cover)
+                      : ColoredBox(
+                          color: scheme.primaryContainer.withValues(alpha: 0.7),
+                          child: Icon(Icons.image_outlined, size: 22, color: scheme.onPrimaryContainer),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${widget.chatTitle} · ${formatChatListTime(m.date)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: '查看图片',
+                onPressed: _open,
+                icon: const Icon(Icons.visibility_outlined),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PhotoPreviewDialog extends StatefulWidget {
+  const _PhotoPreviewDialog({
+    required this.message,
+    required this.chatTitle,
+    required this.account,
+  });
+
+  final TgMessage message;
+  final String chatTitle;
+  final TdAccount account;
+
+  @override
+  State<_PhotoPreviewDialog> createState() => _PhotoPreviewDialogState();
+}
+
+class _PhotoPreviewDialogState extends State<_PhotoPreviewDialog> {
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureLoaded());
+  }
+
+  Future<void> _ensureLoaded() async {
+    final m = widget.message;
+    if (m.photoPath.isNotEmpty && File(m.photoPath).existsSync()) return;
+    if (m.photoFileId <= 0) {
+      setState(() => _error = '这张图片没有可下载的源文件');
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await widget.account.downloadPhoto(m);
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        if (m.photoPath.isEmpty || !File(m.photoPath).existsSync()) {
+          _error = m.photoError ?? '图片下载未完成';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final m = widget.message;
+    final title = m.caption.trim().isNotEmpty ? m.caption.trim() : (widget.chatTitle);
+    final hasImage = m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
+    final imageHeight = (MediaQuery.sizeOf(context).height * 0.55).clamp(220.0, 500.0);
+    return Dialog(
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: imageHeight,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                    width: double.infinity,
+                    alignment: Alignment.center,
+                    child: hasImage
+                        ? Image.file(
+                            File(m.photoPath),
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, __, ___) => _errorBox(scheme, '图片加载失败'),
+                          )
+                        : _loading
+                            ? const Padding(
+                                padding: EdgeInsets.all(36),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SizedBox(width: 26, height: 26, child: CircularProgressIndicator(strokeWidth: 2.4)),
+                                    SizedBox(height: 12),
+                                    Text('正在下载图片…', style: TextStyle(fontSize: 13)),
+                                  ],
+                                ),
+                              )
+                            : _errorBox(scheme, _error ?? '暂无图片'),
+                  ),
+                ),
+              ),
+            ),
+            if (_error != null && !hasImage && !_loading)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Align(
+                  child: FilledButton(onPressed: _ensureLoaded, child: const Text('重试')),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _errorBox(ColorScheme scheme, String text) {
+    return Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.broken_image_outlined, size: 34, color: scheme.onSurfaceVariant),
+          const SizedBox(height: 10),
+          Text(text, textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+}

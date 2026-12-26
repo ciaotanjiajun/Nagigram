@@ -1,3 +1,5 @@
+import 'link_text.dart';
+
 /// 从 TDLib 的 chatPhotoInfo / profilePhoto 里取第一个可用文件 id（优先 small）。
 int photoFileIdFrom(dynamic photo) {
   if (photo is! Map) return 0;
@@ -120,6 +122,8 @@ class TgMessage {
     required this.date,
     required this.text,
     this.caption = '',
+    this.textLinks = const [],
+    this.captionLinks = const [],
     this.isPhoto = false,
     this.photoFileId = 0,
     this.photoPath = '',
@@ -139,6 +143,8 @@ class TgMessage {
     this.videoSize = 0,
     this.videoDuration = 0,
     this.videoPath = '',
+    this.videoThumbFileId = 0,
+    this.videoThumbPath = '',
     this.isSticker = false,
     this.stickerFileId = 0,
     this.stickerEmoji = '',
@@ -157,6 +163,10 @@ class TgMessage {
 
   /// 图片/文件消息的说明文字；文本消息等于正文
   String caption;
+
+  /// 正文与说明文字里的可点击链接（来自 TDLib 文本实体）
+  List<TextLink> textLinks;
+  List<TextLink> captionLinks;
 
   /// messagePhoto：是否带图片、最佳尺寸对应的 TDLib file_id、本地已下载路径
   bool isPhoto;
@@ -197,9 +207,17 @@ class TgMessage {
   int videoDuration;
   String videoPath;
 
+  /// messageVideo 的缩略图（TDLib video.thumbnail.file）与本地路径
+  int videoThumbFileId;
+  String videoThumbPath;
+
   /// 视频下载状态（运行期）
   bool videoLoading = false;
   String? videoError;
+
+  /// 视频缩略图下载状态（运行期）
+  bool videoThumbLoading = false;
+  bool videoThumbRequested = false;
 
   /// messageSticker：贴纸，缩略图（或贴纸本体）的 TDLib file_id、emoji、本地图片路径
   bool isSticker;
@@ -214,6 +232,21 @@ class TgMessage {
   /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
   String get translatableText => (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
 
+  /// 消息内容被编辑时同步正文、说明文字与链接实体。
+  void updateFromContent(Map<String, dynamic> content) {
+    text = messageTextFromContent(content);
+    if (content['@type'] == 'messageText') {
+      final formatted = parseFormattedText(content['text']);
+      caption = formatted.text;
+      textLinks = formatted.links;
+      captionLinks = formatted.links;
+    } else {
+      final formatted = parseFormattedText(content['caption']);
+      caption = formatted.text;
+      captionLinks = formatted.links;
+    }
+  }
+
   /// 界面侧翻译缓存（切换会话后随消息列表保留）
   String? translation;
   String? translationError;
@@ -227,12 +260,17 @@ class TgMessage {
     var photoFileId = 0;
     var photoPath = '';
     var caption = '';
+    var textLinks = const <TextLink>[];
+    var captionLinks = const <TextLink>[];
     if (type == 'messageText') {
-      final t = content?['text'];
-      if (t is Map) caption = ((t['text'] as String?) ?? '').trim();
+      final formatted = parseFormattedText(content?['text']);
+      caption = formatted.text;
+      textLinks = formatted.links;
+      captionLinks = formatted.links;
     } else if (content != null) {
-      final c = content['caption'];
-      if (c is Map && c['text'] is String) caption = (c['text'] as String).trim();
+      final formatted = parseFormattedText(content['caption']);
+      caption = formatted.text;
+      captionLinks = formatted.links;
     }
     if (isPhoto && content != null) {
       final photo = content['photo'];
@@ -317,11 +355,22 @@ class TgMessage {
     var videoSize = 0;
     var videoDuration = 0;
     var videoPath = '';
+    var videoThumbFileId = 0;
+    var videoThumbPath = '';
     if (isVideo && content != null) {
       final vd = content['video'];
       if (vd is Map) {
         videoName = (vd['file_name'] as String?) ?? '';
         videoDuration = (vd['duration'] is num) ? (vd['duration'] as num).toInt() : 0;
+        final thumb = vd['thumbnail'];
+        if (thumb is Map && thumb['file'] is Map) {
+          final tf = thumb['file'] as Map;
+          videoThumbFileId = (tf['id'] is num) ? (tf['id'] as num).toInt() : 0;
+          final local = tf['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            videoThumbPath = (local['path'] as String?) ?? '';
+          }
+        }
         final f = vd['video'];
         if (f is Map) {
           videoFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
@@ -369,6 +418,8 @@ class TgMessage {
       date: (raw['date'] is num) ? (raw['date'] as num).toInt() : 0,
       text: messageTextFromContent(content),
       caption: caption,
+      textLinks: textLinks,
+      captionLinks: captionLinks,
       isPhoto: isPhoto,
       photoFileId: photoFileId,
       photoPath: photoPath,
@@ -388,6 +439,8 @@ class TgMessage {
       videoSize: videoSize,
       videoDuration: videoDuration,
       videoPath: videoPath,
+      videoThumbFileId: videoThumbFileId,
+      videoThumbPath: videoThumbPath,
       isSticker: isSticker,
       stickerFileId: stickerFileId,
       stickerEmoji: stickerEmoji,
@@ -396,6 +449,19 @@ class TgMessage {
       failed: raw['sending_state'] is Map && (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
     );
   }
+}
+
+/// 一页媒体搜索结果：跨会话聚合的消息 + 下一页游标。
+class MediaSlice {
+  MediaSlice({
+    required this.messages,
+    required this.nextOffset,
+    required this.hasMore,
+  });
+
+  final List<TgMessage> messages;
+  final String nextOffset;
+  final bool hasMore;
 }
 
 /// 一页频道 Timeline：本页帖子 + 各频道下次继续加载的游标（from_message_id）+ 已确认没有更多帖子的频道。

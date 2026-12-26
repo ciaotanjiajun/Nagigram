@@ -22,8 +22,8 @@ Color avatarColorFor(String name) {
   return kAvatarPalette[hash % kAvatarPalette.length];
 }
 
-ThemeData buildAppTheme(Brightness brightness) {
-  final scheme = ColorScheme.fromSeed(seedColor: kBrandSeed, brightness: brightness);
+ThemeData buildAppTheme(Brightness brightness, {Color seedColor = kBrandSeed}) {
+  final scheme = ColorScheme.fromSeed(seedColor: seedColor, brightness: brightness);
   final base = ThemeData(useMaterial3: true, colorScheme: scheme);
 
   OutlineInputBorder border(Color color, double width) => OutlineInputBorder(

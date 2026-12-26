@@ -1,16 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive icon foreground + Android 13 monochrome layer.
-     由 _setup/make_brand_icons.py 从 Material Icons `send_rounded` 字形（U+F0147）提取，
-     与 Windows / Linux / 母版 PNG 同一套几何：逆时针旋转 30°，旋转后墨迹视觉重心对齐 (12,12)，
-     最长边占 108dp 画布的 42%（落在 66dp 安全区内，圆形/圆角/主题图标均不裁切）。
+<!-- Adaptive icon foreground.
+     由 _setup/make_brand_icons.py 写入：直接使用 Telegram 官方 logo（viewBox 240）的纸飞机路径
+     与相对位置，viewport 240 → 108dp；纸飞机覆盖 53.8% 宽 × 50.4% 高，落在 66dp 安全区内。
      fillColor 引用 @color/ic_launcher_foreground：Android 12+ 由 values-v31 / values-night-v31
-     覆盖为系统莫奈动态取色；Android 13+ 主题图标也使用本层作为 monochrome 遮罩。 -->
+     覆盖为系统莫奈动态取色；折翼与尾翼用 fillAlpha 叠加同一颜色，得到两档浅色折面。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:viewportWidth="240"
+    android:viewportHeight="240">
     <path
         android:fillColor="@color/ic_launcher_foreground"
-        android:pathData="M10.642 18.509 16.138 11.177C16.381 10.828 16.11 10.357 15.685 10.393L6.588 11.487C6.225 11.539 6.044 11.905 6.214 12.199L7.335 14.141C7.449 14.337 7.708 14.423 7.926 14.349L14.303 11.714L8.832 15.918C8.659 16.071 8.604 16.338 8.717 16.534L9.838 18.476C10.008 18.771 10.416 18.797 10.642 18.509Z" />
+        android:fillAlpha="0.55"
+        android:pathData="M81.229,128.772l14.237,39.406s1.78,3.687,3.686,3.687,30.255-29.492,30.255-29.492l31.525-60.89L81.737,118.6Z" />
+    <path
+        android:fillColor="@color/ic_launcher_foreground"
+        android:fillAlpha="0.78"
+        android:pathData="M100.106,138.878l-2.733,29.046s-1.144,8.9,7.754,0,17.415-15.763,17.415-15.763" />
+    <path
+        android:fillColor="@color/ic_launcher_foreground"
+        android:pathData="M81.486,130.178,52.2,120.636s-3.5-1.42-2.373-4.64c.232-.664.7-1.229,2.1-2.2,6.489-4.523,120.106-45.36,120.106-45.36s3.208-1.081,5.1-.362a2.766,2.766,0,0,1,1.885,2.055,9.357,9.357,0,0,1,.254,2.585c-.009.752-.1,1.449-.169,2.542-.692,11.165-21.4,94.493-21.4,94.493s-1.239,4.876-5.678,5.043A8.13,8.13,0,0,1,146.1,172.5c-8.711-7.493-38.819-27.727-45.472-32.177a1.27,1.27,0,0,1-.546-.9c-.093-.469.417-1.05.417-1.05s52.426-46.6,53.821-51.492c.108-.379-.3-.566-.848-.4-3.482,1.281-63.844,39.4-70.506,43.607A3.21,3.21,0,0,1,81.486,130.178Z" />
 </vector>
