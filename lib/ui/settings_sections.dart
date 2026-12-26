@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
-import '../core/translator.dart';
+import '../core/translation_providers.dart';
 import 'language_picker.dart';
 import 'settings_widgets.dart';
+import 'translation_provider_page.dart';
 import 'translator_labels.dart';
 
 void _snack(BuildContext context, String msg) {
@@ -60,8 +61,8 @@ class AppearanceSettingsPage extends StatelessWidget {
                 children: [
                   for (final item in const [
                     ('system', '跟随系统', Icons.brightness_auto_rounded),
-                    ('light', '浅色', Icons.light_mode_outlined),
-                    ('dark', '深色', Icons.dark_mode_outlined),
+                    ('light', '浅色', Icons.light_mode_rounded),
+                    ('dark', '深色', Icons.dark_mode_rounded),
                   ])
                     SettingsRow(
                       icon: item.$3,
@@ -75,7 +76,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                 title: '颜色',
                 children: [
                   SettingsRow(
-                    icon: Icons.palette_outlined,
+                    icon: Icons.palette_rounded,
                     title: '动态取色',
                     subtitle: '颜色跟随系统主题',
                     trailing: Switch(
@@ -119,57 +120,12 @@ class TranslationSettingsPage extends StatelessWidget {
     if (picked != null) state.setSetting('outgoing_lang', picked);
   }
 
-  Future<void> _editEndpoint(BuildContext context) async {
-    final ctrl = TextEditingController(text: state.translateEndpoint);
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('翻译服务'),
-        content: SizedBox(
-          width: 420,
-          child: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: '自定义地址',
-              hintText: '留空使用默认服务',
-              helperText: Translator.defaultBase,
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, ''),
-            child: const Text('恢复默认'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-    if (saved == null) return;
-    state.setSetting('translate_endpoint', saved);
-    _snack(context, saved.isEmpty ? '已恢复默认翻译服务' : '翻译服务地址已保存');
-  }
-
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: state,
       builder: (context, _) {
-        final custom = state.translateEndpoint.trim().isNotEmpty;
-        var host = custom ? state.translateEndpoint.trim() : '默认';
-        if (custom) {
-          host = host.replaceFirst(RegExp(r'^https?://'), '');
-          if (host.contains('/')) host = host.split('/').first;
-        }
+        final provider = translationProviderById(state.translateProvider);
         return _DetailScaffold(
           title: '翻译',
           child: ListView(
@@ -202,7 +158,7 @@ class TranslationSettingsPage extends StatelessWidget {
                     onTap: () => _pickTarget(context),
                   ),
                   SettingsRow(
-                    icon: Icons.auto_awesome_outlined,
+                    icon: Icons.auto_awesome_rounded,
                     title: '自动翻译收到的消息',
                     trailing: Switch(
                       value: state.autoTranslate,
@@ -213,7 +169,7 @@ class TranslationSettingsPage extends StatelessWidget {
                         state.setBoolSetting('auto_translate', !state.autoTranslate),
                   ),
                   SettingsRow(
-                    icon: Icons.send_outlined,
+                    icon: Icons.send_rounded,
                     title: '发送前翻译',
                     subtitle: '发送时将消息翻译为下方语言',
                     trailing: Switch(
@@ -239,11 +195,15 @@ class TranslationSettingsPage extends StatelessWidget {
                 title: '翻译服务',
                 children: [
                   SettingsRow(
-                    icon: Icons.cloud_outlined,
-                    title: '翻译服务地址',
-                    trailingText: host,
+                    icon: Icons.cloud_rounded,
+                    title: '翻译服务商',
+                    trailingText: provider.name,
                     showChevron: true,
-                    onTap: () => _editEndpoint(context),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => TranslationProviderPage(state: state),
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -305,11 +265,7 @@ class _TextTranslatePageState extends State<TextTranslatePage> {
       _error = null;
     });
     try {
-      final out = await Translator.translate(
-        text: text,
-        targetLang: _lang,
-        endpoint: widget.state.translateEndpoint,
-      );
+      final out = await widget.state.translate(text, targetLang: _lang);
       if (!mounted) return;
       setState(() {
         _result = out;

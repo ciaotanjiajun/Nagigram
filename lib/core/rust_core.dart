@@ -16,6 +16,10 @@ class RustCore {
     _getConfig = _lib.lookupFunction<Pointer<Uint8> Function(), Pointer<Uint8> Function()>('tg_get_config');
     _adblockCheck = _lib.lookupFunction<Int32 Function(Pointer<Uint8>), int Function(Pointer<Uint8>)>('tg_adblock_check');
     _accountCreate = _lib.lookupFunction<Int64 Function(Int64, Pointer<Uint8>, Pointer<Uint8>), int Function(int, Pointer<Uint8>, Pointer<Uint8>)>('tg_account_create');
+    _setClientIdentity = _lib.lookupFunction<
+      Int32 Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>),
+      int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>)
+    >('tg_set_client_identity');
     _accountSend = _lib.lookupFunction<Int32 Function(Int64, Pointer<Uint8>), int Function(int, Pointer<Uint8>)>('tg_account_send');
     _accountDestroy = _lib.lookupFunction<Int32 Function(Int64), int Function(int)>('tg_account_destroy');
     _accountCount = _lib.lookupFunction<Int32 Function(), int Function()>('tg_account_count');
@@ -39,6 +43,7 @@ class RustCore {
   late final Pointer<Uint8> Function() _getConfig;
   late final int Function(Pointer<Uint8>) _adblockCheck;
   late final int Function(int, Pointer<Uint8>, Pointer<Uint8>) _accountCreate;
+  late final int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>) _setClientIdentity;
   late final int Function(int, Pointer<Uint8>) _accountSend;
   late final int Function(int) _accountDestroy;
   late final int Function() _accountCount;
@@ -138,6 +143,14 @@ class RustCore {
   int accountCreate(int apiId, String apiHash, String accountKey) {
     return _withUtf8(apiHash, (h) {
       return _withUtf8(accountKey, (k) => _accountCreate(apiId, h, k));
+    });
+  }
+
+  int setClientIdentity(String deviceModel, String systemVersion, String applicationVersion) {
+    return _withUtf8(deviceModel, (m) {
+      return _withUtf8(systemVersion, (s) {
+        return _withUtf8(applicationVersion, (v) => _setClientIdentity(m, s, v));
+      });
     });
   }
 

@@ -10,6 +10,7 @@ import '../core/td_account.dart';
 import '../core/translator.dart';
 import 'language_picker.dart';
 import 'linkified_text.dart';
+import 'photo_preview_page.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
 
@@ -150,10 +151,9 @@ class _ChatViewState extends State<ChatView> {
       // 发送前翻译：先把输入内容翻成设定的发送语言，再发送译文。
       if (translatedText == null && widget.state.translateBeforeSend) {
         try {
-          final out = await Translator.translate(
-            text: toSend,
+          final out = await widget.state.translate(
+            toSend,
             targetLang: widget.state.outgoingLang,
-            endpoint: widget.state.translateEndpoint,
           );
           if (out.trim().isNotEmpty) toSend = out.trim();
         } catch (e) {
@@ -512,12 +512,15 @@ class _MessageBubble extends StatelessWidget {
     if (message.stickerPath.isNotEmpty) {
       final file = File(message.stickerPath);
       if (file.existsSync()) {
-        return Image.file(
-          file,
-          width: 120,
-          height: 120,
-          fit: BoxFit.contain,
-          errorBuilder: (context, error, stack) => _stickerPlaceholder(context, '贴纸加载失败', onRetry: onRetrySticker),
+        return GestureDetector(
+          onTap: () => openPhotoPreview(context, message.stickerPath),
+          child: Image.file(
+            file,
+            width: 120,
+            height: 120,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stack) => _stickerPlaceholder(context, '贴纸加载失败', onRetry: onRetrySticker),
+          ),
         );
       }
     }
@@ -729,16 +732,22 @@ class _MessageBubble extends StatelessWidget {
     if (message.photoPath.isNotEmpty) {
       final file = File(message.photoPath);
       if (file.existsSync()) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320, maxHeight: 260),
-            child: Image.file(
-              file,
-              width: 320,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stack) =>
-                  _photoPlaceholder(context, Icons.broken_image_outlined, '图片加载失败'),
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => openPhotoPreview(context, message.photoPath),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320, maxHeight: 260),
+                child: Image.file(
+                  file,
+                  width: 320,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stack) =>
+                      _photoPlaceholder(context, Icons.broken_image_outlined, '图片加载失败'),
+                ),
+              ),
             ),
           ),
         );
@@ -1081,11 +1090,7 @@ class _DraftTranslateDialogState extends State<_DraftTranslateDialog> {
       _result = null;
     });
     try {
-      final out = await Translator.translate(
-        text: widget.text,
-        targetLang: _lang,
-        endpoint: widget.state.translateEndpoint,
-      );
+      final out = await widget.state.translate(widget.text, targetLang: _lang);
       if (!mounted) return;
       setState(() {
         _result = out;

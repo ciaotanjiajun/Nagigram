@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
+import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
+import 'device_sessions_page.dart';
 import 'privacy_page.dart';
 import 'settings_sections.dart';
 import 'settings_widgets.dart';
@@ -236,12 +238,43 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
 
+                // 设备与扫码
+                SettingsGroupCard(
+                  title: '设备',
+                  children: [
+                    SettingsRow(
+                      icon: Icons.devices_rounded,
+                      title: '设备管理',
+                      subtitle: '当前设备与活跃会话',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        DeviceSessionsPage(state: state, account: acc),
+                      ),
+                    ),
+                    SettingsRow(
+                      icon: Icons.qr_code_scanner_rounded,
+                      title: '扫码关联桌面设备',
+                      subtitle: QrScanner.cameraSupported
+                          ? '扫描桌面端 Telegram 登录二维码'
+                          : '粘贴桌面端二维码链接完成关联',
+                      showChevron: true,
+                      onTap: () => _openSection(
+                        DeviceSessionsPage(
+                          state: state,
+                          account: acc,
+                          autoScan: true,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
                 // 个性化
                 SettingsGroupCard(
                   title: '个性化',
                   children: [
                     SettingsRow(
-                      icon: Icons.palette_outlined,
+                      icon: Icons.palette_rounded,
                       title: '外观设置',
                       trailingText:
                           '${_themeLabel(state.themeMode)}${state.dynamicColor ? ' · 动态取色' : ''}',
@@ -259,7 +292,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           _openSection(TranslationSettingsPage(state: state)),
                     ),
                     SettingsRow(
-                      icon: Icons.shield_outlined,
+                      icon: Icons.shield_rounded,
                       title: '广告过滤',
                       trailingText: state.adblockEnabled
                           ? '已启用 · ${state.adblockRules.length} 条'
@@ -269,7 +302,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           _openSection(AdblockSettingsPage(state: state)),
                     ),
                     SettingsRow(
-                      icon: Icons.privacy_tip_outlined,
+                      icon: Icons.privacy_tip_rounded,
                       title: '隐私检测',
                       showChevron: true,
                       onTap: () => _openSection(
@@ -315,7 +348,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       onTap: _pickUpdateChannel,
                     ),
                     SettingsRow(
-                      icon: Icons.notifications_none_rounded,
+                      icon: Icons.notifications_rounded,
                       title: '接收更新通知',
                       trailing: Switch(
                         value: state.updateNotifications,

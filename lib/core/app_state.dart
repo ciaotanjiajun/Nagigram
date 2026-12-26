@@ -5,9 +5,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 
 import 'builtin_api.dart';
+import 'device_identity.dart';
 import 'direct_proxy.dart';
 import 'rust_core.dart';
 import 'td_account.dart';
+import 'translation_providers.dart';
 import 'translator.dart';
 import 'update_checker.dart';
 
@@ -112,6 +114,12 @@ class AppState extends ChangeNotifier {
     if (rc != 0) {
       throw StateError('telegram_core 初始化失败 · 错误码 $rc');
     }
+    final identity = await DeviceIdentity.load();
+    core.setClientIdentity(
+      identity.deviceModel,
+      identity.systemVersion,
+      identity.applicationVersion,
+    );
     final state = AppState._(core, dataDir, core.getConfig());
     state.demo = isDemo;
     state.direct = DirectConnectController(state);
@@ -504,6 +512,20 @@ class AppState extends ChangeNotifier {
       .toList();
   String get translateEndpoint => config['translate_endpoint'] ?? '';
 
+  /// 翻译服务商：google / deepl / microsoft / yandex / lingocloud / youdao / sogou / baidu。
+  String get translateProvider => config['translate_provider'] ?? Translator.google;
+
+  /// 需要密钥的服务商凭据（配置键为 translate_<field.key>）。
+  Map<String, String> get translateCredentials {
+    final out = <String, String>{};
+    for (final p in translationProviders) {
+      for (final f in p.fields) {
+        out[f.key] = config['translate_${f.key}'] ?? '';
+      }
+    }
+    return out;
+  }
+
   /// 发消息前自动翻译：译文目标语言（默认英语）。
   bool get translateBeforeSend => config['translate_before_send'] == 'true';
   String get outgoingLang => config['outgoing_lang'] ?? 'en';
@@ -544,11 +566,17 @@ class AppState extends ChangeNotifier {
     return core.adblockCheck(text);
   }
 
-  Future<String> translate(String text) {
+  Future<String> translate(
+    String text, {
+    String? targetLang,
+    String? provider,
+  }) {
     return Translator.translate(
       text: text,
-      targetLang: targetLang,
+      targetLang: targetLang ?? this.targetLang,
       endpoint: translateEndpoint,
+      provider: provider ?? translateProvider,
+      credentials: translateCredentials,
     );
   }
 }

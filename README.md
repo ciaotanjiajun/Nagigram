@@ -41,8 +41,8 @@
 - **自动网络路由（免代理直连）**：与音乐 App 同思路，**优先直连，连不上再自动免代理，全程静默**：启动时先 `disableProxy` 走直连；账号持续 4.5 秒处于 `connectionStateConnecting / WaitingForNetwork` 时，后台拉取社区公开 MTProxy 节点列表「FakeTLS 优先」，分批调用 TDLib `testProxy` 实测并选最快线路，自动 `addProxy` / `enableProxy` 应用到账号；失败 25 秒后自动重试；每次启动重新优先直连。**没有手动开关、不弹窗、设置页也不显示网络卡片**，回退状态仅本次会话有效、不持久化。
 - **会话与聊天**：会话列表支持搜索与五类筛选「全部 / 未读 / 私聊 / 群组 / 频道」，筛选条为单条胶囊导航栏滑块「指示块随选中项滑动，文字高亮同步过渡」；未读数角标、连接状态「含「连接代理中」」、日期分组与时间格式化；聊天气泡展示文本并支持发送文本；消息正文与媒体说明文字里的链接可直接点击并用系统默认浏览器打开「支持 TDLib 文本实体与隐藏链接 `textEntityTypeTextUrl`，自动识别 `http/https/tg/mailto`、`www`、裸域名、邮箱与 `@用户名`，过滤危险协议并去掉句末中文标点」；频道 Timeline 帖子正文同样支持点击链接。
 - **真实头像**：会话列表、会话头部、频道 Timeline、账号切换弹窗与设置页账号卡片读取 TDLib `chatPhotoInfo` / `profilePhoto` 的 `small` 文件，静默下载并圆形裁切显示；尚未加载或下载失败时回退到首字母色块，网络恢复后自动重试。
-- **媒体消息**：图片「`messagePhoto` 取最大尺寸并下载渲染，说明文字独立翻译」、文件「文件名 / 大小的文件卡片，下载后用系统默认程序打开」、语音「语音条，下载后交给系统播放器」、视频「视频卡片，下载后交给系统播放器」与贴纸「自动下载无气泡展示」；下载失败均显示原因与重试入口；Android 通过 `FileProvider` 授权 URI 调 `ACTION_VIEW`，三端均可把本地文件交给系统默认程序打开。
-- **消息翻译**：Turrit 风格多语言翻译：100+ 语言可搜索选择、任意文本翻译、消息逐条翻译与自动翻译、发送前翻译、输入框手动翻译；保护代码块、行内代码与 URL，长文本自动分段；默认 `clients5.google.com`，失败回退 `translate.googleapis.com`，可填写自建 gtx 兼容反代地址；界面明确提示消息文本会发送到所选第三方翻译服务。
+- **媒体消息**：图片「`messagePhoto` 取最大尺寸并下载渲染，说明文字独立翻译；点击图片全屏预览，支持双指捏合、拖动、双击复位与桌面滚轮缩放」、文件「文件名 / 大小的文件卡片，下载后用系统默认程序打开」、语音「语音条，下载后交给系统播放器」、视频「视频卡片，下载后交给系统播放器」与贴纸「自动下载无气泡展示，同样支持点击全屏预览」；下载失败均显示原因与重试入口；Android 通过 `FileProvider` 授权 URI 调 `ACTION_VIEW`，三端均可把本地文件交给系统默认程序打开。
+- **消息翻译**：Turrit 风格多语言翻译：100+ 语言可搜索选择、任意文本翻译、消息逐条翻译与自动翻译、发送前翻译、输入框手动翻译；保护代码块、行内代码与 URL，长文本自动分段；支持 8 家服务商「Google · DeepL · Microsoft · Yandex · Lingocloud 彩云小译 · YouDao 有道 · Sogou 搜狗 · Baidu 百度」，Google 免费直连默认，Lingocloud · YouDao · Baidu 在设置页填写 Token 或应用 ID · 密钥；界面明确提示消息文本会发送到所选第三方翻译服务。
 - **广告过滤**：Rust 侧完成关键词匹配「不区分大小写、按行分隔」，命中消息折叠为「已按广告过滤规则隐藏 · 显示」，可随时展开；设置页可开关并编辑规则。
 - **隐私检测**：查询手机号可见性、最后上线时间、头像可见性、语音视频通话、通过手机号找到我 5 项隐私设置并给出 40–100 评分，可一键改为「所有人 / 联系人 / 不允许」「真实调用 `setUserPrivacySettingRules`」。
 - **应用内更新**：设置页「关于与更新」卡片提供更新渠道「仅非预发布 / 包含预发布」与「接收更新通知」开关；启动时在后台静默读取 GitHub Releases API「per_page=50」，按 CalVer 选择当前平台资产「Windows Setup exe / Android APK / Linux deb」；支持手动检查、应用内下载与进度展示，下载完成强制校验 GitHub asset 的 SHA-256，校验通过后按平台调起安装「Windows 静默安装、Android 安装器、Linux deb 安装」，校验失败自动删除临时文件并提示重试。
@@ -51,7 +51,8 @@
 - **网盘**：顶部导航栏滑块切换「收藏 / 文件 / 图片 / 视频」四页签；收藏读取 Saved Messages 并分页，点条目可查看全文并复制；文件 / 图片 / 视频通过 TDLib `searchMessages` 聚合跨会话媒体「`searchMessagesFilterDocument / Photo / Video`」，文件与视频显示类型图标、大小 / 时长、来源会话与日期，支持下载后交给系统程序打开，图片显示缩略图并支持点击全屏预览与按需下载；列表支持「加载更多」游标分页，演示模式同样有收藏、文件、图片、视频示例。
 - **多账号**：左下角头像打开账号切换弹窗，支持切换、添加与移除「移除需确认，至少保留一个账号」；每个账号拥有独立 TDLib client 与 `accounts\<key>\` 数据目录，当前账号与账号列表持久化在 `config.kv`。
 - **Material 3 与莫奈取色**：跟随系统 / 浅色 / 深色三档主题，设置页「外观」提供可选的「动态取色」开关「默认关闭」：Android 12+ 取系统壁纸莫奈主色，Windows 取系统主题强调色，Linux 取 GNOME 强调色，不可用时回退品牌紫 `#8B5CF6`；所有主题统一用 `ColorScheme.fromSeed` 的 `tonalSpot` 生成；设置页「关于」提供可点击的「GitHub 仓库」入口，打开 `ciaotanjiajun/Nagigram` 项目仓库；品牌标识沿用音乐项目同款 **Monet 扁平淡紫配色**，并直接采用 **Telegram 官方 logo 的纸飞机几何与相对位置**「官方 `0 0 240 240` 三段路径整组等比缩放 0.895 倍并平移居中，不改变形状、折面比例与内部相对位置，母版外接框约 48.3% 宽 × 39.9% 高、中心对齐画布正中」：`#EADDFF` 浅紫圆角方形底「圆角 22.65%」 + `#625B71` 深藕荷主翼 + 同色系浅折翼与尾翼；由统一脚本从同一 1024 母版生成，**Windows `.ico`、Android 传统图标与 Linux hicolor 各尺寸三端共用同一套母版与几何**；Android 8–11 使用传统 mipmap PNG，Android 12+ 使用矢量前景 `drawable/ic_launcher_foreground.xml`「保留官方 240 坐标系三段路径，同一整组等比缩放与平移后落入 66dp 安全圆，折面用 `fillAlpha` 叠加主题色」，Android 13+ `monochrome` 使用独立单色矢量层，`values-v31` / `values-night-v31` 跟随系统动态取色 `@android:color/system_*`；登录页与桌面侧栏的应用内标识也使用同一 `assets/app_icon.png`。
-- **设置页**：参照音乐 App 的分组卡片风格重做「顶部应用标识 + 大标题 + 账号卡片 + 个性化卡片 + 关于与更新卡片」，只保留主要入口，不再堆叠数据目录 / 日志 / 版本小字；退出登录收进账号切换弹窗。
+- **设置页**：参照音乐 App 的分组卡片风格重做「顶部应用标识 + 大标题 + 账号卡片 + 个性化卡片 + 设备卡片 + 关于与更新卡片」，只保留主要入口，不再堆叠数据目录 / 日志 / 版本小字；分组图标统一为浅色圆角容器 + 实心图标；退出登录收进账号切换弹窗。
+- **设备管理与扫码关联**：设置页「设备」分组提供「设备管理」与「扫码关联桌面设备」；设备管理页展示「此设备」真实型号、系统版本、应用版本与在线状态，并通过 TDLib `getActiveSessions` 列出活跃会话「设备名、应用版本、位置、IP、相对活跃时间」，支持退出单个会话或退出其他所有设备；Android 扫码入口直接拉起原生相机扫码，桌面端提供粘贴二维码链接弹窗，确认后调用 `confirmQrCodeAuthentication` 关联桌面设备。
 - **三端支持与响应式布局**：Windows、Android 与 Linux 使用同一套 Material 3 界面；桌面「Windows / Linux」为左侧 NavigationRail 两栏「会话列表 + 聊天」，手机「Android」为底部 NavigationBar 单栏，列表与聊天页切换带返回键与系统返回手势；登录页尊重顶部安全区与底部手势区。
 - **演示模式**：`NAGIGRAM_DEMO=1` 使用内置示例数据预览完整界面，`NAGIGRAM_DEMO=qr` 自动进入扫码登录页预览；演示数据写入独立目录，不污染真实账号数据。
 - **当前阶段**：频道 Timeline、视频与网盘已接入真实 TDLib 搜索聚合；应用内媒体播放器、下载加速与音乐播放列表尚未开始，媒体消息下载后交给系统默认程序打开。
@@ -119,7 +120,7 @@ Nagigram 采用与音乐 App 一致的网络策略：**能直连就直连，直�
 
 - **版本口径**：与音乐仓库一致的日期制 CalVer：三段版本为 `日期`「如 `2026.12.26`」，四段版本为 `日期.当天第N版`「如 `2026.12.26.1`」；`pubspec.yaml` 写 `日期+YYYYMMDD0N`；
 - **发布规则**：每次修复版本先发布为 GitHub Pre-release，由每日定时任务把最后一个预发布转为三段版本；版本类型只通过 tag 与 GitHub Pre-release 标记区分；
-- **当前**：`2026.12.26.5` 将设置页重做为音乐 App 风格分组卡片「账号 / 个性化 / 关于与更新」，退出登录移入账号切换弹窗；应用内更新升级为双渠道、应用内下载、进度展示、SHA-256 校验与调起安装，补齐「接收更新通知」；翻译升级为 100+ 语言可搜索选择、任意文本翻译、发送前翻译、输入框手动翻译、Markdown / 代码 / 链接保护、长文本分段与频道 Timeline 自动翻译；网盘补回「我的收藏」；全项目默认主题种子统一为品牌紫 `#8B5CF6`，所有主题统一走 `ColorScheme.fromSeed(..., dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot)` 并补齐主题测试；品牌图标纸飞机整组等比缩至 0.895 倍并平移居中「外接框 48.3% × 39.9%，中心偏差 ≤0.5%」，三端图标从新母版重新导出；页签滑块与文字中心对齐。
+- **当前**：`2026.12.27.1` 新增设备管理页与「此设备」真实型号 · 系统版本 · 应用版本显示，修复活跃会话显示 `tdlibexample` 的问题；设置页新增设备分组与扫码关联桌面设备「Android 原生相机扫码，桌面端粘贴二维码链接」；消息翻译支持 Google · DeepL · Microsoft · Yandex · Lingocloud · YouDao · Sogou · Baidu 共 8 家服务商选择与凭据配置，搜狗翻译改用 `reventondc/translateV2` + Cookie + 签名稳定可用；图片与贴纸支持点击全屏预览、双指捏合 · 拖动 · 双击复位与桌面滚轮缩放；设置页分组图标统一为浅色圆角容器 + 实心图标。上一版 `2026.12.26.5` 将设置页重做为音乐 App 风格分组卡片「账号 / 个性化 / 关于与更新」，退出登录移入账号切换弹窗；应用内更新升级为双渠道、应用内下载、进度展示、SHA-256 校验与调起安装，补齐「接收更新通知」；翻译升级为 100+ 语言可搜索选择、任意文本翻译、发送前翻译、输入框手动翻译、Markdown / 代码 / 链接保护、长文本分段与频道 Timeline 自动翻译；网盘补回「我的收藏」；全项目默认主题种子统一为品牌紫 `#8B5CF6`，所有主题统一走 `ColorScheme.fromSeed(..., dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot)` 并补齐主题测试；品牌图标纸飞机整组等比缩至 0.895 倍并平移居中「外接框 48.3% × 39.9%，中心偏差 ≤0.5%」，三端图标从新母版重新导出；页签滑块与文字中心对齐。
 
 ## 编译与开发
 
@@ -210,10 +211,10 @@ dart run tool/qr_check.dart
 
 ```
 lib/main.dart                 入口
-lib/core/                     应用级状态、Rust FFI 加载、TDLib 账号状态机、免代理直连、翻译、QR 编码、模型与版本
-lib/ui/                       登录页、响应式外壳、会话列表、聊天页、频道 Timeline、设置、隐私检测、账号切换、主题、QR 视图
-rust/                         telegram_core crate：TDLib 动态加载、账号 client 生命周期、事件轮询、config.kv、广告过滤、窗口标题
-android/|windows/|linux/      三端平台壳（Kotlin MethodChannel / C++ / GTK runner）
+lib/core/                     应用级状态、Rust FFI 加载、TDLib 账号状态机、免代理直连、翻译 · 8 家服务商规格、设备身份、QR 编码与 Android 扫码、模型与版本
+lib/ui/                       登录页、响应式外壳、会话列表、聊天页、图片全屏预览、设备管理、频道 Timeline、设置、翻译服务商、隐私检测、账号切换、主题、QR 视图
+rust/                         telegram_core crate：TDLib 动态加载、账号 client 生命周期、事件轮询、config.kv、广告过滤、客户端设备身份、窗口标题
+android/|windows/|linux/      三端平台壳（Kotlin MethodChannel · 原生相机扫码 / C++ / GTK runner）
 assets/                       app_icon.png 与演示素材「demo_photo.jpg、demo_sticker.png、demo_voice.wav」
 test/                         Dart 单元测试
 tool/                         自检脚本、Linux 打包脚本 package_deb.sh、Windows 安装脚本 windows_setup.iss
