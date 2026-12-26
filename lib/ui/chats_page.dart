@@ -15,6 +15,7 @@ class ChatsPage extends StatefulWidget {
     required this.account,
     required this.selectedChatId,
     required this.onSelect,
+    this.swipeHandle,
   });
 
   final AppState state;
@@ -23,6 +24,9 @@ class ChatsPage extends StatefulWidget {
 
   /// 选中会话；传 null 表示回到会话列表（窄屏返回时用）。
   final ValueChanged<int?> onSelect;
+
+  /// 由首页注入的页签边界快照，横滑未到首尾时由本页筛选页签消费。
+  final SwipeEdgeHandle? swipeHandle;
 
   @override
   State<ChatsPage> createState() => _ChatsPageState();
@@ -48,6 +52,13 @@ class _ChatsPageState extends State<ChatsPage> {
     super.dispose();
   }
 
+  void _switchFilter(int index) {
+    if (index < 0 || index >= _filters.length) return;
+    final next = _filters[index][0];
+    if (next == _filter) return;
+    setState(() => _filter = next);
+  }
+
   String _connLabel(String s) {
     switch (s) {
       case 'connectionStateReady':
@@ -70,6 +81,8 @@ class _ChatsPageState extends State<ChatsPage> {
     final scheme = Theme.of(context).colorScheme;
     final acc = widget.account;
     final chats = acc.sortedChats(query: _query, filter: _filter);
+    final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
+    widget.swipeHandle?.update(index: filterIndex, length: _filters.length, active: true);
 
     return LayoutBuilder(builder: (context, constraints) {
       // 桌面（Windows/Linux）两栏；手机（Android）窄屏单栏：列表 ⇄ 聊天页
@@ -86,7 +99,12 @@ class _ChatsPageState extends State<ChatsPage> {
       final list = _buildChatList(context, scheme, acc, chats);
 
       if (narrow) {
-        if (!hasChat) return list;
+        if (!hasChat) {
+          return HorizontalSwipeListener(
+            onSwipe: (delta) => _switchFilter(filterIndex + delta),
+            child: list,
+          );
+        }
         return PopScope(
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
@@ -102,39 +120,43 @@ class _ChatsPageState extends State<ChatsPage> {
         );
       }
 
-      return Row(
-        children: [
-          SizedBox(width: 348, child: list),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: !hasChat
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.chat_bubble_outline_rounded, size: 56, color: scheme.outline),
-                        const SizedBox(height: 14),
-                        Text(
-                          '选择一个会话开始聊天',
-                          style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
-                        ),
-                      ],
+      return HorizontalSwipeListener(
+        onSwipe: (delta) => _switchFilter(filterIndex + delta),
+        child: Row(
+          children: [
+            SizedBox(width: 348, child: list),
+            const VerticalDivider(width: 1),
+            Expanded(
+              child: !hasChat
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.chat_bubble_outline_rounded, size: 56, color: scheme.outline),
+                          const SizedBox(height: 14),
+                          Text(
+                            '选择一个会话开始聊天',
+                            style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ChatView(
+                      key: ValueKey(widget.selectedChatId),
+                      state: widget.state,
+                      account: acc,
+                      chatId: widget.selectedChatId!,
                     ),
-                  )
-                : ChatView(
-                    key: ValueKey(widget.selectedChatId),
-                    state: widget.state,
-                    account: acc,
-                    chatId: widget.selectedChatId!,
-                  ),
-          ),
-        ],
+            ),
+          ],
+        ),
       );
     });
   }
 
   Widget _buildChatList(BuildContext context, ColorScheme scheme, TdAccount acc, List<TgChat> chats) {
     final connected = acc.connectionState == 'connectionStateReady';
+    final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
     return Column(
       children: [
         Padding(
@@ -184,8 +206,8 @@ class _ChatsPageState extends State<ChatsPage> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: SlidingTabBar(
             tabs: [for (final f in _filters) f[1]],
-            index: _filters.indexWhere((f) => f[0] == _filter),
-            onChanged: (i) => setState(() => _filter = _filters[i][0]),
+            index: filterIndex,
+            onChanged: _switchFilter,
           ),
         ),
         const SizedBox(height: 8),

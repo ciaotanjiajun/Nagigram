@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -13,12 +11,10 @@ class DeviceSessionsPage extends StatefulWidget {
     super.key,
     required this.state,
     required this.account,
-    this.autoScan = false,
   });
 
   final AppState state;
   final TdAccount account;
-  final bool autoScan;
 
   @override
   State<DeviceSessionsPage> createState() => _DeviceSessionsPageState();
@@ -30,20 +26,12 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
   String? _error;
   List<Map<String, dynamic>> _sessions = const [];
   ClientIdentity? _identity;
-  bool _autoScanDone = false;
 
   @override
   void initState() {
     super.initState();
     _loadIdentity();
     _loadSessions();
-    if (widget.autoScan) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _autoScanDone) return;
-        _autoScanDone = true;
-        _linkDesktop();
-      });
-    }
   }
 
   Future<void> _loadIdentity() async {
