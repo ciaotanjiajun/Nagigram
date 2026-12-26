@@ -624,14 +624,16 @@ pub extern "C" fn tg_account_create(
             return -2;
         }
 
+        // TDLib 1.8.72 的 setTdlibParameters 使用扁平字段；旧版示例的 parameters 包装层会被忽略，
+        // 导致 api_id / api_hash 永远缺失并报 "Valid api_id must be provided"。
         let req = format!(
-            "{{\"@type\":\"setTdlibParameters\",\"parameters\":{{\"@type\":\"tdlibParameters\",\
+            "{{\"@type\":\"setTdlibParameters\",\
              \"database_directory\":\"{}\",\"files_directory\":\"{}\",\"database_encryption_key\":\"\",\
              \"use_file_database\":true,\"use_chat_info_database\":true,\"use_message_database\":true,\
              \"use_secret_chats\":true,\"api_id\":{},\"api_hash\":\"{}\",\
              \"system_language_code\":\"zh-hans\",\"device_model\":\"{}\",\
              \"system_version\":\"{}\",\"application_version\":\"{}\",\
-             \"enable_storage_optimizer\":true}}}}",
+             \"enable_storage_optimizer\":true}}",
             json_escape(&db_dir.to_string_lossy()),
             json_escape(&files_dir.to_string_lossy()),
             api_id,

@@ -1,7 +1,7 @@
 name: telegram_client
 description: "Nagigram — Rust + Flutter 第三方 Telegram 客户端（Windows | Android | Linux）"
 publish_to: 'none'
-version: 2026.12.24+2026122405
+version: 2026.12.26+2026122601
 
 environment:
   sdk: ^3.14.2

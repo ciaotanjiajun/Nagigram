@@ -46,7 +46,6 @@ class _HomePageState extends State<HomePage> {
         final state = widget.state;
         final acc = state.account;
         if (acc == null) return const SizedBox.shrink();
-        final scheme = Theme.of(context).colorScheme;
 
         final Widget body = switch (_navIndex) {
           0 => ChatsPage(
