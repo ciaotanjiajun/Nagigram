@@ -203,6 +203,52 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 
+  testWidgets('update row keeps normal colors while checking like Music', (
+    tester,
+  ) async {
+    final checker = UpdateChecker(
+      currentVersion: '2026.12.27.9',
+      channel: updateChannelBeta,
+      platform: 'windows',
+    );
+    addTearDown(checker.dispose);
+    final theme = ThemeData(
+      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF8B5CF6)),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+    final idleTitleColor =
+        tester.widget<Text>(find.text('检查更新')).style?.color;
+    final idleIconColor = tester
+        .widget<Icon>(find.byIcon(Icons.system_update_alt_rounded))
+        .color;
+
+    checker.checking = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+    final busyTitleColor =
+        tester.widget<Text>(find.text('正在检查更新…')).style?.color;
+    final busyIconColor = tester
+        .widget<Icon>(find.byIcon(Icons.system_update_alt_rounded))
+        .color;
+
+    expect(busyTitleColor, idleTitleColor);
+    expect(busyIconColor, idleIconColor);
+  });
+
   testWidgets('update row shows up-to-date title with current version', (
     tester,
   ) async {

@@ -74,7 +74,6 @@ class UpdateSettingsRow extends StatelessWidget {
               trailing: spinner,
               trailingText: trailingText,
               showChevron: !u.busy,
-              enabled: !u.busy,
               onTap: u.busy ? null : onTap,
             ),
             if (notice != null && notice.isNotEmpty)

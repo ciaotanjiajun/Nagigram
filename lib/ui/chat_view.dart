@@ -16,6 +16,24 @@ import 'photo_preview_page.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
 
+/// 距离底部不超过该像素时视为仍在底部：新消息自动跟随，否则保留当前阅读位置。
+const double chatJumpToLatestThreshold = 120;
+
+bool chatIsNearBottom(
+  double pixels,
+  double maxScrollExtent, {
+  double threshold = chatJumpToLatestThreshold,
+}) =>
+    maxScrollExtent - pixels <= threshold;
+
+/// 新消息到达时是否自动滚到底部：本来就在底部就跟随；自己发出的消息也回到底部；
+/// 阅读历史时收到别人的新消息不打断阅读，改为显示「回到底部」按钮。
+bool chatShouldAutoScrollOnGrowth({
+  required bool wasNearBottom,
+  required bool lastIsOutgoing,
+}) =>
+    wasNearBottom || lastIsOutgoing;
+
 /// 用系统默认程序打开本地文件：Windows 走 cmd start，Linux 走 xdg-open，
 /// Android 通过 MethodChannel 以 FileProvider URI 调 ACTION_VIEW。
 void openWithSystem(String path) {
@@ -92,6 +110,8 @@ class _ChatViewState extends State<ChatView> {
   int _lastCount = -1;
   bool _focusScrolled = false;
   bool _sending = false;
+  bool _showJumpToLatest = false;
+  bool _hasNewBelow = false;
   TgMessage? _replyTarget;
   TgMessage? _editTarget;
 
@@ -102,6 +122,7 @@ class _ChatViewState extends State<ChatView> {
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_syncJumpToLatest);
     final focus = widget.focusMessageId;
     if (focus == null || focus <= 0) {
       _pendingRestoreOffset = _scrollMemory[widget.chatId];
@@ -121,17 +142,35 @@ class _ChatViewState extends State<ChatView> {
     if (_scrollCtrl.hasClients) {
       _scrollMemory[widget.chatId] = _scrollCtrl.offset;
     }
+    _scrollCtrl.removeListener(_syncJumpToLatest);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _inputFocus.dispose();
     super.dispose();
   }
 
-  void _scrollToBottom({bool animate = false}) {
+  bool _isNearBottom() {
+    if (!_scrollCtrl.hasClients) return true;
+    final position = _scrollCtrl.position;
+    return chatIsNearBottom(position.pixels, position.maxScrollExtent);
+  }
+
+  void _syncJumpToLatest({bool markNew = false}) {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    final show = !_isNearBottom();
+    final hasNew = (markNew || _hasNewBelow) && show;
+    if (show == _showJumpToLatest && hasNew == _hasNewBelow) return;
+    setState(() {
+      _showJumpToLatest = show;
+      _hasNewBelow = hasNew;
+    });
+  }
+
+  Future<void> _scrollToBottom({bool animate = false}) async {
     if (!_scrollCtrl.hasClients) return;
     final target = _scrollCtrl.position.maxScrollExtent;
     if (animate) {
-      _scrollCtrl.animateTo(
+      await _scrollCtrl.animateTo(
         target,
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOut,
@@ -139,16 +178,42 @@ class _ChatViewState extends State<ChatView> {
     } else {
       _scrollCtrl.jumpTo(target);
     }
+    if (mounted) _syncJumpToLatest();
   }
 
-  void _afterFrame(List<TgMessage> messages) {
+  Future<void> _jumpToLatest() async {
+    if (!_scrollCtrl.hasClients) return;
+    if (_hasNewBelow) setState(() => _hasNewBelow = false);
+    await _scrollToBottom(animate: true);
+  }
+
+  void _afterFrame(List<TgMessage> messages, bool wasNearBottom) {
     if (_lastCount != messages.length) {
-      final grew = _lastCount >= 0 && messages.length > _lastCount;
+      final previous = _lastCount;
+      final grew = previous >= 0 && messages.length > previous;
       _lastCount = messages.length;
-      if (grew && widget.focusMessageId == null) {
-        WidgetsBinding.instance.addPostFrameCallback(
-          (_) => _scrollToBottom(animate: true),
-        );
+      if (widget.focusMessageId == null) {
+        final lastOutgoing = messages.isNotEmpty && messages.last.isOutgoing;
+        if (grew &&
+            chatShouldAutoScrollOnGrowth(
+              wasNearBottom: wasNearBottom,
+              lastIsOutgoing: lastOutgoing,
+            )) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_scrollToBottom(animate: true));
+          });
+        } else if (grew) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _syncJumpToLatest(markNew: true);
+          });
+        } else if (previous < 0 &&
+            messages.isNotEmpty &&
+            wasNearBottom &&
+            _pendingRestoreOffset == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_scrollToBottom());
+          });
+        }
       }
     }
     if (_pendingRestoreOffset != null && messages.isNotEmpty) {
@@ -648,8 +713,9 @@ class _ChatViewState extends State<ChatView> {
         !chat.photoRequested) {
       unawaited(widget.account.downloadAvatar(chat));
     }
+    final wasNearBottom = _isNearBottom();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _afterFrame(messages);
+      if (mounted) _afterFrame(messages, wasNearBottom);
     });
 
     return Column(
@@ -740,45 +806,89 @@ class _ChatViewState extends State<ChatView> {
         ),
         const Divider(),
         Expanded(
-          child: messages.isEmpty
-              ? Center(
-                  child: Text(
-                    '暂无消息，发一条打个招呼吧',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: scheme.onSurfaceVariant,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: messages.isEmpty
+                    ? Center(
+                        child: Text(
+                          '暂无消息，发一条打个招呼吧',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      )
+                    : widget.focusMessageId == null
+                    ? ListView.builder(
+                        controller: _scrollCtrl,
+                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                        itemCount: messages.length,
+                        itemBuilder: (context, i) => _buildBubble(messages[i]),
+                      )
+                    : SingleChildScrollView(
+                        controller: _scrollCtrl,
+                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final m in messages)
+                              Container(
+                                key: m.id == widget.focusMessageId
+                                    ? _focusKey
+                                    : null,
+                                decoration: m.id == widget.focusMessageId
+                                    ? BoxDecoration(
+                                        color: scheme.secondaryContainer
+                                            .withValues(alpha: 0.3),
+                                        borderRadius: BorderRadius.circular(14),
+                                      )
+                                    : null,
+                                child: _buildBubble(m),
+                              ),
+                          ],
+                        ),
+                      ),
+              ),
+              if (_showJumpToLatest)
+                Positioned(
+                  right: 16,
+                  bottom: 12,
+                  child: Material(
+                    color: scheme.primaryContainer,
+                    elevation: 3,
+                    shadowColor: scheme.shadow.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(22),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(22),
+                      onTap: _jumpToLatest,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.keyboard_double_arrow_down_rounded,
+                              size: 18,
+                              color: scheme.onPrimaryContainer,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              _hasNewBelow ? '有新消息 · 回到底部' : '回到底部',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                )
-              : widget.focusMessageId == null
-              ? ListView.builder(
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                  itemCount: messages.length,
-                  itemBuilder: (context, i) => _buildBubble(messages[i]),
-                )
-              : SingleChildScrollView(
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final m in messages)
-                        Container(
-                          key: m.id == widget.focusMessageId ? _focusKey : null,
-                          decoration: m.id == widget.focusMessageId
-                              ? BoxDecoration(
-                                  color: scheme.secondaryContainer.withValues(
-                                    alpha: 0.3,
-                                  ),
-                                  borderRadius: BorderRadius.circular(14),
-                                )
-                              : null,
-                          child: _buildBubble(m),
-                        ),
-                    ],
-                  ),
                 ),
+            ],
+          ),
         ),
         Container(
           padding: compactLandscape
