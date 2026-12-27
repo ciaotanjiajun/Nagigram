@@ -78,7 +78,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: $SIZE
 Depends: libc6 (>= 2.35), libstdc++6, libgtk-3-0, libglu1-mesa | libglu1, xdg-utils
-Maintainer: Rinagi <ciaotanjiajun@users.noreply.github.com>
+Maintainer: Rinagi <106035468+ciaotanjiajun@users.noreply.github.com>
 Homepage: https://github.com/ciaotanjiajun/Nagigram
 Description: Nagigram - 第三方 Telegram 客户端
  Rust 核心（telegram_core + TDLib 1.8.72）+ Flutter UI。
