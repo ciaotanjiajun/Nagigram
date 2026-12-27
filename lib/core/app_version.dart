@@ -9,13 +9,13 @@
 /// `_setup\version.txt`（打包脚本据此命名 zip）。
 class AppVersion {
   /// 发布通道：`release` 正式版 / `debug` 测试版
-  static const String channel = 'debug';
+  static const String channel = 'release';
 
   /// 版本日期：`YYYY.MM.DD`
   static const String date = '2026.12.28';
 
   /// 当天版本序号（仅测试版生效）：1 = 当天第 1 版，2 = 当天第 2 版…
-  static const int pre = 1;
+  static const int pre = 0;
 
   static const bool isDebug = channel == 'debug';
 
