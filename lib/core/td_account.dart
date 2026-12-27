@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import 'downloads_store.dart';
 import 'local_file_picker.dart';
+import 'message_search.dart';
 import 'models.dart';
 import 'rust_core.dart';
 import 'telegram_link.dart';
@@ -2636,6 +2637,56 @@ class TdAccount extends ChangeNotifier {
     );
   }
 
+  /// 会话内搜索：只在指定会话的消息里按关键词查找，返回按时间倒序的结果。
+  Future<MediaSlice> searchChatContentMessages({
+    required int chatId,
+    required String query,
+    String offset = '',
+    int limit = 40,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty || chatId == 0) {
+      return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+    }
+    if (demo) {
+      return searchMessagesInList(
+        messagesOf(chatId),
+        q,
+        offset: offset,
+        limit: limit,
+      );
+    }
+    final fromMessageId = int.tryParse(offset) ?? 0;
+    final res = await invokeChecked('searchChatMessages', {
+      'chat_id': chatId,
+      'query': q,
+      'from_message_id': fromMessageId,
+      'offset': fromMessageId == 0 ? 0 : -1,
+      'limit': limit,
+      'filter': {'@type': 'searchMessagesFilterEmpty'},
+      'topic_id': null,
+      'sender_id': null,
+    }, const Duration(seconds: 30));
+    final out = <TgMessage>[];
+    final seen = <int>{};
+    final rawList = res['messages'];
+    if (rawList is List) {
+      for (final raw in rawList) {
+        if (raw is! Map) continue;
+        final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+        if (m.id == 0 || !seen.add(m.id)) continue;
+        if (m.chatId == 0) m.chatId = chatId;
+        out.add(m);
+      }
+    }
+    final next = out.length >= limit ? '${out.last.id}' : '';
+    return MediaSlice(
+      messages: out,
+      nextOffset: next,
+      hasMore: next.isNotEmpty,
+    );
+  }
+
   /// 我的收藏：读取 Telegram 收藏夹（Saved Messages）里的消息。
   /// 演示模式取「收藏夹」会话；真实模式按自己的用户 id 作为收藏夹 chat_id 调 searchChatMessages。
   Future<MediaSlice> fetchSavedMessages({
@@ -3046,110 +3097,135 @@ class TdAccount extends ChangeNotifier {
   }
 
   /// 删除消息；自己的消息优先尝试对所有人撤回，失败时退回仅本地删除。
-  Future<void> deleteMessage(int chatId, int messageId) async {
+  Future<void> deleteMessage(int chatId, int messageId) =>
+      deleteMessages(chatId, [messageId]);
+
+  /// 批量删除消息；全部为自己发送时优先对所有人撤回，失败退回仅本地删除。
+  Future<void> deleteMessages(int chatId, List<int> messageIds) async {
+    final ids = messageIds.toSet().toList();
+    if (ids.isEmpty) return;
     if (demo) {
       final list = messages[chatId];
       if (list != null) {
-        list.removeWhere((m) => m.id == messageId);
+        list.removeWhere((m) => ids.contains(m.id));
         notifyListeners();
       }
       return;
     }
-    final mine =
-        messages[chatId]?.any((m) => m.id == messageId && m.isOutgoing) ??
-        false;
+    final list = messages[chatId];
+    final mine = ids.every(
+      (id) => list?.any((m) => m.id == id && m.isOutgoing) ?? false,
+    );
     try {
       await invokeChecked('deleteMessages', {
         'chat_id': chatId,
-        'message_ids': [messageId],
+        'message_ids': ids,
         'revoke': mine,
       }, const Duration(seconds: 25));
     } catch (_) {
       if (!mine) rethrow;
       await invokeChecked('deleteMessages', {
         'chat_id': chatId,
-        'message_ids': [messageId],
+        'message_ids': ids,
         'revoke': false,
       }, const Duration(seconds: 25));
     }
-    messages[chatId]?.removeWhere((m) => m.id == messageId);
+    messages[chatId]?.removeWhere((m) => ids.contains(m.id));
     notifyListeners();
   }
 
-  /// 转发消息到另一个会话。
+  /// 转发单条消息到另一个会话。
   Future<void> forwardMessage({
     required int fromChatId,
     required int messageId,
     required int toChatId,
+  }) => forwardMessages(
+    fromChatId: fromChatId,
+    messageIds: [messageId],
+    toChatId: toChatId,
+  );
+
+  /// 批量转发消息到另一个会话，保持传入顺序。
+  Future<void> forwardMessages({
+    required int fromChatId,
+    required List<int> messageIds,
+    required int toChatId,
   }) async {
+    final ids = messageIds.toSet().toList();
+    if (ids.isEmpty) return;
     if (demo) {
       final list = messages[fromChatId] ?? const <TgMessage>[];
-      final i = list.indexWhere((m) => m.id == messageId);
-      if (i < 0) return;
-      final src = list[i];
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final copy = TgMessage(
-        id: _nextDemoMessageId(toChatId),
-        chatId: toChatId,
-        isOutgoing: true,
-        date: now,
-        text: src.text,
-        caption: src.caption,
-        textLinks: src.textLinks,
-        captionLinks: src.captionLinks,
-        webPageUrl: src.webPageUrl,
-        webPageDisplayUrl: src.webPageDisplayUrl,
-        webPageTitle: src.webPageTitle,
-        webPageDescription: src.webPageDescription,
-        webPageSiteName: src.webPageSiteName,
-        isPhoto: src.isPhoto,
-        photoFileId: src.photoFileId,
-        photoPath: src.photoPath,
-        isDocument: src.isDocument,
-        docFileId: src.docFileId,
-        docName: src.docName,
-        docSize: src.docSize,
-        docPath: src.docPath,
-        isVoice: src.isVoice,
-        voiceFileId: src.voiceFileId,
-        voiceDuration: src.voiceDuration,
-        voiceSize: src.voiceSize,
-        voicePath: src.voicePath,
-        isAudio: src.isAudio,
-        audioFileId: src.audioFileId,
-        audioTitle: src.audioTitle,
-        audioPerformer: src.audioPerformer,
-        audioFileName: src.audioFileName,
-        audioDuration: src.audioDuration,
-        audioSize: src.audioSize,
-        audioPath: src.audioPath,
-        isVideo: src.isVideo,
-        videoFileId: src.videoFileId,
-        videoName: src.videoName,
-        videoSize: src.videoSize,
-        videoDuration: src.videoDuration,
-        videoPath: src.videoPath,
-        videoThumbFileId: src.videoThumbFileId,
-        videoThumbPath: src.videoThumbPath,
-        isSticker: src.isSticker,
-        stickerFileId: src.stickerFileId,
-        stickerEmoji: src.stickerEmoji,
-        stickerPath: src.stickerPath,
-      );
-      messages.putIfAbsent(toChatId, () => []).add(copy);
       final target = chats[toChatId];
-      if (target != null) {
-        target.lastText = copy.text;
-        target.lastDate = now;
-        target.lastMessageId = copy.id;
+      var sent = 0;
+      for (final messageId in ids) {
+        final i = list.indexWhere((m) => m.id == messageId);
+        if (i < 0) continue;
+        final src = list[i];
+        final copy = TgMessage(
+          id: _nextDemoMessageId(toChatId),
+          chatId: toChatId,
+          isOutgoing: true,
+          date: now,
+          text: src.text,
+          caption: src.caption,
+          textLinks: src.textLinks,
+          captionLinks: src.captionLinks,
+          webPageUrl: src.webPageUrl,
+          webPageDisplayUrl: src.webPageDisplayUrl,
+          webPageTitle: src.webPageTitle,
+          webPageDescription: src.webPageDescription,
+          webPageSiteName: src.webPageSiteName,
+          isPhoto: src.isPhoto,
+          photoFileId: src.photoFileId,
+          photoPath: src.photoPath,
+          isDocument: src.isDocument,
+          docFileId: src.docFileId,
+          docName: src.docName,
+          docSize: src.docSize,
+          docPath: src.docPath,
+          isVoice: src.isVoice,
+          voiceFileId: src.voiceFileId,
+          voiceDuration: src.voiceDuration,
+          voiceSize: src.voiceSize,
+          voicePath: src.voicePath,
+          isAudio: src.isAudio,
+          audioFileId: src.audioFileId,
+          audioTitle: src.audioTitle,
+          audioPerformer: src.audioPerformer,
+          audioFileName: src.audioFileName,
+          audioDuration: src.audioDuration,
+          audioSize: src.audioSize,
+          audioPath: src.audioPath,
+          isVideo: src.isVideo,
+          videoFileId: src.videoFileId,
+          videoName: src.videoName,
+          videoSize: src.videoSize,
+          videoDuration: src.videoDuration,
+          videoPath: src.videoPath,
+          videoThumbFileId: src.videoThumbFileId,
+          videoThumbPath: src.videoThumbPath,
+          isSticker: src.isSticker,
+          stickerFileId: src.stickerFileId,
+          stickerEmoji: src.stickerEmoji,
+          stickerPath: src.stickerPath,
+          mediaAlbumId: src.mediaAlbumId,
+        );
+        messages.putIfAbsent(toChatId, () => []).add(copy);
+        sent++;
+        if (target != null) {
+          target.lastText = copy.text;
+          target.lastDate = now;
+          target.lastMessageId = copy.id;
+        }
       }
-      notifyListeners();
+      if (sent > 0) notifyListeners();
       return;
     }
     final resp = await invokeChecked('forwardMessages', {
       'chat_id': toChatId,
       'from_chat_id': fromChatId,
-      'message_ids': [messageId],
+      'message_ids': ids,
       'options': null,
       'send_copy': false,
       'remove_caption': false,
@@ -3690,6 +3766,46 @@ class TdAccount extends ChangeNotifier {
           voiceFileId: 9902,
           voiceDuration: 6,
           voiceSize: 1059144,
+        ),
+        TgMessage(
+          id: 109,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 260,
+          text: '[视频] 相册示例 · 海边日落',
+          caption: '周末拍的三个片段，自动合并成一个相册气泡。',
+          isVideo: true,
+          videoFileId: 9911,
+          videoName: '相册示例-海边日落.mp4',
+          videoSize: 6291456,
+          videoDuration: 24,
+          mediaAlbumId: 8801,
+        ),
+        TgMessage(
+          id: 110,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 255,
+          text: '[视频] 相册示例 · 晚风',
+          isVideo: true,
+          videoFileId: 9912,
+          videoName: '相册示例-晚风.mp4',
+          videoSize: 4194304,
+          videoDuration: 16,
+          mediaAlbumId: 8801,
+        ),
+        TgMessage(
+          id: 111,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 250,
+          text: '[视频] 相册示例 · 城市灯光',
+          isVideo: true,
+          videoFileId: 9913,
+          videoName: '相册示例-城市灯光.mp4',
+          videoSize: 8388608,
+          videoDuration: 38,
+          mediaAlbumId: 8801,
         ),
         TgMessage(
           id: 108,

@@ -211,6 +211,7 @@ class TgMessage {
     this.replyToMessageId = 0,
     this.editDate = 0,
     this.isPinned = false,
+    this.mediaAlbumId = 0,
   });
 
   int id;
@@ -229,6 +230,10 @@ class TgMessage {
 
   /// 是否已置顶。
   bool isPinned;
+
+  /// 相册分组 id：Telegram 把同一组多图 / 多视频拆成多条 message，
+  /// 共享同一个非 0 的 media_album_id；0 表示普通单条消息。
+  int mediaAlbumId;
 
   bool get isEdited => editDate > 0;
 
@@ -731,6 +736,9 @@ class TgMessage {
           ? (raw['edit_date'] as num).toInt()
           : 0,
       isPinned: raw['is_pinned'] == true,
+      mediaAlbumId: raw['media_album_id'] is num
+          ? (raw['media_album_id'] as num).toInt()
+          : int.tryParse('${raw['media_album_id'] ?? ''}') ?? 0,
     );
   }
 }
