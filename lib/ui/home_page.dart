@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/app_version.dart';
 import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import '../core/telegram_link.dart';
@@ -14,6 +15,7 @@ import 'chats_page.dart';
 import 'contacts_page.dart';
 import 'discover_page.dart';
 import 'settings_page.dart';
+import 'update_dialog.dart';
 import 'widgets.dart';
 
 class HomePage extends StatefulWidget {
@@ -47,6 +49,7 @@ class _HomePageState extends State<HomePage> {
 
   bool? _lastNarrow;
   String? _lastAccountKey;
+  Timer? _updateTimer;
 
   @override
   void initState() {
@@ -54,10 +57,14 @@ class _HomePageState extends State<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) TelegramLinks.instance.attach(_linkHandler);
     });
+    _updateTimer = Timer(updateStartupCheckDelay, () {
+      unawaited(_silentUpdateCheck());
+    });
   }
 
   @override
   void dispose() {
+    _updateTimer?.cancel();
     TelegramLinks.instance.detach(_linkHandler);
     _page.dispose();
     super.dispose();
@@ -171,9 +178,8 @@ class _HomePageState extends State<HomePage> {
 
   void _showLinkSnack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<bool> _openTelegramLink(String url) async {
@@ -202,7 +208,9 @@ class _HomePageState extends State<HomePage> {
       return true;
     }
     if (info.chatId != 0) {
-      final route = await acc.resolveTelegramLink(TelegramLinkTarget(chatId: info.chatId));
+      final route = await acc.resolveTelegramLink(
+        TelegramLinkTarget(chatId: info.chatId),
+      );
       if (!mounted) return true;
       if (route != null) {
         _openChatFromLink(route.chatId, route.messageId);
@@ -224,11 +232,17 @@ class _HomePageState extends State<HomePage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(info.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(
+              info.title,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
             const SizedBox(height: 4),
             Text(
               '邀请链接$memberText',
-              style: TextStyle(fontSize: 13, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+              style: TextStyle(
+                fontSize: 13,
+                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+              ),
             ),
             const SizedBox(height: 10),
             Text(
@@ -267,6 +281,34 @@ class _HomePageState extends State<HomePage> {
     return true;
   }
 
+  /// 启动后延迟静默检查一次主程序更新：发现新版本且开启「接收更新通知」时
+  /// 弹窗提示；同一版本只提示一次；网络失败不打扰用户。
+  Future<void> _silentUpdateCheck() async {
+    final state = widget.state;
+    if (!mounted || state.demo || !state.updateNotifications) return;
+    try {
+      await state.updates.check(silent: true);
+      if (!mounted) return;
+      final version = promptableUpdateVersion(
+        checker: state.updates,
+        demo: state.demo,
+        notificationsEnabled: state.updateNotifications,
+        seenVersion: state.updateSeenVersion,
+      );
+      if (version == null) return;
+      state.markUpdateSeen(version);
+      final goUpdate = await showAppUpdateDialog(
+        context,
+        version: version,
+        currentVersion: AppVersion.display,
+      );
+      if (!mounted || !goUpdate) return;
+      _select(3);
+    } catch (_) {
+      // 网络不可用或限流时静默放弃。
+    }
+  }
+
   List<Widget> _buildPages(AppState state, TdAccount acc) {
     return [
       KeepAlivePage(
@@ -293,10 +335,7 @@ class _HomePageState extends State<HomePage> {
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-1'),
-        child: ContactsPage(
-          account: acc,
-          onOpenChat: _openChatFromFeed,
-        ),
+        child: ContactsPage(account: acc, onOpenChat: _openChatFromFeed),
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-2'),

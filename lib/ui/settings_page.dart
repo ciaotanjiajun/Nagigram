@@ -17,6 +17,7 @@ import 'privacy_page.dart';
 import 'settings_sections.dart';
 import 'settings_widgets.dart';
 import 'translator_labels.dart';
+import 'update_row.dart';
 import 'widgets.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -52,7 +53,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _autoDeleteLabel(AppState state) {
-    final seconds = int.tryParse(state.config['auto_delete_seconds'] ?? '0') ?? 0;
+    final seconds =
+        int.tryParse(state.config['auto_delete_seconds'] ?? '0') ?? 0;
     if (seconds <= 0) return '关闭';
     final days = seconds ~/ 86400;
     return '$days 天';
@@ -319,9 +321,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       icon: Icons.privacy_tip_rounded,
                       title: '隐私与安全',
                       showChevron: true,
-                      onTap: () => _openSection(
-                        PrivacyPage(state: state, account: acc),
-                      ),
+                      onTap: () =>
+                          _openSection(PrivacyPage(state: state, account: acc)),
                     ),
                     SettingsRow(
                       icon: Icons.support_agent_rounded,
@@ -341,7 +342,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: '通知管理',
                       trailingText: state.notificationsEnabled ? '已开启' : '已关闭',
                       showChevron: true,
-                      onTap: () => _openSection(NotificationSettingsPage(state: state)),
+                      onTap: () =>
+                          _openSection(NotificationSettingsPage(state: state)),
                     ),
                     SettingsRow(
                       icon: Icons.download_rounded,
@@ -366,7 +368,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         value: state.downloadAcceleration,
                         onChanged: state.setDownloadAcceleration,
                       ),
-                      onTap: () => state.setDownloadAcceleration(!state.downloadAcceleration),
+                      onTap: () => state.setDownloadAcceleration(
+                        !state.downloadAcceleration,
+                      ),
                     ),
                   ],
                 ),
@@ -397,75 +401,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         onChanged: state.setUpdateNotifications,
                       ),
                     ),
-                    ListenableBuilder(
-                      listenable: state.updates,
-                      builder: (context, _) {
-                        final u = state.updates;
-                        final String title;
-                        if (u.downloading) {
-                          title = '正在下载更新';
-                        } else if (u.verifying) {
-                          title = '正在校验安装包';
-                        } else if (u.installing) {
-                          title = '正在安装更新';
-                        } else if (u.checking) {
-                          title = '正在检查更新';
-                        } else if (u.hasUpdate) {
-                          title = '发现新版本 ${u.latestVersion}';
-                        } else if (u.error != null) {
-                          title = '检查更新失败';
-                        } else {
-                          title = '检查更新';
-                        }
-                        Widget? trailing;
-                        String trailingText = '';
-                        if (u.downloading) {
-                          trailing = Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  value: u.progress > 0 ? u.progress : null,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '${(u.progress * 100).clamp(0, 100).round()}%',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: scheme.primary,
-                                ),
-                              ),
-                            ],
-                          );
-                        } else if (u.verifying || u.installing || u.checking) {
-                          trailing = const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2.2),
-                          );
-                        } else if (u.hasUpdate) {
-                          final size = u.currentAsset?.sizeText ?? '';
-                          trailingText = size.isEmpty ? '点击更新' : '$size · 点击更新';
-                        } else if (u.error != null) {
-                          trailingText = '重试';
-                        } else {
-                          trailingText = 'v${u.currentVersion}';
-                        }
-                        return SettingsRow(
-                          icon: Icons.system_update_alt_rounded,
-                          title: title,
-                          trailing: trailing,
-                          trailingText: trailingText,
-                          showChevron: !u.busy,
-                          enabled: !u.busy,
-                          onTap: u.busy ? null : () => _handleUpdateTap(u),
-                        );
-                      },
+                    UpdateSettingsRow(
+                      checker: state.updates,
+                      onTap: () => _handleUpdateTap(state.updates),
                     ),
                     SettingsRow(
                       icon: Icons.code_rounded,

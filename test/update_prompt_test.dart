@@ -1,0 +1,184 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:telegram_client/core/update_checker.dart';
+import 'package:telegram_client/ui/update_dialog.dart';
+import 'package:telegram_client/ui/update_row.dart';
+
+UpdateChecker _checkerWithUpdate() {
+  final checker = UpdateChecker(
+    currentVersion: '2026.12.27.9',
+    channel: updateChannelBeta,
+    platform: 'windows',
+  );
+  checker.latest = UpdateInfo(
+    tag: 'v2026.12.27.10',
+    version: '2026.12.27.10',
+    title: 'Nagigram 2026.12.27.10',
+    prerelease: true,
+    pageUrl:
+        'https://github.com/ciaotanjiajun/Nagigram/releases/tag/v2026.12.27.10',
+    assets: [
+      UpdateAsset(
+        name: 'Nagigram-Setup-2026.12.27.10-x64.exe',
+        url: 'https://example.com/Nagigram-Setup-2026.12.27.10-x64.exe',
+        size: 20851728,
+        digest: 'sha256:${List.filled(64, 'a').join()}',
+      ),
+    ],
+  );
+  return checker;
+}
+
+void main() {
+  group('promptableUpdateVersion', () {
+    test('prompts once for a newer version when notifications are enabled', () {
+      final checker = _checkerWithUpdate();
+      addTearDown(checker.dispose);
+      expect(
+        promptableUpdateVersion(
+          checker: checker,
+          demo: false,
+          notificationsEnabled: true,
+          seenVersion: '',
+        ),
+        '2026.12.27.10',
+      );
+      expect(
+        promptableUpdateVersion(
+          checker: checker,
+          demo: false,
+          notificationsEnabled: true,
+          seenVersion: '2026.12.27.10',
+        ),
+        isNull,
+      );
+    });
+
+    test('stays quiet in demo mode or with notifications disabled', () {
+      final checker = _checkerWithUpdate();
+      addTearDown(checker.dispose);
+      expect(
+        promptableUpdateVersion(
+          checker: checker,
+          demo: true,
+          notificationsEnabled: true,
+          seenVersion: '',
+        ),
+        isNull,
+      );
+      expect(
+        promptableUpdateVersion(
+          checker: checker,
+          demo: false,
+          notificationsEnabled: false,
+          seenVersion: '',
+        ),
+        isNull,
+      );
+    });
+
+    test('does not prompt when already up to date', () {
+      final checker = UpdateChecker(
+        currentVersion: '2026.12.27.10',
+        channel: updateChannelBeta,
+        platform: 'windows',
+      );
+      addTearDown(checker.dispose);
+      expect(
+        promptableUpdateVersion(
+          checker: checker,
+          demo: false,
+          notificationsEnabled: true,
+          seenVersion: '',
+        ),
+        isNull,
+      );
+    });
+  });
+
+  testWidgets(
+    'startup update dialog shows versions and returns action result',
+    (tester) async {
+      bool? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showAppUpdateDialog(
+                    context,
+                    version: '2026.12.27.10',
+                    currentVersion: '2026.12.27.9',
+                  );
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('发现新版本 2026.12.27.10'), findsOneWidget);
+      expect(find.text('新版本：2026.12.27.10'), findsOneWidget);
+      expect(find.text('当前版本：2026.12.27.9'), findsOneWidget);
+      expect(find.text('可到「我的 → 关于与更新」下载并安装新版本。'), findsOneWidget);
+
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
+      expect(result, isFalse);
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('去更新'));
+      await tester.pumpAndSettle();
+      expect(result, isTrue);
+    },
+  );
+
+  testWidgets('update row puts download percentage in the title', (
+    tester,
+  ) async {
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+    checker.downloading = true;
+    checker.progress = 0.45;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    expect(find.text('正在下载 45%'), findsOneWidget);
+    expect(find.text('正在下载更新'), findsNothing);
+    expect(find.text('45%'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  test('update status titles follow Music wording', () {
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+    expect(updateStatusTitle(checker), '发现新版本 2026.12.27.10');
+
+    checker.downloading = true;
+    checker.progress = 0;
+    expect(updateStatusTitle(checker), '正在下载…');
+    checker.progress = 0.45;
+    expect(updateStatusTitle(checker), '正在下载 45%');
+
+    checker.downloading = false;
+    checker.verifying = true;
+    expect(updateStatusTitle(checker), '正在校验安装包…');
+    checker.verifying = false;
+    checker.installing = true;
+    expect(updateStatusTitle(checker), '正在安装更新…');
+    checker.installing = false;
+    checker.checking = true;
+    expect(updateStatusTitle(checker), '正在检查更新…');
+  });
+}

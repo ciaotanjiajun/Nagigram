@@ -165,9 +165,6 @@ class AppState extends ChangeNotifier {
     core.log(
       'boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}',
     );
-    if (!state.demo && state.updateNotifications) {
-      unawaited(state.updates.check(silent: true));
-    }
     return state;
   }
 
@@ -519,7 +516,8 @@ class AppState extends ChangeNotifier {
   String get translateEndpoint => config['translate_endpoint'] ?? '';
 
   /// 翻译服务商：google / deepl / microsoft / yandex / lingocloud / youdao / sogou / baidu。
-  String get translateProvider => config['translate_provider'] ?? Translator.google;
+  String get translateProvider =>
+      config['translate_provider'] ?? Translator.google;
 
   /// 需要密钥的服务商凭据（配置键为 translate_<field.key>）。
   Map<String, String> get translateCredentials {
@@ -551,6 +549,11 @@ class AppState extends ChangeNotifier {
 
   void setUpdateNotifications(bool value) =>
       setBoolSetting('update_notifications', value);
+
+  /// 上次启动弹窗提示过的版本，同一版本只提示一次。
+  String get updateSeenVersion => config['app_update_seen'] ?? '';
+
+  void markUpdateSeen(String version) => setSetting('app_update_seen', version);
 
   /// 消息通知总开关与分类开关。目前用于保存偏好并为 Android 本地通知/FCM 预留统一配置。
   bool get notificationsEnabled => config['notifications_enabled'] != 'false';
