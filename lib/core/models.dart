@@ -155,6 +155,57 @@ class TgChat {
   }
 }
 
+/// Telegram 联系人名片（messageContact 的 contact 字段）。
+class TgContact {
+  const TgContact({
+    this.userId = 0,
+    this.phoneNumber = '',
+    this.firstName = '',
+    this.lastName = '',
+    this.vcard = '',
+  });
+
+  final int userId;
+  final String phoneNumber;
+  final String firstName;
+  final String lastName;
+  final String vcard;
+
+  factory TgContact.fromRaw(dynamic raw) {
+    if (raw is! Map) return const TgContact();
+    final uidRaw = raw['user_id'];
+    final uid = uidRaw is num
+        ? uidRaw.toInt()
+        : int.tryParse('${uidRaw ?? ''}') ?? 0;
+    return TgContact(
+      userId: uid > 0 ? uid : 0,
+      phoneNumber: ((raw['phone_number'] as String?) ?? '').trim(),
+      firstName: ((raw['first_name'] as String?) ?? '').trim(),
+      lastName: ((raw['last_name'] as String?) ?? '').trim(),
+      vcard: ((raw['vcard'] as String?) ?? '').trim(),
+    );
+  }
+
+  String get displayName => '$firstName $lastName'.trim();
+
+  /// 名片主标题：优先姓名，没有姓名时退回手机号，仍为空返回空串。
+  String get displayLabel {
+    final name = displayName;
+    if (name.isNotEmpty) return name;
+    return phoneNumber.trim();
+  }
+
+  /// 复制或回复预览使用的完整文字。
+  String get copyText {
+    final name = displayName;
+    final phone = phoneNumber.trim();
+    if (name.isNotEmpty && phone.isNotEmpty) return '$name\n$phone';
+    if (name.isNotEmpty) return name;
+    if (phone.isNotEmpty) return phone;
+    return '[联系人]';
+  }
+}
+
 class TgMessage {
   TgMessage({
     required this.id,
@@ -162,6 +213,7 @@ class TgMessage {
     required this.isOutgoing,
     required this.date,
     required this.text,
+    this.contact,
     this.caption = '',
     this.textLinks = const [],
     this.captionLinks = const [],
@@ -221,6 +273,10 @@ class TgMessage {
   String text;
   bool pending;
   bool failed;
+
+  /// 联系人名片消息字段；非名片消息为 null。
+  TgContact? contact;
+  bool get isContact => contact != null;
 
   /// 回复的目标消息 id；0 表示不是回复消息。
   int replyToMessageId;
@@ -371,9 +427,11 @@ class TgMessage {
   bool stickerLoading = false;
   String? stickerError;
 
-  /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
+  /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸与联系人名片不翻译）
   String get translatableText =>
-      (isPhoto || isDocument || isVoice || isAudio || isVideo) ? caption : text;
+      (isPhoto || isDocument || isVoice || isAudio || isVideo || isContact)
+      ? caption
+      : text;
 
   /// 是否支持直接编辑正文：仅自己发送的普通文本消息。
   bool get canEditText =>
@@ -384,12 +442,14 @@ class TgMessage {
       !isAudio &&
       !isVideo &&
       !isSticker &&
+      !isContact &&
       text.trim().isNotEmpty;
 
   /// 消息菜单与回复引用里使用的简短预览。
   String get actionPreview {
     final body = translatableText.trim();
     if (body.isNotEmpty) return body;
+    if (isContact) return contact!.copyText;
     if (isPhoto) return '[图片]';
     if (isVideo) return '[视频]';
     if (isVoice) return '[语音]';
@@ -447,6 +507,9 @@ class TgMessage {
         ? Map<String, dynamic>.from(raw['content'] as Map)
         : null;
     final type = content?['@type'] as String? ?? '';
+    final contact = type == 'messageContact'
+        ? TgContact.fromRaw(content?['contact'])
+        : null;
     var senderUserId = 0;
     var senderChatId = 0;
     final senderId = raw['sender_id'];
@@ -683,6 +746,7 @@ class TgMessage {
       isOutgoing: raw['is_outgoing'] == true,
       date: (raw['date'] is num) ? (raw['date'] as num).toInt() : 0,
       text: messageTextFromContent(content),
+      contact: contact,
       caption: caption,
       textLinks: textLinks,
       captionLinks: captionLinks,
@@ -891,7 +955,8 @@ String messageTextFromContent(Map<String, dynamic>? content) {
     case 'messageVenue':
       return '[地点]';
     case 'messageContact':
-      return '[联系人]';
+      final label = TgContact.fromRaw(content['contact']).displayLabel;
+      return label.isEmpty ? '[联系人]' : '[联系人] $label';
     case 'messageCall':
       return '[通话]';
     case 'messagePinMessage':

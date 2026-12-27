@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,9 +16,12 @@ import 'forward_picker.dart';
 import 'language_picker.dart';
 import 'link_preview_card.dart';
 import 'linkified_text.dart';
+import 'message_menu.dart';
 import 'photo_preview_page.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
+
+export 'message_menu.dart';
 
 /// 距离底部不超过该像素时视为仍在底部：新消息自动跟随，否则保留当前阅读位置。
 const double chatJumpToLatestThreshold = 120;
@@ -37,60 +39,7 @@ bool chatShouldAutoScrollOnGrowth({
   required bool lastIsOutgoing,
 }) => wasNearBottom || lastIsOutgoing;
 
-/// 消息操作菜单尺寸与落点：贴着消息或「…」按钮弹出，并自动避开屏幕边缘。
-const double messageMenuWidth = 204;
-const double messageMenuItemHeight = 48;
-const double messageMenuVerticalPadding = 14;
-
-double messageMenuHeight(int itemCount) =>
-    itemCount * messageMenuItemHeight + messageMenuVerticalPadding;
-
-/// 菜单与锚点之间留出的间距。
-const double messageMenuGap = 6;
-
-/// 计算消息操作菜单落点：
-/// - 点「…」按钮时以按钮矩形为锚，菜单右对齐并优先放在按钮上方；
-/// - 长按消息时以按压点为锚，菜单水平居中并优先放在手指上方；
-/// 空间不够时翻到下方，最后夹在安全边距内。
-RelativeRect placeMessageMenu({
-  required Size overlaySize,
-  Offset? anchor,
-  Rect? anchorRect,
-  required int itemCount,
-  double width = messageMenuWidth,
-  double margin = 8,
-}) {
-  final height = messageMenuHeight(itemCount);
-  double left;
-  double top;
-  if (anchorRect != null) {
-    left = anchorRect.right - width;
-    if (anchorRect.top - height - messageMenuGap >= margin) {
-      top = anchorRect.top - height - messageMenuGap;
-    } else {
-      top = anchorRect.bottom + messageMenuGap;
-    }
-  } else {
-    final point =
-        anchor ?? Offset(overlaySize.width / 2, overlaySize.height / 2);
-    left = point.dx - width / 2;
-    if (point.dy - height - messageMenuGap - margin >= margin) {
-      top = point.dy - height - messageMenuGap - margin;
-    } else {
-      top = point.dy + messageMenuGap + margin;
-    }
-  }
-  final maxLeft = math.max(margin, overlaySize.width - width - margin);
-  left = left.clamp(margin, maxLeft).toDouble();
-  final maxTop = math.max(margin, overlaySize.height - height - margin);
-  top = top.clamp(margin, maxTop).toDouble();
-  return RelativeRect.fromLTRB(
-    left,
-    top,
-    math.max(0, overlaySize.width - left - width),
-    math.max(0, overlaySize.height - top - height),
-  );
-}
+/// 消息操作菜单尺寸与落点已移至 message_menu.dart，这里保留导出以兼容测试与调用方。
 
 /// 多选消息时按会话顺序拼出要复制的文本，每条之间空一行。
 String selectedMessagesCopyText(
@@ -158,6 +107,7 @@ class ChatView extends StatefulWidget {
     required this.chatId,
     this.focusMessageId,
     this.onBack,
+    this.onOpenChat,
   });
 
   final AppState state;
@@ -169,6 +119,9 @@ class ChatView extends StatefulWidget {
 
   /// 窄屏（Android 手机）下从会话页返回会话列表；桌面两栏模式为空。
   final VoidCallback? onBack;
+
+  /// 在会话内点击联系人名片等入口时切换到另一个会话。
+  final ValueChanged<int>? onOpenChat;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -830,6 +783,7 @@ class _ChatViewState extends State<ChatView> {
             : '',
         replyAuthor: repliedName,
         onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
+        onOpenContact: () => _openContact(m),
         translationOnly: widget.state.translationDisplay == 'translation',
         translationRevealedOriginal: _revealedTranslationOriginal.contains(
           m.id,
@@ -878,6 +832,20 @@ class _ChatViewState extends State<ChatView> {
     } else if (m.videoError != null) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('视频加载失败：${m.videoError}')));
+    }
+  }
+
+  Future<void> _openContact(TgMessage message) async {
+    final contact = message.contact;
+    if (contact == null) return;
+    final chatId = await widget.account.openContactChat(contact);
+    if (!mounted) return;
+    if (chatId == null) {
+      _toast(widget.account.lastError ?? '无法打开该联系人');
+      return;
+    }
+    if (chatId != widget.chatId) {
+      widget.onOpenChat?.call(chatId);
     }
   }
 
@@ -1224,7 +1192,6 @@ class _ChatViewState extends State<ChatView> {
     _messageMenuOpen = true;
     // 弹出菜单前收起输入法，避免键盘和菜单一起出现。
     FocusScope.of(context).unfocus();
-    final scheme = Theme.of(context).colorScheme;
     final overlayState = Overlay.of(context);
     final overlayBox = overlayState.context.findRenderObject() as RenderBox?;
     final overlaySize = overlayBox?.size ?? MediaQuery.sizeOf(context);
@@ -1241,66 +1208,63 @@ class _ChatViewState extends State<ChatView> {
       anchor = overlayBox?.globalToLocal(globalPosition) ?? globalPosition;
     }
     final messageText = m.translatableText.trim();
-    final entries = <(String, String, IconData, bool)>[
-      ('copy', '复制全文', Icons.copy_rounded, false),
-      if (messageText.isNotEmpty)
-        ('select', '选择文字', Icons.text_fields_rounded, false),
-      ('reply', '回复', Icons.reply_rounded, false),
-      if (m.canEditText) ('edit', '编辑', Icons.edit_rounded, false),
-      ('forward', '转发', Icons.forward_rounded, false),
-      (
-        'pin',
-        m.isPinned ? '取消置顶' : '置顶',
-        m.isPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
-        false,
+    final entries = <MessageActionItem>[
+      const MessageActionItem(
+        value: 'copy',
+        label: '复制全文',
+        icon: Icons.copy_rounded,
       ),
-      ('multi', '多选', Icons.checklist_rounded, false),
-      ('delete', '删除', Icons.delete_outline_rounded, true),
+      if (messageText.isNotEmpty)
+        const MessageActionItem(
+          value: 'select',
+          label: '选择文字',
+          icon: Icons.text_fields_rounded,
+        ),
+      const MessageActionItem(
+        value: 'reply',
+        label: '回复',
+        icon: Icons.reply_rounded,
+      ),
+      if (m.canEditText)
+        const MessageActionItem(
+          value: 'edit',
+          label: '编辑',
+          icon: Icons.edit_rounded,
+        ),
+      const MessageActionItem(
+        value: 'forward',
+        label: '转发',
+        icon: Icons.forward_rounded,
+      ),
+      MessageActionItem(
+        value: 'pin',
+        label: m.isPinned ? '取消置顶' : '置顶',
+        icon: m.isPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+      ),
+      const MessageActionItem(
+        value: 'multi',
+        label: '多选',
+        icon: Icons.checklist_rounded,
+      ),
+      const MessageActionItem(
+        value: 'delete',
+        label: '删除',
+        icon: Icons.delete_outline_rounded,
+        destructive: true,
+      ),
     ];
     String? action;
     try {
-      action = await showMenu<String>(
+      action = await showMessageActionMenu(
         context: context,
+        overlaySize: overlaySize,
         position: placeMessageMenu(
           overlaySize: overlaySize,
           anchor: anchor,
           anchorRect: anchorRect,
           itemCount: entries.length,
         ),
-        color: scheme.surfaceContainerHigh,
-        surfaceTintColor: Colors.transparent,
-        elevation: 8,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        constraints: const BoxConstraints(
-          minWidth: messageMenuWidth,
-          maxWidth: messageMenuWidth,
-        ),
-        items: [
-          for (final item in entries)
-            PopupMenuItem<String>(
-              value: item.$1,
-              height: messageMenuItemHeight,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              child: Row(
-                children: [
-                  Icon(
-                    item.$3,
-                    size: 20,
-                    color: item.$4 ? scheme.error : scheme.primary,
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    item.$2,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                      color: item.$4 ? scheme.error : scheme.onSurface,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
+        items: entries,
       );
     } finally {
       _messageMenuOpen = false;
@@ -1456,6 +1420,150 @@ class _ChatViewState extends State<ChatView> {
             ),
           ),
         );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingMedia = false);
+    }
+  }
+
+  Future<void> _pickAndSendContact() async {
+    if (_sending || _sendingMedia) return;
+    _inputFocus.unfocus();
+    await widget.account.loadContacts(
+      force: widget.account.contactChatIds.isEmpty,
+    );
+    if (!mounted) return;
+    final ids =
+        widget.account.contactChatIds
+            .where((id) => widget.account.chats.containsKey(id))
+            .toList()
+          ..sort(
+            (a, b) => widget.account.chats[a]!.title.toLowerCase().compareTo(
+              widget.account.chats[b]!.title.toLowerCase(),
+            ),
+          );
+    if (ids.isEmpty) {
+      _toast('没有可发送的联系人');
+      return;
+    }
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        var query = '';
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final q = query.toLowerCase();
+            final filtered = ids.where((id) {
+              if (q.isEmpty) return true;
+              final title = widget.account.chats[id]!.title.toLowerCase();
+              final phone = (widget.account.contactPhones[id] ?? '')
+                  .toLowerCase();
+              return title.contains(q) || phone.contains(q);
+            }).toList();
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.62,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.contact_page_outlined, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            '发送联系人',
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: TextField(
+                        onChanged: (value) =>
+                            setSheetState(() => query = value.trim()),
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search_rounded, size: 20),
+                          hintText: '搜索联系人姓名或手机号',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: filtered.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 32),
+                              child: Text(
+                                '未找到匹配联系人',
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: filtered.length,
+                              itemBuilder: (context, index) {
+                                final id = filtered[index];
+                                final chat = widget.account.chats[id]!;
+                                final phone = widget.account.contactPhones[id];
+                                return ListTile(
+                                  leading: CircleAvatarName(
+                                    name: chat.title,
+                                    size: 38,
+                                  ),
+                                  title: Text(
+                                    chat.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  subtitle:
+                                      phone == null || phone.trim().isEmpty
+                                      ? null
+                                      : Text(phone),
+                                  trailing: const Icon(
+                                    Icons.send_rounded,
+                                    size: 18,
+                                  ),
+                                  onTap: () =>
+                                      Navigator.of(sheetContext).pop(id),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    final replying = _replyTarget;
+    setState(() => _sendingMedia = true);
+    try {
+      await widget.account.sendContactByChatId(
+        widget.chatId,
+        picked,
+        replyToMessageId: replying?.id,
+      );
+      if (mounted) {
+        setState(() => _replyTarget = null);
+        unawaited(_scrollToBottom(animate: true));
+      }
+    } catch (e) {
+      if (mounted) {
+        _toast('发送联系人失败：${e.toString().replaceFirst('Exception: ', '')}');
       }
     } finally {
       if (mounted) setState(() => _sendingMedia = false);
@@ -1774,12 +1882,19 @@ class _ChatViewState extends State<ChatView> {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     if (_editTarget == null)
-                      PopupMenuButton<bool>(
+                      PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
-                        tooltip: '发送图片或文件',
+                        tooltip: '发送图片 · 文件 · 联系人',
                         enabled: !_sending && !_sendingMedia,
-                        onSelected: (imagesOnly) =>
-                            _pickAndSendMedia(imagesOnly: imagesOnly),
+                        onSelected: (action) {
+                          if (action == 'contact') {
+                            unawaited(_pickAndSendContact());
+                          } else {
+                            unawaited(
+                              _pickAndSendMedia(imagesOnly: action == 'photo'),
+                            );
+                          }
+                        },
                         icon: _sendingMedia
                             ? const SizedBox(
                                 width: 20,
@@ -1790,8 +1905,8 @@ class _ChatViewState extends State<ChatView> {
                               )
                             : const Icon(Icons.attach_file_rounded, size: 22),
                         itemBuilder: (_) => const [
-                          PopupMenuItem<bool>(
-                            value: true,
+                          PopupMenuItem<String>(
+                            value: 'photo',
                             child: Row(
                               children: [
                                 Icon(Icons.image_outlined, size: 20),
@@ -1800,13 +1915,23 @@ class _ChatViewState extends State<ChatView> {
                               ],
                             ),
                           ),
-                          PopupMenuItem<bool>(
-                            value: false,
+                          PopupMenuItem<String>(
+                            value: 'file',
                             child: Row(
                               children: [
                                 Icon(Icons.attach_file_rounded, size: 20),
                                 SizedBox(width: 10),
                                 Text('发送文件'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'contact',
+                            child: Row(
+                              children: [
+                                Icon(Icons.contact_page_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('发送联系人'),
                               ],
                             ),
                           ),
@@ -1887,6 +2012,7 @@ class _MessageBubble extends StatelessWidget {
     this.replyPreview = '',
     this.replyAuthor = '',
     this.onMenu,
+    this.onOpenContact,
     this.translationOnly = false,
     this.translationRevealedOriginal = false,
     this.onToggleTranslationOriginal,
@@ -1909,6 +2035,7 @@ class _MessageBubble extends StatelessWidget {
   final String replyPreview;
   final String replyAuthor;
   final void Function(BuildContext)? onMenu;
+  final VoidCallback? onOpenContact;
   final bool translationOnly;
   final bool translationRevealedOriginal;
   final VoidCallback? onToggleTranslationOriginal;
@@ -2839,6 +2966,85 @@ class _MessageBubble extends StatelessWidget {
     );
   }
 
+  Widget _contactView(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = message.isOutgoing
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    final contact = message.contact ?? const TgContact();
+    final label = contact.displayLabel;
+    final title = label.isEmpty ? '联系人' : label;
+    final phone = contact.phoneNumber.trim();
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('contact-card-open-${message.id}'),
+        borderRadius: BorderRadius.circular(10),
+        onTap: onOpenContact,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 230, maxWidth: 340),
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+          decoration: BoxDecoration(
+            color: fg.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: fg.withValues(alpha: 0.12)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircleAvatarName(name: title, size: 42),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: fg,
+                      ),
+                    ),
+                    if (phone.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        phone,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: fg.withValues(alpha: 0.76),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 2),
+                    Text(
+                      '联系人名片 · 点击发消息',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: fg.withValues(alpha: 0.58),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: fg.withValues(alpha: 0.55),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -3014,6 +3220,8 @@ class _MessageBubble extends StatelessWidget {
                   const SizedBox(height: 8),
                   _captionBody(context, message.caption, message.captionLinks),
                 ],
+              ] else if (message.isContact) ...[
+                _contactView(context),
               ] else
                 _hideOriginal
                     ? _translatedMainText(

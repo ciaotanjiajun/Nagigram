@@ -119,6 +119,10 @@ class TdAccount extends ChangeNotifier {
 
   /// 真实账号通过 getContacts 加载到的联系人对应私聊会话 id；演示模式使用私聊会话集合。
   final Set<int> contactChatIds = <int>{};
+
+  /// 联系人会话对应的 Telegram 用户 id 与手机号，用于发送联系人名片。
+  final Map<int, int> contactUserIds = <int, int>{};
+  final Map<int, String> contactPhones = <int, String>{};
   bool contactsLoaded = false;
   bool contactsLoading = false;
   String? contactsError;
@@ -1108,6 +1112,7 @@ class TdAccount extends ChangeNotifier {
         final last = (userRaw['last_name'] as String?) ?? '';
         final name = '$first $last'.trim();
         if (name.isNotEmpty) userNames[uid] = name;
+        final phone = ((userRaw['phone_number'] as String?) ?? '').trim();
         try {
           final chatRaw = await invokeChecked('createPrivateChat', {
             'user_id': uid,
@@ -1117,6 +1122,8 @@ class TdAccount extends ChangeNotifier {
             final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
             chats[chat.id] = chat;
             ids.add(chat.id);
+            contactUserIds[chat.id] = uid;
+            if (phone.isNotEmpty) contactPhones[chat.id] = phone;
           }
         } catch (_) {
           // 单个联系人会话获取失败不影响其余联系人展示。
@@ -1163,6 +1170,7 @@ class TdAccount extends ChangeNotifier {
       );
       if (existing.isNotEmpty) {
         contactChatIds.add(existing.first.id);
+        contactPhones[existing.first.id] = normalized;
         notifyListeners();
         return existing.first.id;
       }
@@ -1180,6 +1188,7 @@ class TdAccount extends ChangeNotifier {
       );
       chats[id] = chat;
       contactChatIds.add(id);
+      contactPhones[id] = normalized;
       notifyListeners();
       return id;
     }
@@ -1226,6 +1235,8 @@ class TdAccount extends ChangeNotifier {
       final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
       chats[chat.id] = chat;
       contactChatIds.add(chat.id);
+      contactUserIds[chat.id] = userId;
+      contactPhones[chat.id] = normalized;
       contactsLoaded = true;
       notifyListeners();
       unawaited(loadContacts(force: true));
@@ -1240,6 +1251,8 @@ class TdAccount extends ChangeNotifier {
   Future<bool> removeContactByChat(int chatId) async {
     if (demo) {
       contactChatIds.remove(chatId);
+      contactUserIds.remove(chatId);
+      contactPhones.remove(chatId);
       notifyListeners();
       return true;
     }
@@ -1260,6 +1273,8 @@ class TdAccount extends ChangeNotifier {
         'user_ids': [userId],
       }, const Duration(seconds: 25));
       contactChatIds.remove(chatId);
+      contactUserIds.remove(chatId);
+      contactPhones.remove(chatId);
       notifyListeners();
       return true;
     } catch (e) {
@@ -3053,6 +3068,230 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 根据会话构造联系人名片数据（演示模式与本地回退使用）。
+  TgContact _contactCardFromChat(int chatId, TgChat chat) {
+    final title = chat.title.trim();
+    final space = title.indexOf(' ');
+    final first = title.isEmpty
+        ? '联系人'
+        : (space > 0 ? title.substring(0, space).trim() : title);
+    final last = space > 0 ? title.substring(space + 1).trim() : '';
+    return TgContact(
+      userId: contactUserIds[chatId] ?? 0,
+      phoneNumber: (contactPhones[chatId] ?? '').trim(),
+      firstName: first,
+      lastName: last,
+    );
+  }
+
+  /// 把本地联系人的名片发送到指定会话（inputMessageContact）。
+  Future<void> sendContactByChatId(
+    int chatId,
+    int contactChatId, {
+    int? replyToMessageId,
+  }) async {
+    final contactChat = chats[contactChatId];
+    if (contactChat == null) {
+      lastError = '联系人不存在';
+      throw Exception(lastError);
+    }
+    final replyId = replyToMessageId ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    TgContact contact;
+    if (demo) {
+      contact = _contactCardFromChat(contactChatId, contactChat);
+      final label = contact.displayLabel.isEmpty ? '联系人' : contact.displayLabel;
+      final m = TgMessage(
+        id: _nextDemoMessageId(chatId),
+        chatId: chatId,
+        isOutgoing: true,
+        date: now,
+        text: '[联系人] $label',
+        contact: contact,
+        replyToMessageId: replyId > 0 ? replyId : 0,
+      );
+      messages.putIfAbsent(chatId, () => []).add(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = now;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+      return;
+    }
+    var uid = contactUserIds[contactChatId] ?? 0;
+    if (uid <= 0 && contactChat.isPrivate && contactChatId > 0) {
+      uid = contactChatId;
+    }
+    var phone = (contactPhones[contactChatId] ?? '').trim();
+    var first = '';
+    var last = '';
+    if (uid > 0) {
+      try {
+        final userRaw = await invokeChecked('getUser', {
+          'user_id': uid,
+        }, const Duration(seconds: 20));
+        if (userRaw['@type'] == 'user') {
+          if (phone.isEmpty) {
+            phone = ((userRaw['phone_number'] as String?) ?? '').trim();
+          }
+          first = ((userRaw['first_name'] as String?) ?? '').trim();
+          last = ((userRaw['last_name'] as String?) ?? '').trim();
+        }
+      } catch (_) {
+        // 获取用户详情失败时继续使用本地已缓存的资料。
+      }
+    }
+    if (first.isEmpty && last.isEmpty) {
+      final title = contactChat.title.trim();
+      final space = title.indexOf(' ');
+      first = space > 0 ? title.substring(0, space).trim() : title;
+      last = space > 0 ? title.substring(space + 1).trim() : '';
+    }
+    if (first.isEmpty) first = '联系人';
+    if (phone.isEmpty) {
+      lastError = '该联系人没有可用手机号';
+      throw Exception(lastError);
+    }
+    contact = TgContact(
+      userId: uid,
+      phoneNumber: phone,
+      firstName: first,
+      lastName: last,
+    );
+    final payload = <String, dynamic>{
+      'chat_id': chatId,
+      'input_message_content': {
+        '@type': 'inputMessageContact',
+        'contact': {
+          '@type': 'contact',
+          'phone_number': phone,
+          'first_name': first,
+          'last_name': last,
+          'vcard': '',
+          'user_id': uid,
+        },
+      },
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    final resp = await invokeChecked(
+      'sendMessage',
+      payload,
+      const Duration(seconds: 25),
+    );
+    if (resp['@type'] == 'message') {
+      final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
+      if (m.date <= 0) m.date = now;
+      if (!m.isContact) {
+        m.contact = contact;
+        m.text = '[联系人] ${contact.displayLabel}';
+      }
+      _upsertMessage(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = m.date;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+    }
+  }
+
+  /// 点击联系人名片时打开对应的私聊；没有 Telegram 用户 id 时按手机号导入查找。
+  Future<int?> openContactChat(TgContact contact) async {
+    lastError = null;
+    final name = contact.displayLabel.trim();
+    if (demo) {
+      for (final c in chats.values) {
+        if (!c.isPrivate) continue;
+        if (contact.userId > 0 && c.id == contact.userId) return c.id;
+        if (name.isNotEmpty && c.title.trim() == name) return c.id;
+      }
+      final id = -810000 - chats.length;
+      final title = name.isNotEmpty
+          ? name
+          : (contact.phoneNumber.trim().isEmpty
+                ? '联系人'
+                : contact.phoneNumber.trim());
+      chats[id] = TgChat(
+        id: id,
+        title: title,
+        type: 'private',
+        order: -chats.length,
+        lastDate: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+      notifyListeners();
+      return id;
+    }
+    try {
+      var uid = contact.userId;
+      if (uid <= 0) {
+        final phone = normalizeContactPhone(contact.phoneNumber);
+        if (!isValidContactPhone(phone)) {
+          lastError = '该联系人没有可用手机号';
+          return null;
+        }
+        final imported = await invokeChecked('importContacts', {
+          'contacts': [
+            {
+              '@type': 'importedContact',
+              'phone_number': phone,
+              'first_name': contact.firstName.trim(),
+              'last_name': contact.lastName.trim(),
+              'note': {
+                '@type': 'formattedText',
+                'text': '',
+                'entities': <Object>[],
+              },
+            },
+          ],
+        }, const Duration(seconds: 30));
+        final userIds = imported['user_ids'] is List
+            ? imported['user_ids'] as List
+            : const [];
+        for (final value in userIds) {
+          final id = value is num ? value.toInt() : 0;
+          if (id > 0) {
+            uid = id;
+            break;
+          }
+        }
+        if (uid <= 0) {
+          lastError = '该手机号未注册 Telegram';
+          return null;
+        }
+      }
+      final chatRaw = await invokeChecked('createPrivateChat', {
+        'user_id': uid,
+        'force': false,
+      }, const Duration(seconds: 25));
+      if (chatRaw['@type'] == 'chat' && chatRaw['id'] is num) {
+        final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
+        chats[chat.id] = chat;
+        contactUserIds[chat.id] = uid;
+        if (contact.phoneNumber.trim().isNotEmpty) {
+          contactPhones[chat.id] =
+              contactPhones[chat.id] ?? contact.phoneNumber.trim();
+        }
+        notifyListeners();
+        return chat.id;
+      }
+      lastError = '打开联系人会话失败';
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+    return null;
+  }
+
   /// 编辑自己发送的文本消息。
   Future<void> editText(int chatId, int messageId, String text) async {
     final trimmed = text.trim();
@@ -3168,6 +3407,7 @@ class TdAccount extends ChangeNotifier {
           isOutgoing: true,
           date: now,
           text: src.text,
+          contact: src.contact,
           caption: src.caption,
           textLinks: src.textLinks,
           captionLinks: src.captionLinks,
@@ -3697,6 +3937,8 @@ class TdAccount extends ChangeNotifier {
           text: 'Cargo 1.101 预告：并行前端构建进入测试。',
         ),
       ]);
+      contactUserIds[11] = 880011;
+      contactPhones[11] = '+86 139 0000 0011';
       notifyListeners();
       return;
     }
@@ -3821,8 +4063,23 @@ class TdAccount extends ChangeNotifier {
           audioDuration: 186,
           audioSize: 4325376,
         ),
+        TgMessage(
+          id: 112,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 170,
+          text: '[联系人] Carol Wang',
+          contact: const TgContact(
+            userId: 880002,
+            phoneNumber: '+86 138 0013 8000',
+            firstName: 'Carol',
+            lastName: 'Wang',
+          ),
+        ),
       ],
     );
+    contactUserIds[1] = 880001;
+    contactPhones[1] = '+86 138 0000 1001';
     seed(
       TgChat(
         id: 2,

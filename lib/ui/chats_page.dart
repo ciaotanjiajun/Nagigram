@@ -172,7 +172,10 @@ class _ChatsPageState extends State<ChatsPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<String?> _promptText({required String title, required String hint}) async {
+  Future<String?> _promptText({
+    required String title,
+    required String hint,
+  }) async {
     final ctrl = TextEditingController();
     final result = await showDialog<String>(
       context: context,
@@ -186,8 +189,14 @@ class _ChatsPageState extends State<ChatsPage> {
           onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('确定')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('确定'),
+          ),
         ],
       ),
     );
@@ -213,7 +222,10 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Future<void> _createChat(TdAccount acc, {required bool channel}) async {
-    final title = await _promptText(title: channel ? '新建频道' : '新建群组', hint: channel ? '频道名称' : '群组名称');
+    final title = await _promptText(
+      title: channel ? '新建频道' : '新建群组',
+      hint: channel ? '频道名称' : '群组名称',
+    );
     if (title == null) return;
     final id = await acc.createGroupOrChannel(title, isChannel: channel);
     if (!mounted) return;
@@ -225,7 +237,10 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Future<void> _createSecretChat(TdAccount acc) async {
-    final username = await _promptText(title: '新建私密聊天', hint: '对方用户名 @username');
+    final username = await _promptText(
+      title: '新建私密聊天',
+      hint: '对方用户名 @username',
+    );
     if (username == null) return;
     final id = await acc.createSecretChatWithUsername(username);
     if (!mounted) return;
@@ -249,8 +264,19 @@ class _ChatsPageState extends State<ChatsPage> {
                 padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
                 child: Row(
                   children: [
-                    const Expanded(child: Text('编辑会话列表', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-                    IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded)),
+                    const Expanded(
+                      child: Text(
+                        '编辑会话列表',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
                   ],
                 ),
               ),
@@ -261,7 +287,9 @@ class _ChatsPageState extends State<ChatsPage> {
                   builder: (context, _) {
                     final all = acc.sortedChats(query: '', filter: 'all');
                     if (all.isEmpty) {
-                      return const Center(child: Text('暂无会话', style: TextStyle(fontSize: 15)));
+                      return const Center(
+                        child: Text('暂无会话', style: TextStyle(fontSize: 15)),
+                      );
                     }
                     return ListView.builder(
                       itemCount: all.length,
@@ -269,13 +297,24 @@ class _ChatsPageState extends State<ChatsPage> {
                         final chat = all[i];
                         return CheckboxListTile(
                           value: chat.pinned,
-                          title: Text(chat.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          secondary: CircleAvatarName(name: chat.title, size: 36, imagePath: chat.photoPath),
+                          title: Text(
+                            chat.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          secondary: CircleAvatarName(
+                            name: chat.title,
+                            size: 36,
+                            imagePath: chat.photoPath,
+                          ),
                           onChanged: (v) async {
                             try {
                               await acc.toggleChatPinned(chat.id, v ?? false);
                             } catch (e) {
-                              if (mounted) _snack('置顶状态修改失败：${e.toString().replaceFirst('Exception: ', '')}');
+                              if (mounted)
+                                _snack(
+                                  '置顶状态修改失败：${e.toString().replaceFirst('Exception: ', '')}',
+                                );
                             }
                           },
                         );
@@ -288,7 +327,13 @@ class _ChatsPageState extends State<ChatsPage> {
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text('勾选会话即可置顶，取消勾选恢复普通排序', style: TextStyle(fontSize: 14, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+                  child: Text(
+                    '勾选会话即可置顶，取消勾选恢复普通排序',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -310,11 +355,18 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Future<void> _showQuickMenu(BuildContext anchorContext, TdAccount acc) async {
-    final overlay = Overlay.of(anchorContext).context.findRenderObject() as RenderBox;
+    final overlay =
+        Overlay.of(anchorContext).context.findRenderObject() as RenderBox;
     final box = anchorContext.findRenderObject() as RenderBox;
-    final bottomRight = box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay);
+    final bottomRight = box.localToGlobal(
+      box.size.bottomRight(Offset.zero),
+      ancestor: overlay,
+    );
     const menuWidth = 240.0;
-    final left = (bottomRight.dx - menuWidth).clamp(8.0, overlay.size.width - menuWidth - 8);
+    final left = (bottomRight.dx - menuWidth).clamp(
+      8.0,
+      overlay.size.width - menuWidth - 8,
+    );
     final position = RelativeRect.fromLTRB(
       left,
       bottomRight.dy + 4,
@@ -337,7 +389,10 @@ class _ChatsPageState extends State<ChatsPage> {
       surfaceTintColor: Colors.transparent,
       elevation: 8,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      constraints: const BoxConstraints(minWidth: menuWidth, maxWidth: menuWidth),
+      constraints: const BoxConstraints(
+        minWidth: menuWidth,
+        maxWidth: menuWidth,
+      ),
       items: [
         for (final item in items)
           PopupMenuItem<String>(
@@ -348,7 +403,13 @@ class _ChatsPageState extends State<ChatsPage> {
               children: [
                 Icon(item.$3, size: 22, color: scheme.primary),
                 const SizedBox(width: 14),
-                Text(item.$2, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600)),
+                Text(
+                  item.$2,
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ],
             ),
           ),
@@ -383,140 +444,169 @@ class _ChatsPageState extends State<ChatsPage> {
     final acc = widget.account;
     final chats = acc.sortedChats(query: _query, filter: _filter);
     final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
-    widget.swipeHandle?.update(index: filterIndex, length: _filters.length, active: true);
+    widget.swipeHandle?.update(
+      index: filterIndex,
+      length: _filters.length,
+      active: true,
+    );
 
-    return LayoutBuilder(builder: (context, constraints) {
-      // 桌面（Windows/Linux）两栏；手机（Android）窄屏与矮横屏单栏：列表 ⇄ 聊天页
-      final narrow = useCompactSinglePane(context, constraints);
-      final hasChat = widget.selectedChatId != null && acc.chats.containsKey(widget.selectedChatId);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 桌面（Windows/Linux）两栏；手机（Android）窄屏与矮横屏单栏：列表 ⇄ 聊天页
+        final narrow = useCompactSinglePane(context, constraints);
+        final hasChat =
+            widget.selectedChatId != null &&
+            acc.chats.containsKey(widget.selectedChatId);
 
-      if (!narrow && !_autoSelected && widget.selectedChatId == null && chats.isNotEmpty) {
-        _autoSelected = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onSelect(chats.first.id);
-        });
-      }
+        if (!narrow &&
+            !_autoSelected &&
+            widget.selectedChatId == null &&
+            chats.isNotEmpty) {
+          _autoSelected = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.onSelect(chats.first.id);
+          });
+        }
 
-      final list = _buildChatList(context, scheme, acc, chats);
+        final list = _buildChatList(context, scheme, acc, chats);
 
-      if (narrow) {
-        final Widget child;
+        if (narrow) {
+          final Widget child;
+          if (!hasChat) {
+            child = KeyedSubtree(
+              key: const ValueKey('chat-list'),
+              child: HorizontalSwipeListener(
+                onSwipe: (delta) => _switchFilter(filterIndex + delta),
+                child: list,
+              ),
+            );
+          } else {
+            child = PopScope(
+              key: ValueKey(
+                'chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}',
+              ),
+              canPop: false,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop) widget.onSelect(null);
+              },
+              child: ChatView(
+                state: widget.state,
+                account: acc,
+                chatId: widget.selectedChatId!,
+                focusMessageId: widget.focusMessageId,
+                onBack: () => widget.onSelect(null),
+                onOpenChat: widget.onSelect,
+              ),
+            );
+          }
+          return AnimatedSwitcher(
+            duration: const Duration(milliseconds: 260),
+            reverseDuration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              fit: StackFit.expand,
+              children: [
+                ...previousChildren,
+                if (currentChild != null) currentChild,
+              ],
+            ),
+            transitionBuilder: (child, animation) {
+              final slide = Tween<Offset>(
+                begin: const Offset(0.08, 0),
+                end: Offset.zero,
+              ).animate(animation);
+              return FadeTransition(
+                opacity: animation,
+                child: SlideTransition(position: slide, child: child),
+              );
+            },
+            child: child,
+          );
+        }
+
+        final Widget rightPane;
         if (!hasChat) {
-          child = KeyedSubtree(
-            key: const ValueKey('chat-list'),
-            child: HorizontalSwipeListener(
-              onSwipe: (delta) => _switchFilter(filterIndex + delta),
-              child: list,
+          rightPane = KeyedSubtree(
+            key: const ValueKey('chat-empty'),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 56,
+                    color: scheme.outline,
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    '选择一个会话开始聊天',
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         } else {
-          child = PopScope(
-            key: ValueKey('chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}'),
-            canPop: false,
-            onPopInvokedWithResult: (didPop, _) {
-              if (!didPop) widget.onSelect(null);
-            },
-            child: ChatView(
-              state: widget.state,
-              account: acc,
-              chatId: widget.selectedChatId!,
-              focusMessageId: widget.focusMessageId,
-              onBack: () => widget.onSelect(null),
+          rightPane = ChatView(
+            key: ValueKey(
+              'chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}',
             ),
+            state: widget.state,
+            account: acc,
+            chatId: widget.selectedChatId!,
+            focusMessageId: widget.focusMessageId,
+            onOpenChat: widget.onSelect,
           );
         }
-        return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 260),
-          reverseDuration: const Duration(milliseconds: 220),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          layoutBuilder: (currentChild, previousChildren) => Stack(
-            fit: StackFit.expand,
+
+        return HorizontalSwipeListener(
+          onSwipe: (delta) => _switchFilter(filterIndex + delta),
+          child: Row(
             children: [
-              ...previousChildren,
-              if (currentChild != null) currentChild,
+              SizedBox(width: 348, child: list),
+              const VerticalDivider(width: 1),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder: (currentChild, previousChildren) => Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ...previousChildren,
+                      if (currentChild != null) currentChild,
+                    ],
+                  ),
+                  transitionBuilder: (child, animation) {
+                    final slide = Tween<Offset>(
+                      begin: const Offset(0.03, 0),
+                      end: Offset.zero,
+                    ).animate(animation);
+                    return FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(position: slide, child: child),
+                    );
+                  },
+                  child: rightPane,
+                ),
+              ),
             ],
           ),
-          transitionBuilder: (child, animation) {
-            final slide = Tween<Offset>(
-              begin: const Offset(0.08, 0),
-              end: Offset.zero,
-            ).animate(animation);
-            return FadeTransition(
-              opacity: animation,
-              child: SlideTransition(position: slide, child: child),
-            );
-          },
-          child: child,
         );
-      }
-
-      final Widget rightPane;
-      if (!hasChat) {
-        rightPane = KeyedSubtree(
-          key: const ValueKey('chat-empty'),
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.chat_bubble_outline_rounded, size: 56, color: scheme.outline),
-                const SizedBox(height: 14),
-                Text(
-                  '选择一个会话开始聊天',
-                  style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
-                ),
-              ],
-            ),
-          ),
-        );
-      } else {
-        rightPane = ChatView(
-          key: ValueKey('chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}'),
-          state: widget.state,
-          account: acc,
-          chatId: widget.selectedChatId!,
-          focusMessageId: widget.focusMessageId,
-        );
-      }
-
-      return HorizontalSwipeListener(
-        onSwipe: (delta) => _switchFilter(filterIndex + delta),
-        child: Row(
-          children: [
-            SizedBox(width: 348, child: list),
-            const VerticalDivider(width: 1),
-            Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                layoutBuilder: (currentChild, previousChildren) => Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ...previousChildren,
-                    if (currentChild != null) currentChild,
-                  ],
-                ),
-                transitionBuilder: (child, animation) {
-                  final slide = Tween<Offset>(
-                    begin: const Offset(0.03, 0),
-                    end: Offset.zero,
-                  ).animate(animation);
-                  return FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(position: slide, child: child),
-                  );
-                },
-                child: rightPane,
-              ),
-            ),
-          ],
-        ),
-      );
-    });
+      },
+    );
   }
 
-  Widget _buildChatList(BuildContext context, ColorScheme scheme, TdAccount acc, List<TgChat> chats) {
+  Widget _buildChatList(
+    BuildContext context,
+    ColorScheme scheme,
+    TdAccount acc,
+    List<TgChat> chats,
+  ) {
     final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
     return Column(
       children: [
@@ -555,12 +645,22 @@ class _ChatsPageState extends State<ChatsPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.forum_outlined, size: 44, color: scheme.outline),
+                        Icon(
+                          Icons.forum_outlined,
+                          size: 44,
+                          color: scheme.outline,
+                        ),
                         const SizedBox(height: 12),
                         Text(
-                          acc.chats.isEmpty ? '还没有会话\n登录并同步后，Telegram 会话会显示在这里' : '没有符合条件的会话',
+                          acc.chats.isEmpty
+                              ? '还没有会话\n登录并同步后，Telegram 会话会显示在这里'
+                              : '没有符合条件的会话',
                           textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 14, height: 1.5, color: scheme.onSurfaceVariant),
+                          style: TextStyle(
+                            fontSize: 14,
+                            height: 1.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),
@@ -589,7 +689,12 @@ class _ChatsPageState extends State<ChatsPage> {
 }
 
 class _ChatTile extends StatelessWidget {
-  const _ChatTile({required this.chat, required this.account, required this.selected, required this.onTap});
+  const _ChatTile({
+    required this.chat,
+    required this.account,
+    required this.selected,
+    required this.onTap,
+  });
 
   final TgChat chat;
   final TdAccount account;
@@ -599,21 +704,33 @@ class _ChatTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+    if (chat.photoFileId > 0 &&
+        chat.photoPath.isEmpty &&
+        !chat.photoRequested) {
       unawaited(account.downloadAvatar(chat));
     }
     final preview = chat.lastText.isEmpty
-        ? (chat.isChannel ? '频道 · 暂无帖子' : chat.isGroup ? '群组 · 暂无消息' : '暂无消息')
+        ? (chat.isChannel
+              ? '频道 · 暂无帖子'
+              : chat.isGroup
+              ? '群组 · 暂无消息'
+              : '暂无消息')
         : chat.lastText;
     return Material(
-      color: selected ? scheme.secondaryContainer.withValues(alpha: 0.55) : Colors.transparent,
+      color: selected
+          ? scheme.secondaryContainer.withValues(alpha: 0.55)
+          : Colors.transparent,
       child: InkWell(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             children: [
-              CircleAvatarName(name: chat.title, size: 48, imagePath: chat.photoPath),
+              CircleAvatarName(
+                name: chat.title,
+                size: 48,
+                imagePath: chat.photoPath,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -626,13 +743,19 @@ class _ChatTile extends StatelessWidget {
                             chat.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 6),
                         Text(
                           formatChatListTime(chat.lastDate),
-                          style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),
@@ -644,20 +767,28 @@ class _ChatTile extends StatelessWidget {
                             preview,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                         if (chat.unreadCount > 0)
                           Container(
                             margin: const EdgeInsets.only(left: 8),
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
                             constraints: const BoxConstraints(minWidth: 20),
                             decoration: BoxDecoration(
                               color: scheme.primary,
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
-                              chat.unreadCount > 99 ? '99+' : '${chat.unreadCount}',
+                              chat.unreadCount > 99
+                                  ? '99+'
+                                  : '${chat.unreadCount}',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: scheme.onPrimary,
