@@ -778,6 +778,46 @@ class TimelinePost {
   final TgMessage message;
 }
 
+/// Timeline 已读位置按账号存进 config，格式为「chatId:messageId,chatId:messageId」。
+String timelineReadStorageKey(String accountKey) => 'timeline_read_$accountKey';
+
+Map<int, int> decodeTimelineReadPositions(String? raw) {
+  final out = <int, int>{};
+  if (raw == null || raw.trim().isEmpty) return out;
+  for (final part in raw.split(',')) {
+    final pair = part.split(':');
+    if (pair.length != 2) continue;
+    final chatId = int.tryParse(pair[0].trim());
+    final messageId = int.tryParse(pair[1].trim());
+    if (chatId != null && messageId != null && chatId != 0 && messageId > 0) {
+      out[chatId] = messageId;
+    }
+  }
+  return out;
+}
+
+String encodeTimelineReadPositions(Map<int, int> positions) {
+  final keys = positions.keys.where((k) => (positions[k] ?? 0) > 0).toList()
+    ..sort();
+  return keys.map((k) => '$k:${positions[k]}').join(',');
+}
+
+bool timelinePostIsUnread(TimelinePost post, Map<int, int> read) =>
+    post.message.id > (read[post.chatId] ?? 0);
+
+/// 新帖子之后第一条已读帖子的下标；用于插入「上次看到这里」分隔线。
+int? timelineReadDividerIndex(List<TimelinePost> posts, Map<int, int> read) {
+  var sawUnread = false;
+  for (var i = 0; i < posts.length; i++) {
+    if (timelinePostIsUnread(posts[i], read)) {
+      sawUnread = true;
+    } else if (sawUnread) {
+      return i;
+    }
+  }
+  return null;
+}
+
 String messageTextFromContent(Map<String, dynamic>? content) {
   if (content == null) return '';
   final type = content['@type'] as String? ?? '';

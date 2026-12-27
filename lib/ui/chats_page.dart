@@ -11,6 +11,106 @@ import 'adaptive_layout.dart';
 import 'chat_view.dart';
 import 'widgets.dart';
 
+String connectionStateLabel(String state) {
+  switch (state) {
+    case 'connectionStateReady':
+      return '已连接';
+    case 'connectionStateConnecting':
+      return '连接中';
+    case 'connectionStateUpdating':
+      return '同步中';
+    case 'connectionStateWaitingForNetwork':
+      return '等待网络';
+    case 'connectionStateConnectingToProxy':
+      return '连接代理中';
+    default:
+      return '离线';
+  }
+}
+
+/// 聊天页标题行：连接状态胶囊内联放在标题与新建按钮之间，不额外占用一行，
+/// 连接中 / 等待网络 / 连接代理时不会把搜索框与会话列表往下推。
+class ChatsListHeader extends StatelessWidget {
+  const ChatsListHeader({
+    super.key,
+    required this.connectionState,
+    required this.onQuickMenu,
+  });
+
+  final String connectionState;
+  final ValueChanged<BuildContext> onQuickMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final connected =
+        connectionState == 'connectionStateReady' ||
+        connectionState == 'connectionStateUpdating';
+    return SizedBox(
+      height: 70,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 14, 10),
+        child: Row(
+          children: [
+            const Text(
+              '聊天',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+            ),
+            const Spacer(),
+            if (!connected)
+              Flexible(
+                child: Container(
+                  key: const ValueKey('connection-status-pill'),
+                  margin: const EdgeInsets.only(right: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFE0A030),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          connectionStateLabel(connectionState),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Builder(
+              builder: (buttonContext) => IconButton(
+                tooltip: '新建与快捷操作',
+                onPressed: () => onQuickMenu(buttonContext),
+                icon: const Icon(Icons.add_circle_outline_rounded),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ChatsPage extends StatefulWidget {
   const ChatsPage({
     super.key,
@@ -276,23 +376,6 @@ class _ChatsPageState extends State<ChatsPage> {
     }
   }
 
-  String _connLabel(String s) {
-    switch (s) {
-      case 'connectionStateReady':
-        return '已连接';
-      case 'connectionStateConnecting':
-        return '连接中';
-      case 'connectionStateUpdating':
-        return '同步中';
-      case 'connectionStateWaitingForNetwork':
-        return '等待网络';
-      case 'connectionStateConnectingToProxy':
-        return '连接代理中';
-      default:
-        return '离线';
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -433,58 +516,13 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget _buildChatList(BuildContext context, ColorScheme scheme, TdAccount acc, List<TgChat> chats) {
-    final connected = acc.connectionState == 'connectionStateReady' ||
-        acc.connectionState == 'connectionStateUpdating';
     final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 14, 10),
-          child: Row(
-            children: [
-              const Text('聊天', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-              const Spacer(),
-              Builder(
-                builder: (buttonContext) => IconButton(
-                  tooltip: '新建与快捷操作',
-                  onPressed: () => _showQuickMenu(buttonContext, acc),
-                  icon: const Icon(Icons.add_circle_outline_rounded),
-                ),
-              ),
-            ],
-          ),
+        ChatsListHeader(
+          connectionState: acc.connectionState,
+          onQuickMenu: (ctx) => _showQuickMenu(ctx, acc),
         ),
-        if (!connected)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFE0A030),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Text(
-                      _connLabel(acc.connectionState),
-                      style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextField(

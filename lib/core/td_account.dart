@@ -50,6 +50,23 @@ class PrivacyCheckItem {
   bool isPublic;
 }
 
+/// 手机号归一化：保留开头的 + 与数字，把 00 国际前缀转为 +。
+String normalizeContactPhone(String raw) {
+  final trimmed = raw.trim();
+  final hasPlus = trimmed.startsWith('+') || trimmed.startsWith('00');
+  var digits = trimmed.replaceAll(RegExp(r'\D'), '');
+  if (trimmed.startsWith('00') && digits.startsWith('00')) {
+    digits = digits.substring(2);
+  }
+  if (digits.isEmpty) return '';
+  return hasPlus ? '+$digits' : digits;
+}
+
+bool isValidContactPhone(String raw) {
+  final digits = normalizeContactPhone(raw).replaceAll('+', '');
+  return digits.length >= 6 && digits.length <= 15;
+}
+
 /// 单个 Telegram 账号的 TDLib 状态机（一个 handle = 一个 TDLib client）。
 class TdAccount extends ChangeNotifier {
   TdAccount(this._core);
@@ -97,6 +114,12 @@ class TdAccount extends ChangeNotifier {
   String demoDataDir = '';
 
   final Map<int, TgChat> chats = {};
+
+  /// 真实账号通过 getContacts 加载到的联系人对应私聊会话 id；演示模式使用私聊会话集合。
+  final Set<int> contactChatIds = <int>{};
+  bool contactsLoaded = false;
+  bool contactsLoading = false;
+  String? contactsError;
   final Map<int, List<TgMessage>> messages = {};
   final Map<int, String> userNames = {};
   final Map<int, TgUserInfo> users = {};
@@ -114,6 +137,37 @@ class TdAccount extends ChangeNotifier {
   bool _disposed = false;
 
   bool get isReady => authState == 'ready';
+
+  final StreamController<TgMessage> _newMessageController =
+      StreamController<TgMessage>.broadcast();
+
+  /// 实时新消息流：updateNewMessage 到达时推送，供 Timeline 等页面做增量更新。
+  Stream<TgMessage> get newMessages => _newMessageController.stream;
+
+  /// 读取当前账号的 Timeline 已读位置。
+  Map<int, int> loadTimelineReadPositions() =>
+      decodeTimelineReadPositions(_core.getConfig()[timelineReadStorageKey(key)]);
+
+  /// 保存当前账号的 Timeline 已读位置。
+  void saveTimelineReadPositions(Map<int, int> positions) {
+    _core.configSet(
+      timelineReadStorageKey(key),
+      encodeTimelineReadPositions(positions),
+    );
+  }
+
+  /// 收藏夹（Saved Messages）的会话 id：真实模式是自己的 user id，演示模式为示例会话。
+  int get savedMessagesChatId {
+    if (demo) {
+      for (final c in chats.values) {
+        if (c.id == 5 || c.title == '收藏夹' || c.title == 'Saved Messages') {
+          return c.id;
+        }
+      }
+      return 5;
+    }
+    return meId;
+  }
 
   String get chatCountLabel {
     final n = chats.values.where((c) => c.inMainList).length;
@@ -161,6 +215,9 @@ class TdAccount extends ChangeNotifier {
         c.complete({'@type': 'error', 'code': -1, 'message': '账号已关闭'});
     }
     _pending.clear();
+    if (!_newMessageController.isClosed) {
+      unawaited(_newMessageController.close());
+    }
     if (h > 0 && !demo) {
       _core.accountDestroy(h);
     }
@@ -371,6 +428,9 @@ class TdAccount extends ChangeNotifier {
               chat.lastMessageId = m.id;
             }
             notifyListeners();
+            if (!_newMessageController.isClosed) {
+              _newMessageController.add(m);
+            }
           }
         }
         break;
@@ -962,6 +1022,180 @@ class TdAccount extends ChangeNotifier {
       lastError = e.toString().replaceFirst('Exception: ', '');
     }
     return null;
+  }
+
+  /// 加载联系人：真实模式调 getContacts，再把每个用户映射到私聊会话。
+  Future<void> loadContacts({bool force = false}) async {
+    if (demo) {
+      contactChatIds
+        ..clear()
+        ..addAll(
+          chats.values
+              .where((c) => c.isPrivate && c.id != savedMessagesChatId)
+              .map((c) => c.id),
+        );
+      contactsLoaded = true;
+      contactsLoading = false;
+      contactsError = null;
+      notifyListeners();
+      return;
+    }
+    if (contactsLoading || (contactsLoaded && !force)) return;
+    contactsLoading = true;
+    contactsError = null;
+    notifyListeners();
+    try {
+      final raw = await invokeChecked('getContacts', null, const Duration(seconds: 25));
+      final users = raw['users'] is List ? raw['users'] as List : const [];
+      final ids = <int>{};
+      for (final item in users) {
+        if (item is! Map) continue;
+        final uid = _int(item['id']);
+        if (uid <= 0) continue;
+        final userRaw = Map<String, dynamic>.from(item);
+        final first = (userRaw['first_name'] as String?) ?? '';
+        final last = (userRaw['last_name'] as String?) ?? '';
+        final name = '$first $last'.trim();
+        if (name.isNotEmpty) userNames[uid] = name;
+        try {
+          final chatRaw = await invokeChecked('createPrivateChat', {
+            'user_id': uid,
+            'force': false,
+          }, const Duration(seconds: 20));
+          if (chatRaw['@type'] == 'chat' && chatRaw['id'] is num) {
+            final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
+            chats[chat.id] = chat;
+            ids.add(chat.id);
+          }
+        } catch (_) {
+          // 单个联系人会话获取失败不影响其余联系人展示。
+        }
+      }
+      contactChatIds
+        ..clear()
+        ..addAll(ids);
+      contactsLoaded = true;
+    } catch (e) {
+      contactsError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      contactsLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// 通过手机号导入联系人并打开私聊，返回会话 id。失败时写入 [lastError]。
+  Future<int?> addContactByPhone({
+    required String phone,
+    String firstName = '',
+    String lastName = '',
+  }) async {
+    final normalized = normalizeContactPhone(phone);
+    if (!isValidContactPhone(normalized)) {
+      lastError = '请输入有效手机号，包含国家代码';
+      return null;
+    }
+    final first = firstName.trim();
+    final last = lastName.trim();
+    if (demo) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final existing = chats.values.where((c) => c.title == '$first $last'.trim() && c.isPrivate);
+      if (existing.isNotEmpty) {
+        contactChatIds.add(existing.first.id);
+        notifyListeners();
+        return existing.first.id;
+      }
+      final id = -800000 - chats.length;
+      final title = '$first $last'.trim().isEmpty ? normalized : '$first $last'.trim();
+      final chat = TgChat(
+        id: id,
+        title: title,
+        type: 'private',
+        order: -chats.length,
+        lastText: '联系人已添加',
+        lastDate: now,
+      );
+      chats[id] = chat;
+      contactChatIds.add(id);
+      notifyListeners();
+      return id;
+    }
+    try {
+      final imported = await invokeChecked('importContacts', {
+        'contacts': [
+          {
+            '@type': 'importedContact',
+            'phone_number': normalized,
+            'first_name': first,
+            'last_name': last,
+            'note': {'@type': 'formattedText', 'text': '', 'entities': <Object>[]},
+          },
+        ],
+      }, const Duration(seconds: 30));
+      final userIds = imported['user_ids'] is List ? imported['user_ids'] as List : const [];
+      var userId = 0;
+      for (final value in userIds) {
+        final id = value is num ? value.toInt() : 0;
+        if (id > 0) {
+          userId = id;
+          break;
+        }
+      }
+      if (userId <= 0) {
+        lastError = '该手机号未注册 Telegram';
+        return null;
+      }
+      final chatRaw = await invokeChecked('createPrivateChat', {
+        'user_id': userId,
+        'force': true,
+      }, const Duration(seconds: 25));
+      if (chatRaw['@type'] != 'chat' || chatRaw['id'] is! num) {
+        lastError = '联系人已导入，但打开会话失败';
+        await loadContacts(force: true);
+        return null;
+      }
+      final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
+      chats[chat.id] = chat;
+      contactChatIds.add(chat.id);
+      contactsLoaded = true;
+      notifyListeners();
+      unawaited(loadContacts(force: true));
+      return chat.id;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  /// 从 Telegram 联系人列表移除该私聊对应的用户；不删除聊天记录。
+  Future<bool> removeContactByChat(int chatId) async {
+    if (demo) {
+      contactChatIds.remove(chatId);
+      notifyListeners();
+      return true;
+    }
+    try {
+      final chatRaw = await invokeChecked('getChat', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 20));
+      final type = chatRaw['type'];
+      var userId = 0;
+      if (type is Map && type['user_id'] is num) {
+        userId = (type['user_id'] as num).toInt();
+      }
+      if (userId <= 0) {
+        lastError = '该会话不是私聊联系人';
+        return false;
+      }
+      await invokeChecked('removeContacts', {
+        'user_ids': [userId],
+      }, const Duration(seconds: 25));
+      contactChatIds.remove(chatId);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
   }
 
   /// 新建超级群组或频道，返回新会话 id。

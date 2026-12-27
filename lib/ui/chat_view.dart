@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import '../core/link_text.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
+import 'forward_picker.dart';
 import 'language_picker.dart';
 import 'link_preview_card.dart';
 import 'linkified_text.dart';
@@ -33,6 +35,42 @@ bool chatShouldAutoScrollOnGrowth({
   required bool lastIsOutgoing,
 }) =>
     wasNearBottom || lastIsOutgoing;
+
+/// 消息操作菜单尺寸与落点：贴着消息或「…」按钮弹出，并自动避开屏幕边缘。
+const double messageMenuWidth = 204;
+const double messageMenuItemHeight = 48;
+const double messageMenuVerticalPadding = 14;
+
+double messageMenuHeight(int itemCount) =>
+    itemCount * messageMenuItemHeight + messageMenuVerticalPadding;
+
+RelativeRect placeMessageMenu({
+  required Size overlaySize,
+  required Offset anchor,
+  required int itemCount,
+  double width = messageMenuWidth,
+  double margin = 8,
+}) {
+  final height = messageMenuHeight(itemCount);
+  var left = anchor.dx;
+  var top = anchor.dy;
+  if (left + width > overlaySize.width - margin) {
+    left = anchor.dx - width;
+  }
+  final maxLeft = math.max(margin, overlaySize.width - width - margin);
+  left = left.clamp(margin, maxLeft).toDouble();
+  if (top + height > overlaySize.height - margin) {
+    top = anchor.dy - height;
+  }
+  final maxTop = math.max(margin, overlaySize.height - height - margin);
+  top = top.clamp(margin, maxTop).toDouble();
+  return RelativeRect.fromLTRB(
+    left,
+    top,
+    math.max(0, overlaySize.width - left - width),
+    math.max(0, overlaySize.height - top - height),
+  );
+}
 
 /// 用系统默认程序打开本地文件：Windows 走 cmd start，Linux 走 xdg-open，
 /// Android 通过 MethodChannel 以 FileProvider URI 调 ACTION_VIEW。
@@ -324,7 +362,8 @@ class _ChatViewState extends State<ChatView> {
         : widget.account.senderNameOf(replied);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onLongPress: () => _showMessageMenu(m),
+      onLongPressStart: (details) =>
+          _showMessageMenu(m, globalPosition: details.globalPosition),
       child: _MessageBubble(
         key: ValueKey(m.id),
         message: m,
@@ -337,7 +376,7 @@ class _ChatViewState extends State<ChatView> {
             ? (replied?.actionPreview ?? '原消息')
             : '',
         replyAuthor: repliedName,
-        onMenu: () => _showMessageMenu(m),
+        onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
         translationOnly: widget.state.translationDisplay == 'translation',
         translationRevealedOriginal: _revealedTranslationOriginal.contains(m.id),
         onToggleTranslationOriginal: () {
@@ -457,44 +496,12 @@ class _ChatViewState extends State<ChatView> {
   }
 
   Future<void> _pickForwardTarget(TgMessage m) async {
-    final targets = widget.account.chats.values.toList()
-      ..sort((a, b) => b.lastDate.compareTo(a.lastDate));
+    final targets = buildForwardTargets(widget.account);
     if (targets.isEmpty) {
       _toast('没有可转发的会话');
       return;
     }
-    final picked = await showDialog<int>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('转发到'),
-        content: SizedBox(
-          width: 420,
-          height: 420,
-          child: ListView.builder(
-            itemCount: targets.length,
-            itemBuilder: (_, i) {
-              final c = targets[i];
-              return ListTile(
-                leading: CircleAvatarName(
-                  name: c.title,
-                  size: 36,
-                  imagePath: c.photoPath,
-                ),
-                title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                subtitle: Text(c.typeLabel),
-                onTap: () => Navigator.of(ctx).pop(c.id),
-              );
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-        ],
-      ),
-    );
+    final picked = await showForwardTargetPicker(context, widget.account);
     if (picked == null || !mounted) return;
     try {
       await widget.account.forwardMessage(
@@ -502,7 +509,9 @@ class _ChatViewState extends State<ChatView> {
         messageId: m.id,
         toChatId: picked,
       );
-      final name = widget.account.chats[picked]?.title ?? '目标会话';
+      final name = picked == widget.account.savedMessagesChatId
+          ? '收藏夹'
+          : widget.account.chats[picked]?.title ?? '目标会话';
       _toast('已转发至 $name');
     } catch (e) {
       _toast('转发失败：${_errorText(e)}');
@@ -522,56 +531,83 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
-  Future<void> _showMessageMenu(TgMessage m) async {
+  Future<void> _showMessageMenu(
+    TgMessage m, {
+    Offset? globalPosition,
+    BuildContext? anchorContext,
+  }) async {
     final scheme = Theme.of(context).colorScheme;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: Icon(Icons.copy_rounded, color: scheme.onSurfaceVariant),
-                title: const Text('复制文本'),
-                onTap: () => Navigator.of(ctx).pop('copy'),
-              ),
-              ListTile(
-                leading: Icon(Icons.reply_rounded, color: scheme.onSurfaceVariant),
-                title: const Text('回复'),
-                onTap: () => Navigator.of(ctx).pop('reply'),
-              ),
-              if (m.canEditText)
-                ListTile(
-                  leading: Icon(Icons.edit_rounded, color: scheme.onSurfaceVariant),
-                  title: const Text('编辑'),
-                  onTap: () => Navigator.of(ctx).pop('edit'),
-                ),
-              ListTile(
-                leading: Icon(Icons.forward_rounded, color: scheme.onSurfaceVariant),
-                title: const Text('转发'),
-                onTap: () => Navigator.of(ctx).pop('forward'),
-              ),
-              ListTile(
-                leading: Icon(
-                  m.isPinned
-                      ? Icons.push_pin_outlined
-                      : Icons.push_pin_rounded,
-                  color: scheme.onSurfaceVariant,
-                ),
-                title: Text(m.isPinned ? '取消置顶' : '置顶'),
-                onTap: () => Navigator.of(ctx).pop('pin'),
-              ),
-              ListTile(
-                leading: Icon(Icons.delete_outline_rounded, color: scheme.error),
-                title: Text('删除', style: TextStyle(color: scheme.error)),
-                onTap: () => Navigator.of(ctx).pop('delete'),
-              ),
-            ],
-          ),
-        ),
+    final overlayState = Overlay.of(context);
+    final overlayBox = overlayState.context.findRenderObject() as RenderBox?;
+    final overlaySize = overlayBox?.size ?? MediaQuery.sizeOf(context);
+    Offset anchor;
+    if (anchorContext != null) {
+      final box = anchorContext.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize) {
+        final center = box.localToGlobal(box.size.center(Offset.zero));
+        anchor = overlayBox?.globalToLocal(center) ?? center;
+      } else {
+        anchor = Offset(overlaySize.width / 2, overlaySize.height / 2);
+      }
+    } else if (globalPosition != null) {
+      anchor = overlayBox?.globalToLocal(globalPosition) ?? globalPosition;
+    } else {
+      anchor = Offset(overlaySize.width / 2, overlaySize.height / 2);
+    }
+    final entries = <(String, String, IconData, bool)>[
+      ('copy', '复制文本', Icons.copy_rounded, false),
+      ('reply', '回复', Icons.reply_rounded, false),
+      if (m.canEditText) ('edit', '编辑', Icons.edit_rounded, false),
+      ('forward', '转发', Icons.forward_rounded, false),
+      (
+        'pin',
+        m.isPinned ? '取消置顶' : '置顶',
+        m.isPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+        false,
       ),
+      ('delete', '删除', Icons.delete_outline_rounded, true),
+    ];
+    final action = await showMenu<String>(
+      context: context,
+      position: placeMessageMenu(
+        overlaySize: overlaySize,
+        anchor: anchor,
+        itemCount: entries.length,
+      ),
+      color: scheme.surfaceContainerHigh,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      constraints: const BoxConstraints(
+        minWidth: messageMenuWidth,
+        maxWidth: messageMenuWidth,
+      ),
+      items: [
+        for (final item in entries)
+          PopupMenuItem<String>(
+            value: item.$1,
+            height: messageMenuItemHeight,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: Row(
+              children: [
+                Icon(
+                  item.$3,
+                  size: 20,
+                  color: item.$4 ? scheme.error : scheme.primary,
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  item.$2,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: item.$4 ? scheme.error : scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
     );
     if (action == null || !mounted) return;
     switch (action) {
@@ -1056,7 +1092,7 @@ class _MessageBubble extends StatelessWidget {
   final String senderAvatarPath;
   final String replyPreview;
   final String replyAuthor;
-  final VoidCallback? onMenu;
+  final void Function(BuildContext)? onMenu;
   final bool translationOnly;
   final bool translationRevealedOriginal;
   final VoidCallback? onToggleTranslationOriginal;
@@ -2072,15 +2108,17 @@ class _MessageBubble extends StatelessWidget {
                   if (onMenu != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 4),
-                      child: InkWell(
-                        onTap: onMenu,
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.more_horiz_rounded,
-                            size: 15,
-                            color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                      child: Builder(
+                        builder: (btnContext) => InkWell(
+                          onTap: () => onMenu!(btnContext),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.more_horiz_rounded,
+                              size: 15,
+                              color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                            ),
                           ),
                         ),
                       ),
@@ -2376,15 +2414,17 @@ class _MessageBubble extends StatelessWidget {
                       padding: const EdgeInsets.only(left: 4),
                       child: Tooltip(
                         message: '消息操作',
-                        child: InkWell(
-                          onTap: onMenu,
-                          borderRadius: BorderRadius.circular(6),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              Icons.more_horiz_rounded,
-                              size: 16,
-                              color: fg.withValues(alpha: 0.62),
+                        child: Builder(
+                          builder: (btnContext) => InkWell(
+                            onTap: () => onMenu!(btnContext),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.more_horiz_rounded,
+                                size: 16,
+                                color: fg.withValues(alpha: 0.62),
+                              ),
                             ),
                           ),
                         ),

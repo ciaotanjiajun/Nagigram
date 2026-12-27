@@ -39,16 +39,104 @@ class _TimelinePageState extends State<TimelinePage> {
   Map<int, int> _cursors = {};
   Set<int> _exhausted = {};
   bool _hasMore = false;
+  Map<int, int> _read = {};
+  int _newCount = 0;
+  StreamSubscription<TgMessage>? _newSub;
 
   @override
   void initState() {
     super.initState();
+    _read = widget.account.loadTimelineReadPositions();
+    _newSub = widget.account.newMessages.listen(_onNewMessage);
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant TimelinePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.account != widget.account) {
+      unawaited(_newSub?.cancel());
+      _read = widget.account.loadTimelineReadPositions();
+      _newSub = widget.account.newMessages.listen(_onNewMessage);
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_newSub?.cancel());
+    super.dispose();
   }
 
   int _totalChannels() => widget.account.chats.values
       .where((c) => c.isChannel && c.inMainList)
       .length;
+
+  Set<int> _timelineChannelIds() {
+    final channels =
+        widget.account.chats.values
+            .where((c) => c.isChannel && c.inMainList)
+            .toList()
+          ..sort((a, b) => b.lastDate.compareTo(a.lastDate));
+    return channels.take(12).map((c) => c.id).toSet();
+  }
+
+  int _countUnread(List<TimelinePost> posts, Map<int, int> read) =>
+      posts.where((p) => timelinePostIsUnread(p, read)).length;
+
+  void _onNewMessage(TgMessage message) {
+    if (!mounted) return;
+    final chat = widget.account.chats[message.chatId];
+    if (chat == null || !chat.isChannel || !chat.inMainList) return;
+    if (!_timelineChannelIds().contains(message.chatId)) return;
+    if (message.translatableText.trim().isEmpty) return;
+    final key = '${message.chatId}:${message.id}';
+    if (_seen.contains(key)) return;
+    setState(() {
+      _seen.add(key);
+      _posts = <TimelinePost>[
+        TimelinePost(
+          chatId: message.chatId,
+          chatTitle: chat.title,
+          message: message,
+        ),
+        ..._posts,
+      ]..sort((a, b) => b.message.date.compareTo(a.message.date));
+      _newCount = _countUnread(_posts, _read);
+    });
+  }
+
+  void _markAllRead() {
+    if (_posts.isEmpty) return;
+    final next = Map<int, int>.of(_read);
+    for (final post in _posts) {
+      final current = next[post.chatId] ?? 0;
+      if (post.message.id > current) next[post.chatId] = post.message.id;
+    }
+    widget.account.saveTimelineReadPositions(next);
+    setState(() {
+      _read = next;
+      _newCount = 0;
+    });
+  }
+
+  void _markChannelRead(int chatId) {
+    final next = Map<int, int>.of(_read);
+    var changed = false;
+    for (final post in _posts.where((p) => p.chatId == chatId)) {
+      final current = next[chatId] ?? 0;
+      if (post.message.id > current) {
+        next[chatId] = post.message.id;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    widget.account.saveTimelineReadPositions(next);
+    setState(() {
+      _read = next;
+      _newCount = _countUnread(_posts, next);
+    });
+  }
 
   /// 合并一页结果：去重、推进游标、判断是否还有更多。
   void _applySlice(TimelineSlice slice, List<TimelinePost> into) {
@@ -79,8 +167,20 @@ class _TimelinePageState extends State<TimelinePage> {
       if (!mounted) return;
       final list = <TimelinePost>[];
       _applySlice(slice, list);
+      final stored = widget.account.loadTimelineReadPositions();
+      if (stored.isEmpty && list.isNotEmpty) {
+        final baseline = <int, int>{};
+        for (final post in list) {
+          final current = baseline[post.chatId] ?? 0;
+          if (post.message.id > current) baseline[post.chatId] = post.message.id;
+        }
+        widget.account.saveTimelineReadPositions(baseline);
+        stored.addAll(baseline);
+      }
       setState(() {
         _posts = list;
+        _read = stored;
+        _newCount = _countUnread(list, stored);
         _loading = false;
       });
     } catch (e) {
@@ -139,6 +239,13 @@ class _TimelinePageState extends State<TimelinePage> {
                 style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
               ),
               const Spacer(),
+              if (_newCount > 0)
+                TextButton.icon(
+                  key: const ValueKey('timeline-mark-read'),
+                  onPressed: _markAllRead,
+                  icon: const Icon(Icons.done_all_rounded, size: 17),
+                  label: Text('全部已读 · $_newCount'),
+                ),
               IconButton(
                 tooltip: '刷新频道订阅',
                 onPressed: _loading || _loadingMore ? null : _load,
@@ -226,24 +333,59 @@ class _TimelinePageState extends State<TimelinePage> {
         ),
       );
     }
+    final divider = timelineReadDividerIndex(_posts, _read);
+    final rows = <Widget>[];
+    for (var i = 0; i < _posts.length; i++) {
+      if (divider == i) rows.add(_buildReadDivider(scheme));
+      final post = _posts[i];
+      rows.add(
+        _TimelineCard(
+          key: ValueKey('${post.chatId}-${post.message.id}'),
+          post: post,
+          state: widget.state,
+          account: widget.account,
+          isNew: timelinePostIsUnread(post, _read),
+          onOpenChat: widget.onOpenChat == null
+              ? null
+              : (id) {
+                  _markChannelRead(id);
+                  widget.onOpenChat!(id);
+                },
+        ),
+      );
+    }
+    rows.add(_buildFooter(scheme));
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 880),
         child: ListView.builder(
           padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
-          itemCount: _posts.length + 1,
-          itemBuilder: (context, i) {
-            if (i == _posts.length) return _buildFooter(scheme);
-            final post = _posts[i];
-            return _TimelineCard(
-              key: ValueKey('${post.chatId}-${post.message.id}'),
-              post: post,
-              state: widget.state,
-              account: widget.account,
-              onOpenChat: widget.onOpenChat,
-            );
-          },
+          itemCount: rows.length,
+          itemBuilder: (context, i) => rows[i],
         ),
+      ),
+    );
+  }
+
+  Widget _buildReadDivider(ColorScheme scheme) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          Expanded(child: Divider(color: scheme.outlineVariant)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text(
+              '上次看到这里',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Expanded(child: Divider(color: scheme.outlineVariant)),
+        ],
       ),
     );
   }
@@ -285,12 +427,14 @@ class _TimelineCard extends StatefulWidget {
     required this.post,
     required this.state,
     required this.account,
+    this.isNew = false,
     this.onOpenChat,
   });
 
   final TimelinePost post;
   final AppState state;
   final TdAccount account;
+  final bool isNew;
   final ValueChanged<int>? onOpenChat;
 
   @override
@@ -383,7 +527,11 @@ class _TimelineCardState extends State<_TimelineCard> {
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        border: Border.all(
+          color: widget.isNew
+              ? scheme.primary.withValues(alpha: 0.55)
+              : scheme.outlineVariant.withValues(alpha: 0.5),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -434,6 +582,27 @@ class _TimelineCardState extends State<_TimelineCard> {
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
+                  if (widget.isNew) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.primary,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '新',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.onPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
