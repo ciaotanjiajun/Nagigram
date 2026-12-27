@@ -21,9 +21,23 @@ String updateStatusTitle(UpdateChecker u) {
 /// 更新失败时的行下提示；已是最新版本属于正常状态，不显示错误。
 String? updateStatusNotice(UpdateChecker u) => u.downloadError ?? u.error;
 
+/// 更新行右侧文案：只在可点击的待更新状态显示「点击更新」，
+/// 下载 · 校验 · 安装 · 重新检查期间改为对应状态，避免看似还能点。
+String updateTrailingText(UpdateChecker u) {
+  final size = u.currentAsset?.sizeText ?? '';
+  String withStatus(String status) => size.isEmpty ? status : '$size | $status';
+  if (u.downloading) return withStatus('下载中');
+  if (u.verifying) return withStatus('校验中');
+  if (u.installing) return withStatus('安装中');
+  if (u.checking && u.hasUpdate) return withStatus('检查中');
+  if (u.hasUpdate) return withStatus('点击更新');
+  return 'v${u.currentVersion}';
+}
+
 /// 设置页「关于与更新」里的更新按钮行。与 Music 一致：状态标题、右侧值与
-/// 尾部进度圈分开计算。没有新版本时右侧始终保留当前版本号，发现新版本后
-/// 才切换为「大小 | 点击更新」；失败原因显示在更新行下方。
+/// 尾部进度圈分开计算。没有新版本时右侧始终保留当前版本号；发现新版本且
+/// 可点击时才显示「大小 | 点击更新」，下载 · 校验 · 安装期间显示对应状态；
+/// 失败原因显示在更新行下方。
 class UpdateSettingsRow extends StatelessWidget {
   const UpdateSettingsRow({
     super.key,
@@ -56,13 +70,7 @@ class UpdateSettingsRow extends StatelessWidget {
             ),
           );
         }
-        final String trailingText;
-        if (u.hasUpdate) {
-          final size = u.currentAsset?.sizeText ?? '';
-          trailingText = size.isEmpty ? '点击更新' : '$size | 点击更新';
-        } else {
-          trailingText = 'v${u.currentVersion}';
-        }
+        final trailingText = updateTrailingText(u);
         final notice = updateStatusNotice(u);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

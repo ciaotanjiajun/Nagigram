@@ -175,8 +175,42 @@ void main() {
     expect(find.text('正在下载 45%'), findsOneWidget);
     expect(find.text('正在下载更新'), findsNothing);
     expect(find.text('45%'), findsNothing);
-    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
+    expect(find.text('19.9 MB | 下载中'), findsOneWidget);
+    expect(find.textContaining('点击更新'), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('update row switches trailing status while verifying and installing', (
+    tester,
+  ) async {
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+
+    Future<void> pumpRow() => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    checker.verifying = true;
+    await pumpRow();
+    expect(find.text('正在校验安装包…'), findsOneWidget);
+    expect(find.text('19.9 MB | 校验中'), findsOneWidget);
+    expect(find.textContaining('点击更新'), findsNothing);
+
+    checker.verifying = false;
+    checker.installing = true;
+    await pumpRow();
+    expect(find.text('正在安装更新…'), findsOneWidget);
+    expect(find.text('19.9 MB | 安装中'), findsOneWidget);
+    expect(find.textContaining('点击更新'), findsNothing);
+
+    checker.installing = false;
+    await pumpRow();
+    expect(find.text('发现新版本 2026.12.27.10'), findsOneWidget);
+    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
   });
 
   testWidgets('update row keeps current version while checking', (
@@ -343,7 +377,7 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('正在下载 45%'), findsOneWidget);
-    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
+    expect(find.text('19.9 MB | 下载中'), findsOneWidget);
   });
 
   test('update status titles follow Music wording', () {
@@ -374,5 +408,33 @@ void main() {
     checker.upToDate = false;
     checker.error = '网络连接失败，请稍后重试';
     expect(updateStatusTitle(checker), '检查更新失败');
+  });
+
+  test('update trailing text hides clickable wording during busy states', () {
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+    expect(updateTrailingText(checker), '19.9 MB | 点击更新');
+    checker.downloading = true;
+    expect(updateTrailingText(checker), '19.9 MB | 下载中');
+    checker.downloading = false;
+    checker.verifying = true;
+    expect(updateTrailingText(checker), '19.9 MB | 校验中');
+    checker.verifying = false;
+    checker.installing = true;
+    expect(updateTrailingText(checker), '19.9 MB | 安装中');
+    checker.installing = false;
+
+    final checking = _checkerWithUpdate();
+    addTearDown(checking.dispose);
+    checking.checking = true;
+    expect(updateTrailingText(checking), '19.9 MB | 检查中');
+
+    final idle = UpdateChecker(
+      currentVersion: '2026.12.27.9',
+      channel: updateChannelBeta,
+      platform: 'windows',
+    );
+    addTearDown(idle.dispose);
+    expect(updateTrailingText(idle), 'v2026.12.27.9');
   });
 }
