@@ -138,6 +138,24 @@ void main() {
     },
   );
 
+  testWidgets('update row shows the new version action with Music separator', (
+    tester,
+  ) async {
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    expect(find.text('发现新版本 2026.12.27.10'), findsOneWidget);
+    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
+  });
+
   testWidgets('update row puts download percentage in the title', (
     tester,
   ) async {

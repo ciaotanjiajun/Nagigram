@@ -50,7 +50,7 @@ class UpdateSettingsRow extends StatelessWidget {
           );
         } else if (u.hasUpdate) {
           final size = u.currentAsset?.sizeText ?? '';
-          trailingText = size.isEmpty ? '点击更新' : '$size · 点击更新';
+          trailingText = size.isEmpty ? '点击更新' : '$size | 点击更新';
         } else if (u.error != null) {
           trailingText = '重试';
         } else {

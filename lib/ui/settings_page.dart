@@ -153,11 +153,11 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     await u.check();
     if (!mounted) return;
+    // 与 Music 一致：发现新版本后只更新当前行的新版本号与「点击更新」，
+    // 再点一次就直接下载安装，不再额外弹 SnackBar。
     if (u.error != null) {
       _snack('检查更新失败：${u.error}');
-    } else if (u.hasUpdate) {
-      _snack('发现新版本 ${u.latestVersion}，再点一次下载更新');
-    } else {
+    } else if (!u.hasUpdate) {
       _snack('已是最新版本');
     }
   }
@@ -379,8 +379,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 SettingsGroupCard(
                   title: '关于与更新',
                   children: [
-                    SettingsRow(
-                      icon: Icons.send_rounded,
+                    const SettingsRow(
+                      bareIcon: true,
+                      iconWidget: BrandMark(size: 38, circle: true),
                       title: 'Nagigram',
                       trailingText: '版本 ${AppVersion.display}',
                     ),
