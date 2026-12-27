@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
+import '../core/fcm_bridge.dart';
 import '../core/phone_mask.dart';
 import '../core/td_account.dart';
 import '../core/telegram_link.dart';
@@ -57,6 +59,24 @@ class _HomePageState extends State<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) TelegramLinks.instance.attach(_linkHandler);
     });
+    unawaited(
+      FcmBridge.instance.init(
+        onToken: (token) => widget.state.account?.registerPushToken(token),
+        onOpenChat: (chatId) {
+          if (mounted) _openChatFromFeed(chatId);
+        },
+      ),
+    );
+    unawaited(() async {
+      await FcmBridge.instance.setNotificationsEnabled(
+        widget.state.notificationsEnabled,
+      );
+      if (!widget.state.notificationsEnabled) return;
+      final token = await FcmBridge.instance.syncToken();
+      if (token != null) {
+        await widget.state.account?.registerPushToken(token);
+      }
+    }());
     _updateTimer = Timer(updateStartupCheckDelay, () {
       unawaited(_silentUpdateCheck());
     });
@@ -97,6 +117,7 @@ class _HomePageState extends State<HomePage> {
   void _select(int index) {
     final target = index.clamp(0, _navCount - 1);
     if (target != _navIndex) {
+      HapticFeedback.selectionClick();
       setState(() => _navIndex = target);
     }
     if (_page.hasClients) {

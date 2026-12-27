@@ -2,12 +2,18 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'theme.dart';
 
 /// 会话/账号头像：有真实头像文件时显示图片，否则按名字取确定性颜色 + 首字母。
 class CircleAvatarName extends StatelessWidget {
-  const CircleAvatarName({super.key, required this.name, this.size = 48, this.imagePath = ''});
+  const CircleAvatarName({
+    super.key,
+    required this.name,
+    this.size = 48,
+    this.imagePath = '',
+  });
 
   final String name;
   final double size;
@@ -32,7 +38,10 @@ class CircleAvatarName extends StatelessWidget {
       height: size,
       alignment: Alignment.center,
       clipBehavior: hasImage ? Clip.antiAlias : Clip.none,
-      decoration: BoxDecoration(color: avatarColorFor(display), shape: BoxShape.circle),
+      decoration: BoxDecoration(
+        color: avatarColorFor(display),
+        shape: BoxShape.circle,
+      ),
       child: hasImage
           ? Image.file(
               File(imagePath),
@@ -99,13 +108,22 @@ class SectionCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     if (subtitle != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
                           subtitle!,
-                          style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                   ],
@@ -152,9 +170,13 @@ class SlidingTabBar extends StatelessWidget {
     return Container(
       height: height,
       decoration: BoxDecoration(
-        color: trackColor ?? scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+        color:
+            trackColor ??
+            scheme.surfaceContainerHighest.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.45),
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
@@ -162,7 +184,9 @@ class SlidingTabBar extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             // 在边框与内边距扣除后的同一块轨道里等分，滑块与文字中心逐段重合。
-            final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
+            final width = constraints.maxWidth.isFinite
+                ? constraints.maxWidth
+                : 320.0;
             final seg = width / n;
             return Stack(
               children: [
@@ -194,17 +218,30 @@ class SlidingTabBar extends StatelessWidget {
                               cursor: SystemMouseCursors.click,
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
-                                onTap: () => onChanged(i),
+                                onTap: () {
+                                  if (i != safeIndex) {
+                                    HapticFeedback.selectionClick();
+                                    onChanged(i);
+                                  }
+                                },
                                 child: Center(
                                   child: AnimatedDefaultTextStyle(
                                     duration: const Duration(milliseconds: 180),
                                     curve: Curves.easeOut,
                                     style: TextStyle(
                                       fontSize: 12.5,
-                                      fontWeight: i == safeIndex ? FontWeight.w700 : FontWeight.w500,
-                                      color: i == safeIndex ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                                      fontWeight: i == safeIndex
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: i == safeIndex
+                                          ? scheme.onPrimaryContainer
+                                          : scheme.onSurfaceVariant,
                                     ),
-                                    child: Text(tabs[i], maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    child: Text(
+                                      tabs[i],
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -233,7 +270,8 @@ class KeepAlivePage extends StatefulWidget {
   State<KeepAlivePage> createState() => _KeepAlivePageState();
 }
 
-class _KeepAlivePageState extends State<KeepAlivePage> with AutomaticKeepAliveClientMixin {
+class _KeepAlivePageState extends State<KeepAlivePage>
+    with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
 
@@ -282,7 +320,8 @@ class HorizontalSwipeListener extends StatefulWidget {
   final bool ignoreMouse;
 
   @override
-  State<HorizontalSwipeListener> createState() => _HorizontalSwipeListenerState();
+  State<HorizontalSwipeListener> createState() =>
+      _HorizontalSwipeListenerState();
 }
 
 class _HorizontalSwipeListenerState extends State<HorizontalSwipeListener> {
@@ -366,23 +405,43 @@ class PlaceholderPage extends StatelessWidget {
               const SizedBox(height: 24),
               Row(
                 children: [
-                  Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
                   const SizedBox(width: 12),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: scheme.tertiaryContainer,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       '下一阶段',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onTertiaryContainer),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onTertiaryContainer,
+                      ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 10),
-              Text(desc, style: TextStyle(fontSize: 15, height: 1.5, color: scheme.onSurfaceVariant)),
+              Text(
+                desc,
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
               const SizedBox(height: 20),
               for (final b in bullets)
                 Padding(
@@ -395,18 +454,29 @@ class PlaceholderPage extends StatelessWidget {
                         child: Container(
                           width: 6,
                           height: 6,
-                          decoration: BoxDecoration(color: scheme.primary, shape: BoxShape.circle),
+                          decoration: BoxDecoration(
+                            color: scheme.primary,
+                            shape: BoxShape.circle,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 10),
-                      Expanded(child: Text(b, style: const TextStyle(fontSize: 14, height: 1.45))),
+                      Expanded(
+                        child: Text(
+                          b,
+                          style: const TextStyle(fontSize: 14, height: 1.45),
+                        ),
+                      ),
                     ],
                   ),
                 ),
               const SizedBox(height: 12),
               Text(
                 '本页为占位说明：当前 MVP 先打通登录、会话、收发、翻译、广告过滤与隐私检测。',
-                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),

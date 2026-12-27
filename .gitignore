@@ -61,3 +61,6 @@ app.*.map.json
 /linux/flutter/ephemeral/
 /windows/flutter/ephemeral/
 **/ephemeral/
+
+# Nagigram FCM 配置：由 configure_fcm.ps1 写入，不入库
+/android/app/src/main/assets/google-services.json

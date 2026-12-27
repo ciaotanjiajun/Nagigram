@@ -39,33 +39,34 @@ List<ForwardTarget> buildForwardTargets(TdAccount account) {
         isSaved: true,
       ),
   ];
-  final chats = account.chats.values
-      .where((c) => c.id != savedId && c.id != account.meId)
-      .map(
-        (c) => ForwardTarget(
-          id: c.id,
-          title: c.title.isEmpty ? '未命名会话' : c.title,
-          typeLabel: c.typeLabel,
-          photoPath: c.photoPath,
-          lastDate: c.lastDate,
-        ),
-      )
-      .toList()
-    ..sort((a, b) => b.lastDate.compareTo(a.lastDate));
+  final chats =
+      account.chats.values
+          .where((c) => c.id != savedId && c.id != account.meId)
+          .map(
+            (c) => ForwardTarget(
+              id: c.id,
+              title: c.title.isEmpty ? '未命名会话' : c.title,
+              typeLabel: c.typeLabel,
+              photoPath: c.photoPath,
+              lastDate: c.lastDate,
+            ),
+          )
+          .toList()
+        ..sort((a, b) => b.lastDate.compareTo(a.lastDate));
   result.addAll(chats);
   return result;
 }
 
-List<ForwardTarget> filterForwardTargets(List<ForwardTarget> targets, String query) {
+List<ForwardTarget> filterForwardTargets(
+  List<ForwardTarget> targets,
+  String query,
+) {
   final q = query.trim().toLowerCase();
   if (q.isEmpty) return targets;
   return targets.where((t) => t.searchText.contains(q)).toList();
 }
 
-Future<int?> showForwardTargetPicker(
-  BuildContext context,
-  TdAccount account,
-) {
+Future<int?> showForwardTargetPicker(BuildContext context, TdAccount account) {
   final targets = buildForwardTargets(account);
   if (targets.isEmpty) return Future<int?>.value();
   return showDialog<int>(
@@ -111,7 +112,6 @@ class _ForwardPickerDialogState extends State<_ForwardPickerDialog> {
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: TextField(
                   controller: _searchCtrl,
-                  autofocus: true,
                   onChanged: (v) => setState(() => _query = v),
                   decoration: InputDecoration(
                     hintText: '搜索会话或收藏夹',
@@ -138,11 +138,18 @@ class _ForwardPickerDialogState extends State<_ForwardPickerDialog> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.search_off_rounded, size: 40, color: scheme.outline),
+                            Icon(
+                              Icons.search_off_rounded,
+                              size: 40,
+                              color: scheme.outline,
+                            ),
                             const SizedBox(height: 10),
                             const Text(
                               '没有匹配的会话',
-                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ],
                         ),
@@ -156,7 +163,8 @@ class _ForwardPickerDialogState extends State<_ForwardPickerDialog> {
                             leading: target.isSaved
                                 ? CircleAvatar(
                                     radius: 18,
-                                    backgroundColor: scheme.surfaceContainerHighest,
+                                    backgroundColor:
+                                        scheme.surfaceContainerHighest,
                                     child: Icon(
                                       Icons.bookmark_rounded,
                                       size: 20,

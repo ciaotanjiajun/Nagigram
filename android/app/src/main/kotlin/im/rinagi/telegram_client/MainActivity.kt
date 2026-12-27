@@ -1,14 +1,18 @@
 package im.rinagi.telegram_client
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import com.google.firebase.messaging.FirebaseMessaging
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,13 +21,20 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private var pendingInstallPath: String? = null
     private var pendingScanResult: MethodChannel.Result? = null
+    private var pendingPickResult: MethodChannel.Result? = null
     private var platformChannel: MethodChannel? = null
+    private var fcmChannel: MethodChannel? = null
     private var pendingDeepLink: String? = null
+    private var pendingNotificationChatId: Long? = null
+    private var pendingNotificationPermission: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (pendingDeepLink == null) {
             pendingDeepLink = extractTelegramDeepLink(intent)
+        }
+        if (pendingNotificationChatId == null) {
+            pendingNotificationChatId = extractNotificationChatId(intent)
         }
         // 给 Dart 侧提供 Android 数据目录、nativeLibraryDir、外部链接打开与 APK 安装能力
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/platform")
@@ -159,6 +170,24 @@ class MainActivity : FlutterActivity() {
                             installApk(path, result)
                         }
                     }
+                    "pickFile" -> {
+                        if (pendingPickResult != null) {
+                            result.error("busy", "文件选择进行中", null)
+                        } else {
+                            pendingPickResult = result
+                            val kind = call.argument<String>("type") ?: "any"
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = if (kind == "image") "image/*" else "*/*"
+                            }
+                            try {
+                                startActivityForResult(intent, REQUEST_PICK_FILE)
+                            } catch (e: Exception) {
+                                pendingPickResult = null
+                                result.error("failed", e.message ?: "无法打开文件选择器", null)
+                            }
+                        }
+                    }
                     "openUrl" -> {
                         val url = call.argument<String>("url")
                         if (url.isNullOrBlank()) {
@@ -187,6 +216,82 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        val fcm = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/fcm")
+        fcmChannel = fcm
+        NagigramFcmBus.listener = { token ->
+            fcm.invokeMethod("fcmTokenChanged", token)
+        }
+        fcm.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "fcmStatus" -> {
+                    val configured = FirebaseBootstrap.ensureInitialized(this)
+                    result.success(
+                        mapOf(
+                            "configured" to configured,
+                            "permissionGranted" to NagigramNotifications.canPost(this),
+                            "notificationsEnabled" to NagigramNotifications.enabled(this),
+                        )
+                    )
+                }
+                "getFcmToken" -> {
+                    if (!FirebaseBootstrap.ensureInitialized(this)) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    val cached = NagigramFcmBus.consumePendingToken()
+                        ?: getSharedPreferences(NagigramNotifications.PREFS, MODE_PRIVATE)
+                            .getString("fcm_token", null)
+                    try {
+                        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                            val token = if (task.isSuccessful) task.result else cached
+                            if (!token.isNullOrBlank()) {
+                                getSharedPreferences(NagigramNotifications.PREFS, MODE_PRIVATE)
+                                    .edit()
+                                    .putString("fcm_token", token)
+                                    .apply()
+                            }
+                            runOnUiThread { result.success(token) }
+                        }
+                    } catch (_: Exception) {
+                        result.success(cached)
+                    }
+                }
+                "requestNotificationPermission" -> {
+                    if (NagigramNotifications.canPost(this)) {
+                        result.success(true)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (pendingNotificationPermission != null) {
+                            result.error("busy", "通知权限请求进行中", null)
+                        } else {
+                            pendingNotificationPermission = result
+                            requestPermissions(
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQUEST_NOTIFICATION_PERMISSION,
+                            )
+                        }
+                    } else {
+                        result.success(true)
+                    }
+                }
+                "setNotificationsEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: true
+                    NagigramNotifications.setEnabled(this, enabled)
+                    result.success(true)
+                }
+                "takeInitialNotificationChat" -> {
+                    val chatId = pendingNotificationChatId
+                    pendingNotificationChatId = null
+                    result.success(chatId)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun extractNotificationChatId(intent: Intent?): Long? {
+        val raw = intent?.getLongExtra(NagigramNotifications.EXTRA_CHAT_ID, 0L) ?: 0L
+        return if (raw == 0L) null else raw
     }
 
     // 处理外部默认打开点进来的 t.me / telegram.me / tg:// 链接。
@@ -214,6 +319,15 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val chatId = extractNotificationChatId(intent)
+        if (chatId != null) {
+            val fcm = fcmChannel
+            if (fcm != null) {
+                fcm.invokeMethod("openNotificationChat", chatId)
+            } else {
+                pendingNotificationChatId = chatId
+            }
+        }
         val link = extractTelegramDeepLink(intent) ?: return
         val channel = platformChannel
         if (channel != null) {
@@ -221,6 +335,56 @@ class MainActivity : FlutterActivity() {
         } else {
             pendingDeepLink = link
         }
+    }
+
+    // 把系统文件选择器返回的 content URI 复制到应用缓存目录，供 TDLib 本地文件上传。
+    private fun finishPickFile(uri: Uri, result: MethodChannel.Result) {
+        var rawName = "file_${System.currentTimeMillis()}"
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { rawName = it }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // 查询不到文件名时退回使用时间戳占位名。
+        }
+        val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_")
+            .trim()
+            .ifEmpty { "picked_file" }
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        Thread {
+            try {
+                val dir = File(cacheDir, "picked_files")
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, "${System.currentTimeMillis()}_$safeName")
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("无法打开所选文件")
+                input.use { src ->
+                    dest.outputStream().use { out -> src.copyTo(out) }
+                }
+                val payload = mapOf(
+                    "path" to dest.absolutePath,
+                    "name" to safeName,
+                    "mime" to mime,
+                    "size" to dest.length(),
+                )
+                runOnUiThread { result.success(payload) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    result.error("copy_failed", e.message ?: "无法读取所选文件", null)
+                }
+            }
+        }.start()
     }
 
     // 把已下载完成的媒体保存到系统公共下载目录的 Telegram 文件夹，保留 Telegram 原始文件名。
@@ -347,6 +511,19 @@ class MainActivity : FlutterActivity() {
             pending?.success(text)
             return
         }
+        if (requestCode == REQUEST_PICK_FILE) {
+            val pending = pendingPickResult
+            pendingPickResult = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (pending != null) {
+                if (uri != null) {
+                    finishPickFile(uri, pending)
+                } else {
+                    pending.success(null)
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_INSTALL_PERMISSION) {
             val path = pendingInstallPath
             pendingInstallPath = null
@@ -369,8 +546,28 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATION_PERMISSION) {
+            val pending = pendingNotificationPermission
+            pendingNotificationPermission = null
+            pending?.success(NagigramNotifications.canPost(this))
+        }
+    }
+
+    override fun onDestroy() {
+        NagigramFcmBus.listener = null
+        super.onDestroy()
+    }
+
     companion object {
         private const val REQUEST_INSTALL_PERMISSION = 9005
         private const val REQUEST_SCAN_QR = 9006
+        private const val REQUEST_PICK_FILE = 9007
+        private const val REQUEST_NOTIFICATION_PERMISSION = 9008
     }
 }

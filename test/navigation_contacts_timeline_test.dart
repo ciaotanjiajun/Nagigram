@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:telegram_client/core/local_file_picker.dart';
 import 'package:telegram_client/core/models.dart';
 import 'package:telegram_client/core/td_account.dart';
 import 'package:telegram_client/ui/chat_view.dart';
@@ -8,26 +9,48 @@ import 'package:telegram_client/ui/forward_picker.dart';
 
 void main() {
   group('消息操作菜单位置', () {
-    test('靠近右下角时自动向左上翻转并留在屏幕内', () {
+    test('长按靠近右下角时向上展开并留在屏幕内', () {
       final rect = placeMessageMenu(
         overlaySize: const Size(400, 800),
         anchor: const Offset(390, 780),
         itemCount: 6,
       );
-      expect(rect.left, greaterThanOrEqualTo(8));
+      expect(rect.left, 400 - 8 - messageMenuWidth);
       expect(rect.left + messageMenuWidth, lessThanOrEqualTo(392));
       expect(rect.top, greaterThanOrEqualTo(8));
       expect(rect.top + messageMenuHeight(6), lessThanOrEqualTo(792));
+      expect(rect.top + messageMenuHeight(6), lessThan(780));
     });
 
-    test('靠近左上角时从锚点右下方展开', () {
+    test('长按靠近左上角时向下展开并水平居中夹紧', () {
       final rect = placeMessageMenu(
         overlaySize: const Size(400, 800),
         anchor: const Offset(12, 20),
         itemCount: 5,
       );
-      expect(rect.left, 12);
-      expect(rect.top, 20);
+      expect(rect.left, 8);
+      expect(rect.top, 34);
+    });
+
+    test('点省略号按钮时右对齐按钮并优先放在上方', () {
+      final rect = placeMessageMenu(
+        overlaySize: const Size(400, 800),
+        anchorRect: const Rect.fromLTWH(340, 600, 32, 32),
+        itemCount: 6,
+      );
+      expect(rect.left, 372 - messageMenuWidth);
+      expect(rect.top, 600 - messageMenuHeight(6) - messageMenuGap);
+    });
+  });
+
+  group('本地文件选择辅助', () {
+    test('从路径提取文件名并识别 MIME', () {
+      expect(fileNameFromPath(r'C:\Users\A\Pictures\猫猫.JPG'), '猫猫.JPG');
+      expect(fileNameFromPath('/home/a/文档/说明.pdf'), '说明.pdf');
+      expect(mimeTypeForName('猫猫.JPG'), 'image/jpeg');
+      expect(mimeTypeForName('说明.pdf'), 'application/pdf');
+      expect(looksLikeImageName('猫猫.webp'), isTrue);
+      expect(looksLikeImageName('说明.zip'), isFalse);
     });
   });
 
@@ -58,7 +81,11 @@ void main() {
     ];
 
     test('空查询保留全部目标且收藏夹排第一', () {
-      expect(filterForwardTargets(targets, '  ').map((t) => t.id), [42, -1001, -1002]);
+      expect(filterForwardTargets(targets, '  ').map((t) => t.id), [
+        42,
+        -1001,
+        -1002,
+      ]);
     });
 
     test('按名称与类型筛选，收藏夹支持收藏与 saved 关键词', () {
@@ -103,10 +130,10 @@ void main() {
         encodeTimelineReadPositions({-1002: 88, -1001: 12, -1003: 0}),
         '-1002:88,-1001:12',
       );
-      expect(
-        decodeTimelineReadPositions('-1001:12,-1002:88,bad,5:'),
-        {-1001: 12, -1002: 88},
-      );
+      expect(decodeTimelineReadPositions('-1001:12,-1002:88,bad,5:'), {
+        -1001: 12,
+        -1002: 88,
+      });
       expect(decodeTimelineReadPositions(''), isEmpty);
     });
 
@@ -150,7 +177,10 @@ void main() {
         'connectionStateConnecting',
       );
       expect(connectingHeight, readyHeight);
-      expect(find.byKey(const ValueKey('connection-status-pill')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('connection-status-pill')),
+        findsOneWidget,
+      );
       expect(find.text('连接中'), findsOneWidget);
 
       final waitingHeight = await pumpHeader(
@@ -163,9 +193,15 @@ void main() {
 
     testWidgets('已连接与同步中不显示状态胶囊', (tester) async {
       await pumpHeader(tester, 'connectionStateReady');
-      expect(find.byKey(const ValueKey('connection-status-pill')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('connection-status-pill')),
+        findsNothing,
+      );
       await pumpHeader(tester, 'connectionStateUpdating');
-      expect(find.byKey(const ValueKey('connection-status-pill')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('connection-status-pill')),
+        findsNothing,
+      );
     });
   });
 }

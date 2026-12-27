@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'downloads_store.dart';
+import 'local_file_picker.dart';
 import 'models.dart';
 import 'rust_core.dart';
 import 'telegram_link.dart';
@@ -120,6 +121,9 @@ class TdAccount extends ChangeNotifier {
   bool contactsLoaded = false;
   bool contactsLoading = false;
   String? contactsError;
+  String? _pushToken;
+  String? _registeredPushToken;
+  String? pushRegistrationError;
   final Map<int, List<TgMessage>> messages = {};
   final Map<int, String> userNames = {};
   final Map<int, TgUserInfo> users = {};
@@ -145,8 +149,9 @@ class TdAccount extends ChangeNotifier {
   Stream<TgMessage> get newMessages => _newMessageController.stream;
 
   /// 读取当前账号的 Timeline 已读位置。
-  Map<int, int> loadTimelineReadPositions() =>
-      decodeTimelineReadPositions(_core.getConfig()[timelineReadStorageKey(key)]);
+  Map<int, int> loadTimelineReadPositions() => decodeTimelineReadPositions(
+    _core.getConfig()[timelineReadStorageKey(key)],
+  );
 
   /// 保存当前账号的 Timeline 已读位置。
   void saveTimelineReadPositions(Map<int, int> positions) {
@@ -319,6 +324,12 @@ class TdAccount extends ChangeNotifier {
             }
             if (mePhotoFileId > 0 && mePhotoPath.isEmpty)
               mePhotoRequested = false;
+            if (!demo && contactsLoaded && contactChatIds.isEmpty) {
+              unawaited(loadContacts(force: true));
+            }
+            if (_pushToken != null) {
+              unawaited(registerPushToken(_pushToken!));
+            }
           }
           notifyListeners();
         }
@@ -619,7 +630,8 @@ class TdAccount extends ChangeNotifier {
         emailCodeSent = true;
         final info = state['code_info'];
         if (info is Map) {
-          emailPattern = ((info['email_address_pattern'] as String?) ?? '').trim();
+          emailPattern = ((info['email_address_pattern'] as String?) ?? '')
+              .trim();
           if (info['length'] is num) {
             emailCodeLength = (info['length'] as num).toInt();
           }
@@ -1024,6 +1036,40 @@ class TdAccount extends ChangeNotifier {
     return null;
   }
 
+  /// 向 Telegram 注册 / 更新 FCM 推送 Token；连接未就绪时先记住，等 stateReady 后补发。
+  Future<void> registerPushToken(String token) async {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) return;
+    _pushToken = trimmed;
+    if (demo || connectionState != 'connectionStateReady') return;
+    if (_registeredPushToken == trimmed) return;
+    try {
+      await invokeChecked('registerDevice', {
+        'device_token': {
+          '@type': 'deviceTokenFirebaseCloudMessaging',
+          'token': trimmed,
+          'encrypt': false,
+        },
+        'other_user_ids': <int>[],
+      }, const Duration(seconds: 25));
+      _registeredPushToken = trimmed;
+      pushRegistrationError = null;
+      notifyListeners();
+    } catch (e) {
+      pushRegistrationError = e.toString().replaceFirst('Exception: ', '');
+      notifyListeners();
+    }
+  }
+
+  /// 真实账号通讯录为空或暂时拉取失败时，回退展示已有私聊会话，
+  /// 避免联系人页在未同步地址簿时一片空白。
+  Set<int> _privateChatFallbackIds() {
+    return chats.values
+        .where((c) => c.isPrivate && c.id != savedMessagesChatId)
+        .map((c) => c.id)
+        .toSet();
+  }
+
   /// 加载联系人：真实模式调 getContacts，再把每个用户映射到私聊会话。
   Future<void> loadContacts({bool force = false}) async {
     if (demo) {
@@ -1045,7 +1091,11 @@ class TdAccount extends ChangeNotifier {
     contactsError = null;
     notifyListeners();
     try {
-      final raw = await invokeChecked('getContacts', null, const Duration(seconds: 25));
+      final raw = await invokeChecked(
+        'getContacts',
+        null,
+        const Duration(seconds: 25),
+      );
       final users = raw['users'] is List ? raw['users'] as List : const [];
       final ids = <int>{};
       for (final item in users) {
@@ -1071,11 +1121,20 @@ class TdAccount extends ChangeNotifier {
           // 单个联系人会话获取失败不影响其余联系人展示。
         }
       }
+      if (ids.isEmpty) ids.addAll(_privateChatFallbackIds());
       contactChatIds
         ..clear()
         ..addAll(ids);
       contactsLoaded = true;
+      if (ids.isEmpty) {
+        contactsError = '当前账号还没有已同步的 Telegram 联系人，可点右上角「新建」添加，或稍后下拉刷新';
+      }
     } catch (e) {
+      final fallback = _privateChatFallbackIds();
+      contactChatIds
+        ..clear()
+        ..addAll(fallback);
+      contactsLoaded = true;
       contactsError = e.toString().replaceFirst('Exception: ', '');
     } finally {
       contactsLoading = false;
@@ -1098,14 +1157,18 @@ class TdAccount extends ChangeNotifier {
     final last = lastName.trim();
     if (demo) {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final existing = chats.values.where((c) => c.title == '$first $last'.trim() && c.isPrivate);
+      final existing = chats.values.where(
+        (c) => c.title == '$first $last'.trim() && c.isPrivate,
+      );
       if (existing.isNotEmpty) {
         contactChatIds.add(existing.first.id);
         notifyListeners();
         return existing.first.id;
       }
       final id = -800000 - chats.length;
-      final title = '$first $last'.trim().isEmpty ? normalized : '$first $last'.trim();
+      final title = '$first $last'.trim().isEmpty
+          ? normalized
+          : '$first $last'.trim();
       final chat = TgChat(
         id: id,
         title: title,
@@ -1127,11 +1190,17 @@ class TdAccount extends ChangeNotifier {
             'phone_number': normalized,
             'first_name': first,
             'last_name': last,
-            'note': {'@type': 'formattedText', 'text': '', 'entities': <Object>[]},
+            'note': {
+              '@type': 'formattedText',
+              'text': '',
+              'entities': <Object>[],
+            },
           },
         ],
       }, const Duration(seconds: 30));
-      final userIds = imported['user_ids'] is List ? imported['user_ids'] as List : const [];
+      final userIds = imported['user_ids'] is List
+          ? imported['user_ids'] as List
+          : const [];
       var userId = 0;
       for (final value in userIds) {
         final id = value is num ? value.toInt() : 0;
@@ -1645,9 +1714,7 @@ class TdAccount extends ChangeNotifier {
       } else {
         final ext = kind == 'video'
             ? 'mp4'
-            : (kind == 'voice'
-                  ? 'ogg'
-                  : (kind == 'audio' ? 'mp3' : 'bin'));
+            : (kind == 'voice' ? 'ogg' : (kind == 'audio' ? 'mp3' : 'bin'));
         name = DownloadsStore.fallbackName(
           id: '${kind}_$messageId',
           extension: ext,
@@ -2812,6 +2879,129 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 发送本地图片或文件。图片走 inputMessagePhoto，其它文件走 inputMessageDocument。
+  Future<void> sendLocalMedia(
+    int chatId,
+    PickedLocalFile file, {
+    required bool asPhoto,
+    String caption = '',
+    int? replyToMessageId,
+  }) async {
+    final trimmedCaption = caption.trim();
+    final replyId = replyToMessageId ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (demo) {
+      final m = asPhoto
+          ? TgMessage(
+              id: _nextDemoMessageId(chatId),
+              chatId: chatId,
+              isOutgoing: true,
+              date: now,
+              text: trimmedCaption.isEmpty ? '[图片]' : trimmedCaption,
+              caption: trimmedCaption,
+              isPhoto: true,
+              photoPath: file.path,
+              replyToMessageId: replyId > 0 ? replyId : 0,
+            )
+          : TgMessage(
+              id: _nextDemoMessageId(chatId),
+              chatId: chatId,
+              isOutgoing: true,
+              date: now,
+              text: trimmedCaption.isEmpty
+                  ? '[文件] ${file.name}'
+                  : trimmedCaption,
+              caption: trimmedCaption,
+              isDocument: true,
+              docName: file.name,
+              docSize: file.size,
+              docPath: file.path,
+              replyToMessageId: replyId > 0 ? replyId : 0,
+            );
+      messages.putIfAbsent(chatId, () => []).add(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = now;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+      return;
+    }
+    final localFile = {'@type': 'inputFileLocal', 'path': file.path};
+    final formattedCaption = {
+      '@type': 'formattedText',
+      'text': trimmedCaption,
+      'entities': <Map<String, dynamic>>[],
+    };
+    final content = asPhoto
+        ? <String, dynamic>{
+            '@type': 'inputMessagePhoto',
+            'photo': {
+              '@type': 'inputPhoto',
+              'photo': localFile,
+              'thumbnail': null,
+              'video': null,
+              'added_sticker_file_ids': <int>[],
+              'width': 0,
+              'height': 0,
+            },
+            'caption': formattedCaption,
+            'show_caption_above_media': false,
+            'self_destruct_type': null,
+            'has_spoiler': false,
+          }
+        : <String, dynamic>{
+            '@type': 'inputMessageDocument',
+            'document': {
+              '@type': 'inputDocument',
+              'document': localFile,
+              'thumbnail': null,
+              'disable_content_type_detection': false,
+            },
+            'caption': formattedCaption,
+          };
+    final payload = <String, dynamic>{
+      'chat_id': chatId,
+      'input_message_content': content,
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    final resp = await invokeChecked(
+      'sendMessage',
+      payload,
+      const Duration(seconds: 120),
+    );
+    if (resp['@type'] == 'message') {
+      final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
+      if (m.date <= 0) m.date = now;
+      if (asPhoto) {
+        m.isPhoto = true;
+        if (m.photoPath.isEmpty) m.photoPath = file.path;
+      } else {
+        m.isDocument = true;
+        if (m.docName.isEmpty) m.docName = file.name;
+        if (m.docSize <= 0) m.docSize = file.size;
+        if (m.docPath.isEmpty) m.docPath = file.path;
+      }
+      _upsertMessage(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = m.date;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+    }
+  }
+
   /// 编辑自己发送的文本消息。
   Future<void> editText(int chatId, int messageId, String text) async {
     final trimmed = text.trim();
@@ -2865,9 +3055,8 @@ class TdAccount extends ChangeNotifier {
       }
       return;
     }
-    final mine = messages[chatId]?.any(
-          (m) => m.id == messageId && m.isOutgoing,
-        ) ??
+    final mine =
+        messages[chatId]?.any((m) => m.id == messageId && m.isOutgoing) ??
         false;
     try {
       await invokeChecked('deleteMessages', {
@@ -2988,11 +3177,7 @@ class TdAccount extends ChangeNotifier {
   }
 
   /// 置顶或取消置顶会话内的一条消息。
-  Future<void> pinMessage(
-    int chatId,
-    int messageId, {
-    bool pin = true,
-  }) async {
+  Future<void> pinMessage(int chatId, int messageId, {bool pin = true}) async {
     if (demo) {
       final list = messages[chatId];
       final i = list?.indexWhere((m) => m.id == messageId) ?? -1;

@@ -71,4 +71,7 @@ flutter {
 dependencies {
     // 本地轻量二维码解码核心，仅用于设备管理里的「扫码关联桌面设备」
     implementation(files("libs/zxing-core-3.5.3.jar"))
+    // FCM：不依赖 google-services 插件，google-services.json 由 configure_fcm.ps1 放入 assets 后运行时解析。
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 }

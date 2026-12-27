@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/fcm_bridge.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
@@ -12,7 +14,8 @@ String _formatBytes(int bytes) {
   if (bytes <= 0) return '0 B';
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  if (bytes < 1024 * 1024 * 1024)
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
@@ -61,7 +64,9 @@ class _DownloadItem {
 
   int get total {
     if (kind == 'video') {
-      return message.videoTotalBytes > 0 ? message.videoTotalBytes : message.videoSize;
+      return message.videoTotalBytes > 0
+          ? message.videoTotalBytes
+          : message.videoSize;
     }
     if (kind == 'doc') return message.docSize;
     return message.voiceDuration > 0 ? 0 : 0;
@@ -93,7 +98,11 @@ extension on TgMessage {
 /// 下载管理：展示当前会话缓存里正在下载与已下载完成的视频、文件、语音，
 /// 支持打开、单个删除以及一键清空本地媒体缓存。
 class DownloadManagerPage extends StatefulWidget {
-  const DownloadManagerPage({super.key, required this.state, required this.account});
+  const DownloadManagerPage({
+    super.key,
+    required this.state,
+    required this.account,
+  });
 
   final AppState state;
   final TdAccount account;
@@ -109,16 +118,28 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     final acc = widget.account;
     final items = <_DownloadItem>[];
     for (final m in acc.allCachedMessages) {
-      if (m.isVideo || m.videoPath.isNotEmpty || m.videoLoading || m.videoError != null) {
+      if (m.isVideo ||
+          m.videoPath.isNotEmpty ||
+          m.videoLoading ||
+          m.videoError != null) {
         items.add(_DownloadItem(message: m, kind: 'video'));
       }
-      if (m.isDocument || m.docPath.isNotEmpty || m.docLoading || m.docError != null) {
+      if (m.isDocument ||
+          m.docPath.isNotEmpty ||
+          m.docLoading ||
+          m.docError != null) {
         items.add(_DownloadItem(message: m, kind: 'doc'));
       }
-      if (m.isVoice || m.voicePath.isNotEmpty || m.voiceLoading || m.voiceError != null) {
+      if (m.isVoice ||
+          m.voicePath.isNotEmpty ||
+          m.voiceLoading ||
+          m.voiceError != null) {
         items.add(_DownloadItem(message: m, kind: 'voice'));
       }
-      if (m.isAudio || m.audioPath.isNotEmpty || m.audioLoading || m.audioError != null) {
+      if (m.isAudio ||
+          m.audioPath.isNotEmpty ||
+          m.audioLoading ||
+          m.audioError != null) {
         items.add(_DownloadItem(message: m, kind: 'audio'));
       }
     }
@@ -136,10 +157,17 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
   }
 
   Future<void> _delete(_DownloadItem item) async {
-    final freed = await widget.account.deleteLocalMedia(item.message, item.kind);
+    final freed = await widget.account.deleteLocalMedia(
+      item.message,
+      item.kind,
+    );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已删除 ${item.name}${freed > 0 ? ' · 释放 ${_formatBytes(freed)}' : ''}')),
+      SnackBar(
+        content: Text(
+          '已删除 ${item.name}${freed > 0 ? ' · 释放 ${_formatBytes(freed)}' : ''}',
+        ),
+      ),
     );
   }
 
@@ -151,8 +179,14 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         title: const Text('清空本地媒体缓存'),
         content: const Text('将删除已下载的视频、文件、语音和音频文件，聊天记录不受影响。再次打开时需要重新下载。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清空')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('清空'),
+          ),
         ],
       ),
     );
@@ -173,10 +207,21 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       animation: widget.account,
       builder: (context, _) {
         final items = _buildItems();
-        final active = items.where((it) => it.busy(widget.account) || (!it.done && it.message.kindError(it.kind) == null)).toList();
+        final active = items
+            .where(
+              (it) =>
+                  it.busy(widget.account) ||
+                  (!it.done && it.message.kindError(it.kind) == null),
+            )
+            .toList();
         final done = items.where((it) => it.done).toList();
-        final failed = items.where((it) => !it.busy(widget.account) && !it.done).toList();
-        final totalDone = done.fold<int>(0, (sum, it) => sum + _fileSize(it.path(widget.account)));
+        final failed = items
+            .where((it) => !it.busy(widget.account) && !it.done)
+            .toList();
+        final totalDone = done.fold<int>(
+          0,
+          (sum, it) => sum + _fileSize(it.path(widget.account)),
+        );
         return Scaffold(
           appBar: AppBar(
             title: const Text('下载管理'),
@@ -200,7 +245,8 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                       SettingsRow(
                         icon: Icons.download_done_rounded,
                         title: '已下载完成',
-                        trailingText: '${done.length} 个 · ${_formatBytes(totalDone)}',
+                        trailingText:
+                            '${done.length} 个 · ${_formatBytes(totalDone)}',
                       ),
                       SettingsRow(
                         icon: Icons.downloading_rounded,
@@ -219,14 +265,28 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                       padding: const EdgeInsets.symmetric(vertical: 48),
                       child: Column(
                         children: [
-                          Icon(Icons.download_outlined, size: 44, color: scheme.outline),
+                          Icon(
+                            Icons.download_outlined,
+                            size: 44,
+                            color: scheme.outline,
+                          ),
                           const SizedBox(height: 12),
-                          Text('暂无下载记录', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+                          Text(
+                            '暂无下载记录',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onSurface,
+                            ),
+                          ),
                           const SizedBox(height: 4),
                           Text(
                             '在会话或网盘里点击视频、文件下载后会显示在这里',
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
                         ],
                       ),
@@ -272,24 +332,26 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     final done = path.isNotEmpty && File(path).existsSync();
     final total = item.total;
     final got = item.got;
-    final progress = total > 0 && got > 0 ? (got / total).clamp(0.0, 1.0) : null;
+    final progress = total > 0 && got > 0
+        ? (got / total).clamp(0.0, 1.0)
+        : null;
     final icon = item.kind == 'video'
         ? Icons.movie_outlined
         : item.kind == 'doc'
-            ? Icons.insert_drive_file_outlined
-            : item.kind == 'audio'
-                ? Icons.music_note_rounded
-                : Icons.mic_none_rounded;
+        ? Icons.insert_drive_file_outlined
+        : item.kind == 'audio'
+        ? Icons.music_note_rounded
+        : Icons.mic_none_rounded;
     final err = item.message.kindError(item.kind);
     final subtitle = done
         ? '已下载 · ${_sizeOfFile(path)}'
         : err != null
-            ? '失败：$err'
-            : busy
-                ? progress != null
-                    ? '正在下载 ${(progress * 100).round()}%${total > 0 ? ' · ${_formatBytes(total)}' : ''}'
-                    : '正在下载…'
-                : '未下载';
+        ? '失败：$err'
+        : busy
+        ? progress != null
+              ? '正在下载 ${(progress * 100).round()}%${total > 0 ? ' · ${_formatBytes(total)}' : ''}'
+              : '正在下载…'
+        : '未下载';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       child: Row(
@@ -300,15 +362,34 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                Text(
+                  item.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 const SizedBox(height: 2),
-                Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, color: err != null ? scheme.error : scheme.onSurfaceVariant)),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: err != null ? scheme.error : scheme.onSurfaceVariant,
+                  ),
+                ),
                 if (busy)
                   Padding(
                     padding: const EdgeInsets.only(top: 5),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(2),
-                      child: LinearProgressIndicator(value: progress, minHeight: 3),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 3,
+                      ),
                     ),
                   ),
               ],
@@ -318,12 +399,20 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             IconButton(
               tooltip: '打开',
               onPressed: () => _open(item),
-              icon: Icon(Icons.open_in_new_rounded, size: 19, color: scheme.primary),
+              icon: Icon(
+                Icons.open_in_new_rounded,
+                size: 19,
+                color: scheme.primary,
+              ),
             ),
             IconButton(
               tooltip: '删除本地文件',
               onPressed: () => _delete(item),
-              icon: Icon(Icons.delete_outline_rounded, size: 19, color: scheme.onSurfaceVariant),
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                size: 19,
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ],
         ],
@@ -371,7 +460,11 @@ class _StorageScan {
 
 /// 存储空间管理：统计应用数据目录与已下载媒体占用，支持清理本地媒体缓存。
 class StorageManagerPage extends StatefulWidget {
-  const StorageManagerPage({super.key, required this.state, required this.account});
+  const StorageManagerPage({
+    super.key,
+    required this.state,
+    required this.account,
+  });
 
   final AppState state;
   final TdAccount account;
@@ -408,7 +501,10 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
     try {
       final dir = Directory(root);
       if (await dir.exists()) {
-        await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
           if (entity is! File) continue;
           try {
             final len = await entity.length();
@@ -439,7 +535,8 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
       imageBytes += _fileLen(m.videoThumbPath, seen);
       imageBytes += _fileLen(m.stickerPath, seen);
     }
-    final dirs = dirSizes.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final dirs = dirSizes.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
     return _StorageScan(
       totalBytes: total,
       topDirs: dirs.take(8).toList(),
@@ -469,8 +566,14 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
         title: const Text('清理本地媒体缓存'),
         content: const Text('将删除已下载的视频、文件、语音和音频文件，聊天记录和账号登录状态不受影响。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清理')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('清理'),
+          ),
         ],
       ),
     );
@@ -496,7 +599,11 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
             tooltip: '重新扫描',
             onPressed: _scanning ? null : _scanNow,
             icon: _scanning
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
                 : const Icon(Icons.refresh_rounded),
           ),
         ],
@@ -513,7 +620,9 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
                   SettingsRow(
                     icon: Icons.storage_rounded,
                     title: '数据目录占用',
-                    trailingText: _scanning ? '正在扫描…' : _formatBytes(scan?.totalBytes ?? 0),
+                    trailingText: _scanning
+                        ? '正在扫描…'
+                        : _formatBytes(scan?.totalBytes ?? 0),
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
@@ -556,7 +665,11 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
                     icon: Icons.cleaning_services_rounded,
                     title: '清理本地媒体缓存',
                     trailing: _clearing
-                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
                         : null,
                     showChevron: !_clearing,
                     enabled: !_clearing,
@@ -588,23 +701,116 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
     if (lower.contains('td') || lower.contains('db') || lower.endsWith('.db')) {
       return Icons.storage_rounded;
     }
-    if (lower.contains('download') || lower.contains('file')) return Icons.folder_outlined;
+    if (lower.contains('download') || lower.contains('file'))
+      return Icons.folder_outlined;
     if (lower.contains('demo')) return Icons.collections_outlined;
     if (lower.contains('log')) return Icons.article_outlined;
     return Icons.folder_open_rounded;
   }
 }
 
-/// 通知管理：保存消息通知偏好。
-class NotificationSettingsPage extends StatelessWidget {
-  const NotificationSettingsPage({super.key, required this.state});
+/// 通知管理：保存消息通知偏好，并在 Android 上接入 FCM 推送注册与通知权限。
+class NotificationSettingsPage extends StatefulWidget {
+  const NotificationSettingsPage({
+    super.key,
+    required this.state,
+    this.account,
+  });
 
   final AppState state;
+  final TdAccount? account;
+
+  @override
+  State<NotificationSettingsPage> createState() =>
+      _NotificationSettingsPageState();
+}
+
+class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
+  FcmStatus _fcm = FcmStatus.unsupported;
+  bool _fcmSyncing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshFcm());
+  }
+
+  Future<void> _refreshFcm() async {
+    if (!Platform.isAndroid) return;
+    await FcmBridge.instance.setNotificationsEnabled(
+      widget.state.notificationsEnabled,
+    );
+    var status = await FcmBridge.instance.refreshStatus();
+    if (mounted) setState(() => _fcm = status);
+    if (widget.state.notificationsEnabled &&
+        status.configured &&
+        status.permissionGranted) {
+      final token = await FcmBridge.instance.fetchToken();
+      if (token != null) {
+        await widget.account?.registerPushToken(token);
+      }
+      status = await FcmBridge.instance.refreshStatus();
+      if (mounted) setState(() => _fcm = status);
+    }
+  }
+
+  Future<void> _syncFcm({bool requestPermission = false}) async {
+    if (!Platform.isAndroid || _fcmSyncing) return;
+    setState(() => _fcmSyncing = true);
+    try {
+      await FcmBridge.instance.setNotificationsEnabled(
+        widget.state.notificationsEnabled,
+      );
+      var status = await FcmBridge.instance.refreshStatus();
+      if (!status.configured) {
+        if (mounted) setState(() => _fcm = status);
+        return;
+      }
+      if (widget.state.notificationsEnabled &&
+          (requestPermission || !status.permissionGranted)) {
+        await FcmBridge.instance.requestPermission();
+        status = await FcmBridge.instance.refreshStatus();
+      }
+      if (status.configured &&
+          status.permissionGranted &&
+          widget.state.notificationsEnabled) {
+        final token = await FcmBridge.instance.fetchToken();
+        if (token != null) {
+          await widget.account?.registerPushToken(token);
+        }
+      }
+      status = await FcmBridge.instance.refreshStatus();
+      if (mounted) setState(() => _fcm = status);
+    } finally {
+      if (mounted) setState(() => _fcmSyncing = false);
+    }
+  }
+
+  void _showFcmHint(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  String _fcmStatusLabel(bool enabled) {
+    if (!_fcm.supported) return '仅 Android';
+    if (!_fcm.configured) return '等待 Firebase 配置';
+    if (!enabled) return '已关闭';
+    if (!_fcm.permissionGranted) return '需要通知权限';
+    final err = widget.account?.pushRegistrationError;
+    if (err != null && err.trim().isNotEmpty) return '注册失败 · 点按重试';
+    if (_fcmSyncing) return '正在同步…';
+    return '已连接';
+  }
 
   @override
   Widget build(BuildContext context) {
+    final state = widget.state;
+    final listenable = widget.account == null
+        ? state
+        : Listenable.merge([state, widget.account!]);
     return AnimatedBuilder(
-      animation: state,
+      animation: listenable,
       builder: (context, _) {
         final enabled = state.notificationsEnabled;
         return Scaffold(
@@ -615,6 +821,29 @@ class NotificationSettingsPage extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                 children: [
+                  if (Platform.isAndroid)
+                    SettingsGroupCard(
+                      title: 'FCM 离线推送',
+                      children: [
+                        SettingsRow(
+                          icon: _fcm.ready
+                              ? Icons.cloud_done_rounded
+                              : Icons.cloud_outlined,
+                          title: 'FCM 推送',
+                          trailingText: _fcmStatusLabel(enabled),
+                          showChevron: _fcm.configured,
+                          onTap: () {
+                            if (!_fcm.configured) {
+                              _showFcmHint(
+                                '请先把 Firebase 的 google-services.json 配置到安装包',
+                              );
+                              return;
+                            }
+                            unawaited(_syncFcm(requestPermission: true));
+                          },
+                        ),
+                      ],
+                    ),
                   SettingsGroupCard(
                     title: '消息通知',
                     children: [
@@ -623,7 +852,18 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '接收消息通知',
                         trailing: Switch(
                           value: enabled,
-                          onChanged: (v) => state.setBoolSetting('notifications_enabled', v),
+                          onChanged: (v) async {
+                            state.setBoolSetting('notifications_enabled', v);
+                            await FcmBridge.instance.setNotificationsEnabled(v);
+                            if (!mounted) return;
+                            if (v) {
+                              unawaited(_syncFcm(requestPermission: true));
+                            } else {
+                              final next = await FcmBridge.instance
+                                  .refreshStatus();
+                              if (mounted) setState(() => _fcm = next);
+                            }
+                          },
                         ),
                       ),
                     ],
@@ -636,7 +876,9 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '私聊',
                         trailing: Switch(
                           value: enabled && state.notifyPrivate,
-                          onChanged: enabled ? (v) => state.setBoolSetting('notify_private', v) : null,
+                          onChanged: enabled
+                              ? (v) => state.setBoolSetting('notify_private', v)
+                              : null,
                         ),
                       ),
                       SettingsRow(
@@ -644,7 +886,9 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '群组',
                         trailing: Switch(
                           value: enabled && state.notifyGroups,
-                          onChanged: enabled ? (v) => state.setBoolSetting('notify_groups', v) : null,
+                          onChanged: enabled
+                              ? (v) => state.setBoolSetting('notify_groups', v)
+                              : null,
                         ),
                       ),
                       SettingsRow(
@@ -652,7 +896,10 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '频道',
                         trailing: Switch(
                           value: enabled && state.notifyChannels,
-                          onChanged: enabled ? (v) => state.setBoolSetting('notify_channels', v) : null,
+                          onChanged: enabled
+                              ? (v) =>
+                                    state.setBoolSetting('notify_channels', v)
+                              : null,
                         ),
                       ),
                     ],
@@ -665,7 +912,9 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '显示消息预览',
                         trailing: Switch(
                           value: enabled && state.notifyPreview,
-                          onChanged: enabled ? (v) => state.setBoolSetting('notify_preview', v) : null,
+                          onChanged: enabled
+                              ? (v) => state.setBoolSetting('notify_preview', v)
+                              : null,
                         ),
                       ),
                       SettingsRow(
@@ -673,7 +922,9 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '提示音',
                         trailing: Switch(
                           value: enabled && state.notifySound,
-                          onChanged: enabled ? (v) => state.setBoolSetting('notify_sound', v) : null,
+                          onChanged: enabled
+                              ? (v) => state.setBoolSetting('notify_sound', v)
+                              : null,
                         ),
                       ),
                       SettingsRow(
@@ -681,12 +932,14 @@ class NotificationSettingsPage extends StatelessWidget {
                         title: '震动',
                         trailing: Switch(
                           value: enabled && state.notifyVibrate,
-                          onChanged: enabled ? (v) => state.setBoolSetting('notify_vibrate', v) : null,
+                          onChanged: enabled
+                              ? (v) => state.setBoolSetting('notify_vibrate', v)
+                              : null,
                         ),
                       ),
                     ],
                   ),
-                  ],
+                ],
               ),
             ),
           ),
@@ -698,7 +951,11 @@ class NotificationSettingsPage extends StatelessWidget {
 
 /// 自动删除消息：读写 TDLib 的「新会话默认自动删除时间」，现有会话保持不变。
 class AutoDeleteSettingsPage extends StatefulWidget {
-  const AutoDeleteSettingsPage({super.key, required this.state, required this.account});
+  const AutoDeleteSettingsPage({
+    super.key,
+    required this.state,
+    required this.account,
+  });
 
   final AppState state;
   final TdAccount account;
@@ -745,7 +1002,9 @@ class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
       if (!mounted) return;
       setState(() {
         _error = e.toString().replaceFirst('Exception: ', '');
-        _seconds = int.tryParse(widget.state.config['auto_delete_seconds'] ?? '0') ?? 0;
+        _seconds =
+            int.tryParse(widget.state.config['auto_delete_seconds'] ?? '0') ??
+            0;
         _loading = false;
       });
     }
@@ -764,7 +1023,13 @@ class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
         _error = null;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(seconds == 0 ? '已关闭新会话默认自动删除' : '新会话默认 ${seconds ~/ 86400} 天后自动删除消息')),
+        SnackBar(
+          content: Text(
+            seconds == 0
+                ? '已关闭新会话默认自动删除'
+                : '新会话默认 ${seconds ~/ 86400} 天后自动删除消息',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -772,7 +1037,8 @@ class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
         _saving = false;
         _error = e.toString().replaceFirst('Exception: ', '');
       });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('设置失败：$_error')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('设置失败：$_error')));
     }
   }
 
@@ -798,10 +1064,16 @@ class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
                   else
                     for (final option in _options)
                       SettingsRow(
-                        icon: option.$1 == 0 ? Icons.timer_off_outlined : Icons.timer_outlined,
+                        icon: option.$1 == 0
+                            ? Icons.timer_off_outlined
+                            : Icons.timer_outlined,
                         title: option.$2,
                         trailing: _seconds == option.$1
-                            ? Icon(Icons.check_circle_rounded, size: 20, color: scheme.primary)
+                            ? Icon(
+                                Icons.check_circle_rounded,
+                                size: 20,
+                                color: scheme.primary,
+                              )
                             : const SizedBox(width: 20, height: 20),
                         enabled: !_saving,
                         onTap: () => _select(option.$1),
@@ -811,7 +1083,10 @@ class _AutoDeleteSettingsPageState extends State<AutoDeleteSettingsPage> {
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
-                  child: Text('读取或同步失败：$_error', style: TextStyle(fontSize: 14, color: scheme.error)),
+                  child: Text(
+                    '读取或同步失败：$_error',
+                    style: TextStyle(fontSize: 14, color: scheme.error),
+                  ),
                 ),
             ],
           ),

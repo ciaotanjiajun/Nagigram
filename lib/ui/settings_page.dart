@@ -332,8 +332,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: '通知管理',
                       trailingText: state.notificationsEnabled ? '已开启' : '已关闭',
                       showChevron: true,
-                      onTap: () =>
-                          _openSection(NotificationSettingsPage(state: state)),
+                      onTap: () => _openSection(
+                        NotificationSettingsPage(state: state, account: acc),
+                      ),
                     ),
                     SettingsRow(
                       icon: Icons.download_rounded,

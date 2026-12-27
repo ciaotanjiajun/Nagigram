@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/link_text.dart';
+import '../core/local_file_picker.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
@@ -25,16 +26,14 @@ bool chatIsNearBottom(
   double pixels,
   double maxScrollExtent, {
   double threshold = chatJumpToLatestThreshold,
-}) =>
-    maxScrollExtent - pixels <= threshold;
+}) => maxScrollExtent - pixels <= threshold;
 
 /// 新消息到达时是否自动滚到底部：本来就在底部就跟随；自己发出的消息也回到底部；
 /// 阅读历史时收到别人的新消息不打断阅读，改为显示「回到底部」按钮。
 bool chatShouldAutoScrollOnGrowth({
   required bool wasNearBottom,
   required bool lastIsOutgoing,
-}) =>
-    wasNearBottom || lastIsOutgoing;
+}) => wasNearBottom || lastIsOutgoing;
 
 /// 消息操作菜单尺寸与落点：贴着消息或「…」按钮弹出，并自动避开屏幕边缘。
 const double messageMenuWidth = 204;
@@ -44,24 +43,43 @@ const double messageMenuVerticalPadding = 14;
 double messageMenuHeight(int itemCount) =>
     itemCount * messageMenuItemHeight + messageMenuVerticalPadding;
 
+/// 菜单与锚点之间留出的间距。
+const double messageMenuGap = 6;
+
+/// 计算消息操作菜单落点：
+/// - 点「…」按钮时以按钮矩形为锚，菜单右对齐并优先放在按钮上方；
+/// - 长按消息时以按压点为锚，菜单水平居中并优先放在手指上方；
+/// 空间不够时翻到下方，最后夹在安全边距内。
 RelativeRect placeMessageMenu({
   required Size overlaySize,
-  required Offset anchor,
+  Offset? anchor,
+  Rect? anchorRect,
   required int itemCount,
   double width = messageMenuWidth,
   double margin = 8,
 }) {
   final height = messageMenuHeight(itemCount);
-  var left = anchor.dx;
-  var top = anchor.dy;
-  if (left + width > overlaySize.width - margin) {
-    left = anchor.dx - width;
+  double left;
+  double top;
+  if (anchorRect != null) {
+    left = anchorRect.right - width;
+    if (anchorRect.top - height - messageMenuGap >= margin) {
+      top = anchorRect.top - height - messageMenuGap;
+    } else {
+      top = anchorRect.bottom + messageMenuGap;
+    }
+  } else {
+    final point =
+        anchor ?? Offset(overlaySize.width / 2, overlaySize.height / 2);
+    left = point.dx - width / 2;
+    if (point.dy - height - messageMenuGap - margin >= margin) {
+      top = point.dy - height - messageMenuGap - margin;
+    } else {
+      top = point.dy + messageMenuGap + margin;
+    }
   }
   final maxLeft = math.max(margin, overlaySize.width - width - margin);
   left = left.clamp(margin, maxLeft).toDouble();
-  if (top + height > overlaySize.height - margin) {
-    top = anchor.dy - height;
-  }
   final maxTop = math.max(margin, overlaySize.height - height - margin);
   top = top.clamp(margin, maxTop).toDouble();
   return RelativeRect.fromLTRB(
@@ -148,6 +166,9 @@ class _ChatViewState extends State<ChatView> {
   int _lastCount = -1;
   bool _focusScrolled = false;
   bool _sending = false;
+  bool _sendingMedia = false;
+  bool _messageMenuOpen = false;
+  Offset? _longPressGlobal;
   bool _showJumpToLatest = false;
   bool _hasNewBelow = false;
   TgMessage? _replyTarget;
@@ -362,8 +383,15 @@ class _ChatViewState extends State<ChatView> {
         : widget.account.senderNameOf(replied);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onLongPressStart: (details) =>
-          _showMessageMenu(m, globalPosition: details.globalPosition),
+      onLongPressStart: (details) {
+        _longPressGlobal = details.globalPosition;
+      },
+      onLongPressEnd: (_) {
+        final pos = _longPressGlobal;
+        _longPressGlobal = null;
+        if (pos != null) _showMessageMenu(m, globalPosition: pos);
+      },
+      onLongPressCancel: () => _longPressGlobal = null,
       child: _MessageBubble(
         key: ValueKey(m.id),
         message: m,
@@ -378,7 +406,9 @@ class _ChatViewState extends State<ChatView> {
         replyAuthor: repliedName,
         onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
         translationOnly: widget.state.translationDisplay == 'translation',
-        translationRevealedOriginal: _revealedTranslationOriginal.contains(m.id),
+        translationRevealedOriginal: _revealedTranslationOriginal.contains(
+          m.id,
+        ),
         onToggleTranslationOriginal: () {
           setState(() {
             if (!_revealedTranslationOriginal.remove(m.id)) {
@@ -411,8 +441,9 @@ class _ChatViewState extends State<ChatView> {
           if (target != null && target.isNotEmpty) {
             openVideoWithSystem(target);
           } else if (m.videoError != null) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text('视频加载失败：${m.videoError}')));
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('视频加载失败：${m.videoError}')));
           }
         },
         onRetrySticker: () {
@@ -428,8 +459,7 @@ class _ChatViewState extends State<ChatView> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  String _errorText(Object e) =>
-      e.toString().replaceFirst('Exception: ', '');
+  String _errorText(Object e) => e.toString().replaceFirst('Exception: ', '');
 
   void _startReply(TgMessage m) {
     setState(() {
@@ -445,7 +475,9 @@ class _ChatViewState extends State<ChatView> {
       _editTarget = m;
     });
     _inputCtrl.text = m.text;
-    _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
+    _inputCtrl.selection = TextSelection.collapsed(
+      offset: _inputCtrl.text.length,
+    );
     _inputFocus.requestFocus();
   }
 
@@ -463,7 +495,7 @@ class _ChatViewState extends State<ChatView> {
 
   Future<void> _copyMessage(TgMessage m) async {
     await Clipboard.setData(ClipboardData(text: m.actionPreview));
-    _toast('已复制消息');
+    _toast('已复制全文');
   }
 
   Future<void> _confirmDelete(TgMessage m) async {
@@ -520,15 +552,45 @@ class _ChatViewState extends State<ChatView> {
 
   Future<void> _togglePin(TgMessage m) async {
     try {
-      await widget.account.pinMessage(
-        widget.chatId,
-        m.id,
-        pin: !m.isPinned,
-      );
+      await widget.account.pinMessage(widget.chatId, m.id, pin: !m.isPinned);
       _toast(m.isPinned ? '已置顶' : '已取消置顶');
     } catch (e) {
       _toast('置顶失败：${_errorText(e)}');
     }
+  }
+
+  Future<void> _showTextSelectionDialog(TgMessage m) async {
+    final text = m.translatableText.trim();
+    if (text.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('选择文字'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460, maxHeight: 380),
+          child: SingleChildScrollView(
+            child: SelectableText(
+              text,
+              style: const TextStyle(fontSize: 15, height: 1.5),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: text));
+              if (ctx.mounted) Navigator.of(ctx).pop();
+              if (mounted) _toast('已复制全文');
+            },
+            child: const Text('复制全文'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('完成'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showMessageMenu(
@@ -536,26 +598,31 @@ class _ChatViewState extends State<ChatView> {
     Offset? globalPosition,
     BuildContext? anchorContext,
   }) async {
+    if (_messageMenuOpen) return;
+    _messageMenuOpen = true;
+    // 弹出菜单前收起输入法，避免键盘和菜单一起出现。
+    FocusScope.of(context).unfocus();
     final scheme = Theme.of(context).colorScheme;
     final overlayState = Overlay.of(context);
     final overlayBox = overlayState.context.findRenderObject() as RenderBox?;
     final overlaySize = overlayBox?.size ?? MediaQuery.sizeOf(context);
-    Offset anchor;
+    Offset? anchor;
+    Rect? anchorRect;
     if (anchorContext != null) {
       final box = anchorContext.findRenderObject() as RenderBox?;
       if (box != null && box.hasSize) {
-        final center = box.localToGlobal(box.size.center(Offset.zero));
-        anchor = overlayBox?.globalToLocal(center) ?? center;
-      } else {
-        anchor = Offset(overlaySize.width / 2, overlaySize.height / 2);
+        final topLeft = box.localToGlobal(Offset.zero);
+        final overlayTopLeft = overlayBox?.globalToLocal(topLeft) ?? topLeft;
+        anchorRect = overlayTopLeft & box.size;
       }
     } else if (globalPosition != null) {
       anchor = overlayBox?.globalToLocal(globalPosition) ?? globalPosition;
-    } else {
-      anchor = Offset(overlaySize.width / 2, overlaySize.height / 2);
     }
+    final messageText = m.translatableText.trim();
     final entries = <(String, String, IconData, bool)>[
-      ('copy', '复制文本', Icons.copy_rounded, false),
+      ('copy', '复制全文', Icons.copy_rounded, false),
+      if (messageText.isNotEmpty)
+        ('select', '选择文字', Icons.text_fields_rounded, false),
       ('reply', '回复', Icons.reply_rounded, false),
       if (m.canEditText) ('edit', '编辑', Icons.edit_rounded, false),
       ('forward', '转发', Icons.forward_rounded, false),
@@ -567,52 +634,61 @@ class _ChatViewState extends State<ChatView> {
       ),
       ('delete', '删除', Icons.delete_outline_rounded, true),
     ];
-    final action = await showMenu<String>(
-      context: context,
-      position: placeMessageMenu(
-        overlaySize: overlaySize,
-        anchor: anchor,
-        itemCount: entries.length,
-      ),
-      color: scheme.surfaceContainerHigh,
-      surfaceTintColor: Colors.transparent,
-      elevation: 8,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      constraints: const BoxConstraints(
-        minWidth: messageMenuWidth,
-        maxWidth: messageMenuWidth,
-      ),
-      items: [
-        for (final item in entries)
-          PopupMenuItem<String>(
-            value: item.$1,
-            height: messageMenuItemHeight,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Row(
-              children: [
-                Icon(
-                  item.$3,
-                  size: 20,
-                  color: item.$4 ? scheme.error : scheme.primary,
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  item.$2,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w600,
-                    color: item.$4 ? scheme.error : scheme.onSurface,
+    String? action;
+    try {
+      action = await showMenu<String>(
+        context: context,
+        position: placeMessageMenu(
+          overlaySize: overlaySize,
+          anchor: anchor,
+          anchorRect: anchorRect,
+          itemCount: entries.length,
+        ),
+        color: scheme.surfaceContainerHigh,
+        surfaceTintColor: Colors.transparent,
+        elevation: 8,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        constraints: const BoxConstraints(
+          minWidth: messageMenuWidth,
+          maxWidth: messageMenuWidth,
+        ),
+        items: [
+          for (final item in entries)
+            PopupMenuItem<String>(
+              value: item.$1,
+              height: messageMenuItemHeight,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                children: [
+                  Icon(
+                    item.$3,
+                    size: 20,
+                    color: item.$4 ? scheme.error : scheme.primary,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  Text(
+                    item.$2,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      color: item.$4 ? scheme.error : scheme.onSurface,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-      ],
-    );
+        ],
+      );
+    } finally {
+      _messageMenuOpen = false;
+    }
     if (action == null || !mounted) return;
     switch (action) {
       case 'copy':
         await _copyMessage(m);
+        break;
+      case 'select':
+        await _showTextSelectionDialog(m);
         break;
       case 'reply':
         _startReply(m);
@@ -635,7 +711,7 @@ class _ChatViewState extends State<ChatView> {
   Future<void> _send({String? translatedText}) async {
     final original = _inputCtrl.text;
     final source = (translatedText ?? original).trim();
-    if (source.isEmpty || _sending) return;
+    if (source.isEmpty || _sending || _sendingMedia) return;
     final editing = _editTarget;
     final replying = _replyTarget;
     setState(() => _sending = true);
@@ -701,6 +777,62 @@ class _ChatViewState extends State<ChatView> {
         setState(() => _sending = false);
         _inputFocus.requestFocus();
       }
+    }
+  }
+
+  Future<void> _pickAndSendMedia({required bool imagesOnly}) async {
+    if (_sending || _sendingMedia) return;
+    final replying = _replyTarget;
+    PickedLocalFile? file;
+    try {
+      file = await pickLocalFile(imagesOnly: imagesOnly);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '无法选择文件：${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (file == null || !mounted) return;
+    final original = _inputCtrl.text;
+    final caption = original.trim();
+    setState(() => _sendingMedia = true);
+    if (caption.isNotEmpty) _inputCtrl.clear();
+    try {
+      await widget.account.sendLocalMedia(
+        widget.chatId,
+        file,
+        asPhoto: imagesOnly,
+        caption: caption,
+        replyToMessageId: replying?.id,
+      );
+      if (mounted) {
+        setState(() => _replyTarget = null);
+        _scrollToBottom(animate: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        if (caption.isNotEmpty) {
+          _inputCtrl.text = original;
+          _inputCtrl.selection = TextSelection.collapsed(
+            offset: _inputCtrl.text.length,
+          );
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${imagesOnly ? '发送图片' : '发送文件'}失败：${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingMedia = false);
     }
   }
 
@@ -1001,10 +1133,48 @@ class _ChatViewState extends State<ChatView> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
+                  if (_editTarget == null)
+                    PopupMenuButton<bool>(
+                      key: const ValueKey('chat-attach-button'),
+                      tooltip: '发送图片或文件',
+                      enabled: !_sending && !_sendingMedia,
+                      onSelected: (imagesOnly) =>
+                          _pickAndSendMedia(imagesOnly: imagesOnly),
+                      icon: _sendingMedia
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.attach_file_rounded, size: 22),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem<bool>(
+                          value: true,
+                          child: Row(
+                            children: [
+                              Icon(Icons.image_outlined, size: 20),
+                              SizedBox(width: 10),
+                              Text('发送图片'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem<bool>(
+                          value: false,
+                          child: Row(
+                            children: [
+                              Icon(Icons.attach_file_rounded, size: 20),
+                              SizedBox(width: 10),
+                              Text('发送文件'),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   Expanded(
                     child: TextField(
                       controller: _inputCtrl,
                       focusNode: _inputFocus,
+                      enabled: !_sendingMedia,
                       minLines: 1,
                       maxLines: 4,
                       textInputAction: TextInputAction.send,
@@ -1021,7 +1191,9 @@ class _ChatViewState extends State<ChatView> {
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: '翻译输入内容',
-                    onPressed: _sending ? null : _translateDraft,
+                    onPressed: (_sending || _sendingMedia)
+                        ? null
+                        : _translateDraft,
                     icon: const Icon(Icons.translate_rounded, size: 20),
                   ),
                   const SizedBox(width: 2),
@@ -1030,7 +1202,7 @@ class _ChatViewState extends State<ChatView> {
                         ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
                         : (_editTarget != null ? '保存' : '发送'),
                     child: FilledButton(
-                      onPressed: _sending ? null : _send,
+                      onPressed: (_sending || _sendingMedia) ? null : _send,
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(52, 48),
                         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -1555,7 +1727,10 @@ class _MessageBubble extends StatelessWidget {
         message.audioPath.isNotEmpty && File(message.audioPath).existsSync();
     final dur = formatDuration(message.audioDuration);
     final size = _formatBytes(message.audioSize);
-    final meta = [if (dur.isNotEmpty) dur, if (size.isNotEmpty) size].join(' · ');
+    final meta = [
+      if (dur.isNotEmpty) dur,
+      if (size.isNotEmpty) size,
+    ].join(' · ');
     final performer = message.audioPerformer.trim();
     final String status;
     if (message.audioLoading) {
@@ -1585,7 +1760,11 @@ class _MessageBubble extends StatelessWidget {
               color: scheme.primary.withValues(alpha: 0.16),
               shape: BoxShape.circle,
             ),
-            child: Icon(Icons.music_note_rounded, size: 21, color: scheme.primary),
+            child: Icon(
+              Icons.music_note_rounded,
+              size: 21,
+              color: scheme.primary,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -2117,7 +2296,9 @@ class _MessageBubble extends StatelessWidget {
                             child: Icon(
                               Icons.more_horiz_rounded,
                               size: 15,
-                              color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.8,
+                              ),
                             ),
                           ),
                         ),
