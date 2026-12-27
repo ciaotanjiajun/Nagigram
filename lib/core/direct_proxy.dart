@@ -132,10 +132,35 @@ class DirectConnectController extends ChangeNotifier {
   final AppState _state;
 
   /// 公开、自动更新、经真实连接验证的 MTProxy 列表（纯文本，每行一个 tg:// 或 t.me 链接）。
+  /// 同时包含 GitHub raw 与国内网络更容易直连的镜像；全部并发拉取，谁先可用就用谁。
   static const List<String> sources = [
     'https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/top100.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/faketls/tg.txt',
     'https://raw.githubusercontent.com/SoliSpirit/mtproto/master/verified.txt',
+    'https://cdn.jsdelivr.net/gh/0xRadikal/Free-Telegram-Proxy@main/top100.txt',
+    'https://fastly.jsdelivr.net/gh/0xRadikal/Free-Telegram-Proxy@main/top100.txt',
+    'https://gh-proxy.com/https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/top100.txt',
+  ];
+
+  /// 内置节点快照：当所有远端列表都拉不到时至少还有可测速的候选，
+  /// 避免无代理环境下卡在「公共列表获取失败」。
+  static const List<String> builtinSeedLinks = [
+    'tg://proxy?server=201.51.25.214&port=443&secret=eeaefff5eff19784d7ccdc3da4e3f746f572323438302e7275',
+    'tg://proxy?server=18.203.83.89&port=49006&secret=ee71930045b72061b0f735dd53cffa23637777772e706c61792e676f6f676c652e636f6d',
+    'tg://proxy?server=66.63.162.192&port=9443&secret=eeaf476670f9161514e051899e390297aa7777772e636c6f7564666c6172652e636f6d',
+    'tg://proxy?server=185.99.135.31&port=4430&secret=ee6f5287d83bff30ca701993886bb4acd67777772e636c6f7564666c6172652e636f6d',
+    'tg://proxy?server=85.17.89.193&port=443&secret=ee76f6583e6b509d946c56287a9ca59dc362726f7773696e672e79616e6465782e636f6d',
+    'tg://proxy?server=82.39.154.188&port=8880&secret=eef706629a776e7fda0a10e5cceaecb5007777772e676f6f676c652e636f6d',
+    'tg://proxy?server=37.114.37.93&port=443&secret=ee100bf723c989ac93cf96a44e108fe87e6769746875622e636f6d',
+    'tg://proxy?server=85.93.6.151&port=443&secret=eebaed438d54fe5055290134740fe38b467777772e6769746875622e636f6d',
+    'tg://proxy?server=proxy.zabuza.ir&port=443&secret=eefadf23ea243b00589feccf3b7f02b8bb7777772e636c6f7564666c6172652e636f6d',
+    'tg://proxy?server=190.2.144.63&port=443&secret=eea3c15217ac9f487f3a9c2a1cab661ebb7777772e676f6f676c652e636f6d',
+    'tg://proxy?server=51.158.213.119&port=443&secret=ee2a4905e52c0b5fa1b009ec835de0e9b6616d73322e746c67666173742e636f6d',
+    'tg://proxy?server=166.0.28.182&port=443&secret=ee91c2a0aabb2de7154e28b743607b92b074672e64616e766f726b2e7375',
+    'tg://proxy?server=104.250.239.16&port=12347&secret=ee0791ecfea02ec47e40f8d4583e4a7e767777772e6d6963726f736f66742e636f6d',
+    'tg://proxy?server=cdn.turboass.live&port=443&secret=ee51116f4018a2b3dfc9bda286c52afe9f656467652e747572626f6173732e6c697665',
+    'tg://proxy?server=194.110.210.199&port=8080&secret=eeeed33a330f3d6a581c33d41186dfc8667777772e676f6f676c652e636f6d',
+    'tg://proxy?server=198.44.56.46&port=443&secret=ee623145300dc62f48ed2f253070371de07777772e636c6f7564666c6172652e636f6d',
   ];
 
   /// 每批的候选节点数量（单批内并发测试）。
@@ -349,12 +374,26 @@ class DirectConnectController extends ChangeNotifier {
         for (final p in fetched) {
           if (!candidates.any((e) => e.key == p.key)) candidates.add(p);
         }
+        final seedOnly = candidates.isEmpty;
+        if (seedOnly) {
+          for (final link in builtinSeedLinks) {
+            final p = MtProxy.parseLink(link);
+            if (p != null && !candidates.any((e) => e.key == p.key)) {
+              candidates.add(p);
+            }
+          }
+        }
         if (candidates.isEmpty) {
           _finishStep(0, 'fail', '公共列表获取失败或为空');
           _fail('无法获取公共 MTProxy 节点列表，请检查网络，或填写自定义 MTProxy');
           return;
         }
-        _finishStep(0, 'ok', '共 ${candidates.length} 个节点，取前 ${math.min(candidates.length, _maxCandidates)} 个测速');
+        final first = math.min(candidates.length, _maxCandidates);
+        if (seedOnly) {
+          _finishStep(0, 'ok', '公共列表不可达，改用内置节点快照 ${candidates.length} 个，取前 $first 个测速');
+        } else {
+          _finishStep(0, 'ok', '共 ${candidates.length} 个节点，取前 $first 个测速');
+        }
       }
       if (token != _runToken) return;
 
@@ -475,8 +514,9 @@ class DirectConnectController extends ChangeNotifier {
 
   // ─────────────── 节点列表 ───────────────
 
-  Future<List<MtProxy>> _fetchCandidates() async {
-    final texts = await Future.wait(sources.map((u) => _httpGet(u).catchError((_) => '')));
+  /// 把若干份 MTProxy 文本解析成去重候选，FakeTLS 节点排在最前。
+  /// 独立成纯函数，方便对镜像文本与内置节点快照做单元测试。
+  static List<MtProxy> parseCandidates(Iterable<String> texts) {
     final out = <MtProxy>[];
     final seen = <String>{};
     for (final text in texts) {
@@ -487,23 +527,30 @@ class DirectConnectController extends ChangeNotifier {
         out.add(p);
       }
     }
-    // FakeTLS 节点优先（更难被识别阻断），其余保持原顺序
     final fake = out.where((p) => p.isFakeTls).toList();
     final other = out.where((p) => !p.isFakeTls).toList();
     return [...fake, ...other];
   }
 
+  /// 内置节点快照解析结果；所有远端列表都不可达时用它兜底。
+  static List<MtProxy> builtinSeeds() => parseCandidates([builtinSeedLinks.join('\n')]);
+
+  Future<List<MtProxy>> _fetchCandidates() async {
+    final texts = await Future.wait(sources.map((u) => _httpGet(u).catchError((_) => '')));
+    return parseCandidates(texts);
+  }
+
   Future<String> _httpGet(String url) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
-      final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 10));
+      final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 6));
       req.headers.set(HttpHeaders.userAgentHeader, 'Nagigram/${AppVersion.display}');
-      final res = await req.close().timeout(const Duration(seconds: 12));
+      final res = await req.close().timeout(const Duration(seconds: 7));
       if (res.statusCode != 200) {
         await res.drain<void>();
         throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
       }
-      return await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 12));
+      return await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 7));
     } finally {
       client.close(force: true);
     }

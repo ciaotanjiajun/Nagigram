@@ -58,7 +58,8 @@ class ChatsListHeader extends StatelessWidget {
             ),
             const Spacer(),
             if (!connected)
-              Flexible(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
                 child: Container(
                   key: const ValueKey('connection-status-pill'),
                   margin: const EdgeInsets.only(right: 4),

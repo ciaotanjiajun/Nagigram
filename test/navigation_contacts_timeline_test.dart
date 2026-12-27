@@ -191,6 +191,18 @@ void main() {
       expect(find.text('等待网络'), findsOneWidget);
     });
 
+    testWidgets('状态胶囊不占走标题行尾部空间，加号靠右', (tester) async {
+      await pumpHeader(tester, 'connectionStateConnecting');
+      final header = tester.getRect(find.byType(ChatsListHeader));
+      final button = tester.getRect(find.byType(IconButton));
+      expect(header.width, 360);
+      expect(button.right, closeTo(360 - 14, 0.01));
+      final pill = tester.getRect(
+        find.byKey(const ValueKey('connection-status-pill')),
+      );
+      expect(button.left - pill.right, lessThanOrEqualTo(4));
+    });
+
     testWidgets('已连接与同步中不显示状态胶囊', (tester) async {
       await pumpHeader(tester, 'connectionStateReady');
       expect(
