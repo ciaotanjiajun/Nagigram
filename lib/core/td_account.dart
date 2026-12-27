@@ -415,6 +415,30 @@ class TdAccount extends ChangeNotifier {
           }
         }
         break;
+      case 'updateMessageEdited':
+        final chatId = _int(d['chat_id']);
+        final msgId = _int(d['message_id']);
+        final list = messages[chatId];
+        if (list != null) {
+          final i = list.indexWhere((x) => x.id == msgId);
+          if (i >= 0) {
+            list[i].editDate = _int(d['edit_date']);
+            notifyListeners();
+          }
+        }
+        break;
+      case 'updateMessageIsPinned':
+        final chatId = _int(d['chat_id']);
+        final msgId = _int(d['message_id']);
+        final list = messages[chatId];
+        if (list != null) {
+          final i = list.indexWhere((x) => x.id == msgId);
+          if (i >= 0) {
+            list[i].isPinned = d['is_pinned'] == true;
+            notifyListeners();
+          }
+        }
+        break;
       case 'updateDeleteMessages':
         final chatId = _int(d['chat_id']);
         final ids = d['message_ids'];
@@ -486,10 +510,20 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// wait_email 阶段是否已经提交邮箱、正在等待邮箱验证码。
+  bool emailCodeSent = false;
+
+  /// 邮箱验证码的目标邮箱模式与位数（由 TDLib 下发）。
+  String emailPattern = '';
+  int emailCodeLength = 0;
+
   void _applyAuthState(Map<String, dynamic> state) {
     final t = (state['@type'] as String?) ?? '';
     codeInfo = null;
     passwordHint = null;
+    emailCodeSent = false;
+    emailPattern = '';
+    emailCodeLength = 0;
     switch (t) {
       case 'authorizationStateWaitTdlibParameters':
         authState = 'wait_tdlib';
@@ -517,8 +551,19 @@ class TdAccount extends ChangeNotifier {
         );
         break;
       case 'authorizationStateWaitEmailAddress':
+        authState = 'wait_email';
+        emailCodeSent = false;
+        break;
       case 'authorizationStateWaitEmailCode':
         authState = 'wait_email';
+        emailCodeSent = true;
+        final info = state['code_info'];
+        if (info is Map) {
+          emailPattern = ((info['email_address_pattern'] as String?) ?? '').trim();
+          if (info['length'] is num) {
+            emailCodeLength = (info['length'] as num).toInt();
+          }
+        }
         break;
       case 'authorizationStateWaitRegistration':
         authState = 'wait_registration';
@@ -630,6 +675,32 @@ class TdAccount extends ChangeNotifier {
 
   Future<void> checkPassword(String password) async {
     await invokeChecked('checkAuthenticationPassword', {'password': password});
+  }
+
+  /// 邮箱登录第一步：提交邮箱地址，TDLib 随后进入 wait_email 验证码阶段。
+  Future<void> setEmail(String email) async {
+    final trimmed = email.trim();
+    if (trimmed.isEmpty) throw Exception('请输入邮箱地址');
+    emailCodeSent = true;
+    notifyListeners();
+    try {
+      await invokeChecked('setAuthenticationEmailAddress', {
+        'email_address': trimmed,
+      });
+    } catch (_) {
+      emailCodeSent = false;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 邮箱登录第二步：提交邮箱收到的验证码。
+  Future<void> checkEmailCode(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) throw Exception('请输入邮箱验证码');
+    await invokeChecked('checkAuthenticationEmailCode', {
+      'code': {'@type': 'emailAddressAuthenticationCode', 'code': trimmed},
+    });
   }
 
   /// 演示模式扫码页展示的二维码内容（真实模式由 TDLib 下发 tg://login?token=...）
@@ -2370,34 +2441,64 @@ class TdAccount extends ChangeNotifier {
     );
   }
 
-  Future<void> sendText(int chatId, String text) async {
+  int _nextDemoMessageId(int chatId) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    var maxId = 0;
+    for (final m in messages[chatId] ?? const <TgMessage>[]) {
+      if (m.id > maxId) maxId = m.id;
+    }
+    return maxId >= now ? maxId + 1 : now;
+  }
+
+  Future<void> sendText(
+    int chatId,
+    String text, {
+    int? replyToMessageId,
+  }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
+    final replyId = replyToMessageId ?? 0;
     if (demo) {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final m = TgMessage(
-        id: now,
+        id: _nextDemoMessageId(chatId),
         chatId: chatId,
         isOutgoing: true,
         date: now,
         text: trimmed,
+        replyToMessageId: replyId > 0 ? replyId : 0,
       );
       messages.putIfAbsent(chatId, () => []).add(m);
       final c = chats[chatId];
       if (c != null) {
         c.lastText = trimmed;
         c.lastDate = now;
+        c.lastMessageId = m.id;
       }
       notifyListeners();
       return;
     }
-    final resp = await invokeChecked('sendMessage', {
+    final payload = <String, dynamic>{
       'chat_id': chatId,
       'input_message_content': {
         '@type': 'inputMessageText',
         'text': {'@type': 'formattedText', 'text': trimmed, 'entities': []},
       },
-    }, const Duration(seconds: 25));
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    final resp = await invokeChecked(
+      'sendMessage',
+      payload,
+      const Duration(seconds: 25),
+    );
     if (resp['@type'] == 'message') {
       final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
       _upsertMessage(m);
@@ -2405,7 +2506,211 @@ class TdAccount extends ChangeNotifier {
       if (c != null) {
         c.lastText = m.text;
         c.lastDate = m.date;
+        c.lastMessageId = m.id;
       }
+      notifyListeners();
+    }
+  }
+
+  /// 编辑自己发送的文本消息。
+  Future<void> editText(int chatId, int messageId, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    if (demo) {
+      final list = messages[chatId];
+      final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
+      if (list != null && i >= 0) {
+        final m = list[i];
+        m.text = trimmed;
+        m.caption = trimmed;
+        m.translation = null;
+        m.translationLinks = const [];
+        m.translationError = null;
+        m.editDate = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        notifyListeners();
+      }
+      return;
+    }
+    final resp = await invokeChecked('editMessageText', {
+      'chat_id': chatId,
+      'message_id': messageId,
+      'reply_markup': null,
+      'input_message_content': {
+        '@type': 'inputMessageText',
+        'text': {'@type': 'formattedText', 'text': trimmed, 'entities': []},
+      },
+    }, const Duration(seconds: 25));
+    if (resp['@type'] == 'message') {
+      _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(resp)));
+      notifyListeners();
+    } else {
+      final list = messages[chatId];
+      final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
+      if (list != null && i >= 0) {
+        list[i].text = trimmed;
+        list[i].caption = trimmed;
+        list[i].editDate = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 删除消息；自己的消息优先尝试对所有人撤回，失败时退回仅本地删除。
+  Future<void> deleteMessage(int chatId, int messageId) async {
+    if (demo) {
+      final list = messages[chatId];
+      if (list != null) {
+        list.removeWhere((m) => m.id == messageId);
+        notifyListeners();
+      }
+      return;
+    }
+    final mine = messages[chatId]?.any(
+          (m) => m.id == messageId && m.isOutgoing,
+        ) ??
+        false;
+    try {
+      await invokeChecked('deleteMessages', {
+        'chat_id': chatId,
+        'message_ids': [messageId],
+        'revoke': mine,
+      }, const Duration(seconds: 25));
+    } catch (_) {
+      if (!mine) rethrow;
+      await invokeChecked('deleteMessages', {
+        'chat_id': chatId,
+        'message_ids': [messageId],
+        'revoke': false,
+      }, const Duration(seconds: 25));
+    }
+    messages[chatId]?.removeWhere((m) => m.id == messageId);
+    notifyListeners();
+  }
+
+  /// 转发消息到另一个会话。
+  Future<void> forwardMessage({
+    required int fromChatId,
+    required int messageId,
+    required int toChatId,
+  }) async {
+    if (demo) {
+      final list = messages[fromChatId] ?? const <TgMessage>[];
+      final i = list.indexWhere((m) => m.id == messageId);
+      if (i < 0) return;
+      final src = list[i];
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final copy = TgMessage(
+        id: _nextDemoMessageId(toChatId),
+        chatId: toChatId,
+        isOutgoing: true,
+        date: now,
+        text: src.text,
+        caption: src.caption,
+        textLinks: src.textLinks,
+        captionLinks: src.captionLinks,
+        webPageUrl: src.webPageUrl,
+        webPageDisplayUrl: src.webPageDisplayUrl,
+        webPageTitle: src.webPageTitle,
+        webPageDescription: src.webPageDescription,
+        webPageSiteName: src.webPageSiteName,
+        isPhoto: src.isPhoto,
+        photoFileId: src.photoFileId,
+        photoPath: src.photoPath,
+        isDocument: src.isDocument,
+        docFileId: src.docFileId,
+        docName: src.docName,
+        docSize: src.docSize,
+        docPath: src.docPath,
+        isVoice: src.isVoice,
+        voiceFileId: src.voiceFileId,
+        voiceDuration: src.voiceDuration,
+        voiceSize: src.voiceSize,
+        voicePath: src.voicePath,
+        isVideo: src.isVideo,
+        videoFileId: src.videoFileId,
+        videoName: src.videoName,
+        videoSize: src.videoSize,
+        videoDuration: src.videoDuration,
+        videoPath: src.videoPath,
+        videoThumbFileId: src.videoThumbFileId,
+        videoThumbPath: src.videoThumbPath,
+        isSticker: src.isSticker,
+        stickerFileId: src.stickerFileId,
+        stickerEmoji: src.stickerEmoji,
+        stickerPath: src.stickerPath,
+      );
+      messages.putIfAbsent(toChatId, () => []).add(copy);
+      final target = chats[toChatId];
+      if (target != null) {
+        target.lastText = copy.text;
+        target.lastDate = now;
+        target.lastMessageId = copy.id;
+      }
+      notifyListeners();
+      return;
+    }
+    final resp = await invokeChecked('forwardMessages', {
+      'chat_id': toChatId,
+      'from_chat_id': fromChatId,
+      'message_ids': [messageId],
+      'options': null,
+      'send_copy': false,
+      'remove_caption': false,
+    }, const Duration(seconds: 25));
+    final batch = resp['messages'];
+    if (batch is List) {
+      for (final raw in batch) {
+        if (raw is Map) {
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          _upsertMessage(m);
+        }
+      }
+      final target = chats[toChatId];
+      if (target != null && batch.isNotEmpty) {
+        final raw = batch.last;
+        if (raw is Map) {
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          target.lastText = m.text;
+          target.lastDate = m.date;
+          target.lastMessageId = m.id;
+        }
+      }
+      notifyListeners();
+    }
+  }
+
+  /// 置顶或取消置顶会话内的一条消息。
+  Future<void> pinMessage(
+    int chatId,
+    int messageId, {
+    bool pin = true,
+  }) async {
+    if (demo) {
+      final list = messages[chatId];
+      final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
+      if (list != null && i >= 0) {
+        list[i].isPinned = pin;
+        notifyListeners();
+      }
+      return;
+    }
+    if (pin) {
+      await invokeChecked('pinChatMessage', {
+        'chat_id': chatId,
+        'message_id': messageId,
+        'disable_notification': true,
+        'only_for_self': true,
+      }, const Duration(seconds: 20));
+    } else {
+      await invokeChecked('unpinChatMessage', {
+        'chat_id': chatId,
+        'message_id': messageId,
+      }, const Duration(seconds: 20));
+    }
+    final list = messages[chatId];
+    final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
+    if (list != null && i >= 0) {
+      list[i].isPinned = pin;
       notifyListeners();
     }
   }

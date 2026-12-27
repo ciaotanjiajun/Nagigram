@@ -200,6 +200,9 @@ class TgMessage {
     this.stickerPath = '',
     this.pending = false,
     this.failed = false,
+    this.replyToMessageId = 0,
+    this.editDate = 0,
+    this.isPinned = false,
   });
 
   int id;
@@ -209,6 +212,17 @@ class TgMessage {
   String text;
   bool pending;
   bool failed;
+
+  /// 回复的目标消息 id；0 表示不是回复消息。
+  int replyToMessageId;
+
+  /// 最后编辑时间（Unix 秒）；0 表示未编辑。
+  int editDate;
+
+  /// 是否已置顶。
+  bool isPinned;
+
+  bool get isEdited => editDate > 0;
 
   /// 图片/文件消息的说明文字；文本消息等于正文
   String caption;
@@ -316,6 +330,22 @@ class TgMessage {
   /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
   String get translatableText =>
       (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
+
+  /// 是否支持直接编辑正文：仅自己发送的普通文本消息。
+  bool get canEditText =>
+      isOutgoing && !isPhoto && !isDocument && !isVoice && !isVideo && !isSticker && text.trim().isNotEmpty;
+
+  /// 消息菜单与回复引用里使用的简短预览。
+  String get actionPreview {
+    final body = translatableText.trim();
+    if (body.isNotEmpty) return body;
+    if (isPhoto) return '[图片]';
+    if (isVideo) return '[视频]';
+    if (isVoice) return '[语音]';
+    if (isDocument) return '[文件]';
+    if (isSticker) return '[贴纸]';
+    return '[消息]';
+  }
 
   /// 从消息内容读取 TDLib `link_preview`（兼容旧 `web_page`）链接预览字段；没有预览时清空旧值。
   void applyWebPageFromContent(Map<String, dynamic>? content) {
@@ -556,6 +586,14 @@ class TgMessage {
       if (stickerFileId <= 0) isSticker = false;
     }
 
+    var replyToMessageId = 0;
+    final replyTo = raw['reply_to'];
+    if (replyTo is Map && replyTo['@type'] == 'messageReplyToMessage') {
+      replyToMessageId = (replyTo['message_id'] is num)
+          ? (replyTo['message_id'] as num).toInt()
+          : 0;
+    }
+
     return TgMessage(
       id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
       chatId: (raw['chat_id'] is num) ? (raw['chat_id'] as num).toInt() : 0,
@@ -602,6 +640,9 @@ class TgMessage {
       failed:
           raw['sending_state'] is Map &&
           (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
+      replyToMessageId: replyToMessageId,
+      editDate: (raw['edit_date'] is num) ? (raw['edit_date'] as num).toInt() : 0,
+      isPinned: raw['is_pinned'] == true,
     );
   }
 }

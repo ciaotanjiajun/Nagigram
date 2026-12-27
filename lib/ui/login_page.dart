@@ -19,6 +19,8 @@ class _LoginPageState extends State<LoginPage> {
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _codeCtrl;
   late final TextEditingController _passwordCtrl;
+  late final TextEditingController _emailCtrl;
+  late final TextEditingController _emailCodeCtrl;
 
   bool _busy = false;
   String? _formError;
@@ -36,6 +38,8 @@ class _LoginPageState extends State<LoginPage> {
     _phoneCtrl = TextEditingController(text: widget.state.phoneFor(widget.state.account?.key ?? widget.state.activeKey));
     _codeCtrl = TextEditingController();
     _passwordCtrl = TextEditingController();
+    _emailCtrl = TextEditingController();
+    _emailCodeCtrl = TextEditingController();
   }
 
   @override
@@ -43,26 +47,30 @@ class _LoginPageState extends State<LoginPage> {
     _phoneCtrl.dispose();
     _codeCtrl.dispose();
     _passwordCtrl.dispose();
+    _emailCtrl.dispose();
+    _emailCodeCtrl.dispose();
     super.dispose();
   }
 
   String _step(TdAccount? acc) {
     if (acc == null) return 'loading';
+    // 无论是否曾进入扫码模式，只要 TDLib 已推进到验证码 / 密码 / 邮箱阶段，
+    // 就必须展示对应表单，不能被 qrMode 拦在扫码页。
+    if (acc.authState == 'wait_email') {
+      return acc.emailCodeSent ? 'email_code' : 'email_address';
+    }
+    if (acc.authState == 'wait_code') return 'code';
+    if (acc.authState == 'wait_password') return 'password';
     if (acc.qrMode) return _phoneChosen ? 'phone' : 'qr';
     switch (acc.authState) {
       case 'wait_phone':
         return 'phone';
-      case 'wait_code':
-        return 'code';
-      case 'wait_password':
-        return 'password';
       case 'error':
         return 'error';
       case 'closed':
       case 'logging_out':
       case 'closing':
         return 'closed';
-      case 'wait_email':
       case 'wait_other':
       case 'wait_registration':
         return 'unsupported';
@@ -127,6 +135,28 @@ class _LoginPageState extends State<LoginPage> {
     final acc = widget.state.account;
     if (acc == null) return;
     await _run(() => acc.checkPassword(pw));
+  }
+
+  Future<void> _submitEmail() async {
+    final email = _emailCtrl.text.trim();
+    if (!email.contains('@') || !email.contains('.')) {
+      setState(() => _formError = '请输入有效邮箱，例如 name@example.com');
+      return;
+    }
+    final acc = widget.state.account;
+    if (acc == null) return;
+    await _run(() => acc.setEmail(email));
+  }
+
+  Future<void> _submitEmailCode() async {
+    final code = _emailCodeCtrl.text.trim();
+    if (code.isEmpty) {
+      setState(() => _formError = '请输入邮箱验证码');
+      return;
+    }
+    final acc = widget.state.account;
+    if (acc == null) return;
+    await _run(() => acc.checkEmailCode(code));
   }
 
   Future<void> _switchToQr() async {
@@ -369,6 +399,89 @@ class _LoginPageState extends State<LoginPage> {
           ),
         ];
 
+      case 'email_address':
+        return [
+          title('邮箱验证'),
+          desc('该账号登录需要先验证邮箱，请输入可接收验证码的邮箱地址。'),
+          TextField(
+            controller: _emailCtrl,
+            autofocus: true,
+            keyboardType: TextInputType.emailAddress,
+            decoration: const InputDecoration(
+              labelText: '邮箱地址',
+              hintText: 'name@example.com',
+              prefixIcon: Icon(Icons.mail_outline_rounded),
+            ),
+            onSubmitted: (_) => _submitEmail(),
+          ),
+          if (errText != null) errorBox(errText),
+          const SizedBox(height: 20),
+          busyButton('发送验证码', _submitEmail),
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () {
+                    _phoneChosen = true;
+                    state.restartAccount();
+                  },
+            child: const Text('返回手机号登录'),
+          ),
+        ];
+
+      case 'email_code':
+        final pattern = acc?.emailPattern ?? '';
+        final length = acc?.emailCodeLength ?? 0;
+        return [
+          title('邮箱验证码'),
+          desc(
+            '验证码已发送到 ${pattern.isEmpty ? '你的邮箱' : pattern}。'
+            '${length > 0 ? '验证码共 $length 位，' : ''}请查收并输入。',
+          ),
+          TextField(
+            controller: _emailCodeCtrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: '邮箱验证码',
+              hintText: '请输入邮箱收到的验证码',
+              prefixIcon: Icon(Icons.mark_email_read_outlined),
+            ),
+            onSubmitted: (_) => _submitEmailCode(),
+          ),
+          if (errText != null) errorBox(errText),
+          const SizedBox(height: 20),
+          busyButton('验证并登录', _submitEmailCode),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                          await acc!.resendCode();
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('已请求重新发送验证码')),
+                            );
+                          }
+                        }),
+                child: const Text('重新发送验证码'),
+              ),
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () {
+                        _phoneChosen = true;
+                        state.restartAccount();
+                      },
+                child: const Text('返回手机号登录'),
+              ),
+            ],
+          ),
+        ];
+
       case 'qr':
         final link = acc?.qrLink ?? '';
         final ready = link.isNotEmpty;
@@ -442,11 +555,9 @@ class _LoginPageState extends State<LoginPage> {
         ];
 
       case 'unsupported':
-        final text = acc?.authState == 'wait_email'
-            ? '该账号要求邮箱验证，当前 MVP 暂未实现邮箱验证流程。'
-            : acc?.authState == 'wait_registration'
-                ? '该手机号尚未注册 Telegram，当前 MVP 不提供注册流程。'
-                : '该账号需要在已登录设备上确认登录，当前 MVP 暂不支持其他设备确认。';
+        final text = acc?.authState == 'wait_registration'
+            ? '该手机号尚未注册 Telegram，当前 MVP 不提供注册流程。'
+            : '该账号需要在已登录设备上确认登录，当前 MVP 暂不支持其他设备确认。';
         return [
           title('需要额外验证'),
           desc(text),

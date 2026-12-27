@@ -92,6 +92,8 @@ class _ChatViewState extends State<ChatView> {
   int _lastCount = -1;
   bool _focusScrolled = false;
   bool _sending = false;
+  TgMessage? _replyTarget;
+  TgMessage? _editTarget;
 
   /// 记住每个会话离开前的滚动位置，站内链接跳转后返回能回到原来的消息页面。
   static final Map<int, double> _scrollMemory = <int, double>{};
@@ -243,59 +245,294 @@ class _ChatViewState extends State<ChatView> {
   Widget _buildBubble(TgMessage m) {
     final chat = widget.account.chats[widget.chatId];
     final showSender = chat?.isGroup == true && !m.isOutgoing;
-    return _MessageBubble(
-      key: ValueKey(m.id),
-      message: m,
-      state: widget.state,
-      targetLangLabel: '目标语言',
-      showSender: showSender,
-      senderName: showSender ? widget.account.senderNameOf(m) : '',
-      senderAvatarPath: showSender ? widget.account.senderAvatarOf(m) : '',
-      translationOnly: widget.state.translationDisplay == 'translation',
-      translationRevealedOriginal: _revealedTranslationOriginal.contains(m.id),
-      onToggleTranslationOriginal: () {
-        setState(() {
-          if (!_revealedTranslationOriginal.remove(m.id)) {
-            _revealedTranslationOriginal.add(m.id);
-          }
-        });
-      },
-      onTranslate: () => _translate(m),
-      onReveal: () => setState(() => m.revealed = true),
-      onRetryPhoto: () {
-        m.photoError = null;
-        widget.account.downloadPhoto(m);
-      },
-      onDownloadDocument: () {
-        m.docError = null;
-        widget.account.downloadDocument(m);
-      },
-      onDownloadVoice: () {
-        m.voiceError = null;
-        widget.account.downloadVoice(m);
-      },
-      onDownloadVideo: () async {
-        m.videoError = null;
-        final target = await widget.account.prepareVideoPlayback(m);
-        if (!mounted) return;
-        if (target != null && target.isNotEmpty) {
-          openVideoWithSystem(target);
-        } else if (m.videoError != null) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('视频加载失败：${m.videoError}')));
+    TgMessage? replied;
+    if (m.replyToMessageId > 0) {
+      for (final item in widget.account.messagesOf(widget.chatId)) {
+        if (item.id == m.replyToMessageId) {
+          replied = item;
+          break;
         }
-      },
-      onRetrySticker: () {
-        m.stickerError = null;
-        widget.account.downloadSticker(m);
-      },
+      }
+    }
+    final repliedName = replied == null
+        ? ''
+        : widget.account.senderNameOf(replied);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: () => _showMessageMenu(m),
+      child: _MessageBubble(
+        key: ValueKey(m.id),
+        message: m,
+        state: widget.state,
+        targetLangLabel: '目标语言',
+        showSender: showSender,
+        senderName: showSender ? widget.account.senderNameOf(m) : '',
+        senderAvatarPath: showSender ? widget.account.senderAvatarOf(m) : '',
+        replyPreview: m.replyToMessageId > 0
+            ? (replied?.actionPreview ?? '原消息')
+            : '',
+        replyAuthor: repliedName,
+        onMenu: () => _showMessageMenu(m),
+        translationOnly: widget.state.translationDisplay == 'translation',
+        translationRevealedOriginal: _revealedTranslationOriginal.contains(m.id),
+        onToggleTranslationOriginal: () {
+          setState(() {
+            if (!_revealedTranslationOriginal.remove(m.id)) {
+              _revealedTranslationOriginal.add(m.id);
+            }
+          });
+        },
+        onTranslate: () => _translate(m),
+        onReveal: () => setState(() => m.revealed = true),
+        onRetryPhoto: () {
+          m.photoError = null;
+          widget.account.downloadPhoto(m);
+        },
+        onDownloadDocument: () {
+          m.docError = null;
+          widget.account.downloadDocument(m);
+        },
+        onDownloadVoice: () {
+          m.voiceError = null;
+          widget.account.downloadVoice(m);
+        },
+        onDownloadVideo: () async {
+          m.videoError = null;
+          final target = await widget.account.prepareVideoPlayback(m);
+          if (!mounted) return;
+          if (target != null && target.isNotEmpty) {
+            openVideoWithSystem(target);
+          } else if (m.videoError != null) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('视频加载失败：${m.videoError}')));
+          }
+        },
+        onRetrySticker: () {
+          m.stickerError = null;
+          widget.account.downloadSticker(m);
+        },
+      ),
     );
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  String _errorText(Object e) =>
+      e.toString().replaceFirst('Exception: ', '');
+
+  void _startReply(TgMessage m) {
+    setState(() {
+      _editTarget = null;
+      _replyTarget = m;
+    });
+    _inputFocus.requestFocus();
+  }
+
+  void _startEdit(TgMessage m) {
+    setState(() {
+      _replyTarget = null;
+      _editTarget = m;
+    });
+    _inputCtrl.text = m.text;
+    _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
+    _inputFocus.requestFocus();
+  }
+
+  void _clearComposerMode() {
+    setState(() {
+      _replyTarget = null;
+      _editTarget = null;
+    });
+  }
+
+  void _cancelComposerMode() {
+    if (_editTarget != null) _inputCtrl.clear();
+    _clearComposerMode();
+  }
+
+  Future<void> _copyMessage(TgMessage m) async {
+    await Clipboard.setData(ClipboardData(text: m.actionPreview));
+    _toast('已复制消息');
+  }
+
+  Future<void> _confirmDelete(TgMessage m) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除消息'),
+        content: Text(m.isOutgoing ? '删除这条消息？' : '从当前设备删除这条消息？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await widget.account.deleteMessage(widget.chatId, m.id);
+      if (_replyTarget?.id == m.id || _editTarget?.id == m.id) {
+        _clearComposerMode();
+      }
+    } catch (e) {
+      _toast('删除失败：${_errorText(e)}');
+    }
+  }
+
+  Future<void> _pickForwardTarget(TgMessage m) async {
+    final targets = widget.account.chats.values.toList()
+      ..sort((a, b) => b.lastDate.compareTo(a.lastDate));
+    if (targets.isEmpty) {
+      _toast('没有可转发的会话');
+      return;
+    }
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('转发到'),
+        content: SizedBox(
+          width: 420,
+          height: 420,
+          child: ListView.builder(
+            itemCount: targets.length,
+            itemBuilder: (_, i) {
+              final c = targets[i];
+              return ListTile(
+                leading: CircleAvatarName(
+                  name: c.title,
+                  size: 36,
+                  imagePath: c.photoPath,
+                ),
+                title: Text(c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(c.typeLabel),
+                onTap: () => Navigator.of(ctx).pop(c.id),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    try {
+      await widget.account.forwardMessage(
+        fromChatId: widget.chatId,
+        messageId: m.id,
+        toChatId: picked,
+      );
+      final name = widget.account.chats[picked]?.title ?? '目标会话';
+      _toast('已转发至 $name');
+    } catch (e) {
+      _toast('转发失败：${_errorText(e)}');
+    }
+  }
+
+  Future<void> _togglePin(TgMessage m) async {
+    try {
+      await widget.account.pinMessage(
+        widget.chatId,
+        m.id,
+        pin: !m.isPinned,
+      );
+      _toast(m.isPinned ? '已置顶' : '已取消置顶');
+    } catch (e) {
+      _toast('置顶失败：${_errorText(e)}');
+    }
+  }
+
+  Future<void> _showMessageMenu(TgMessage m) async {
+    final scheme = Theme.of(context).colorScheme;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(Icons.copy_rounded, color: scheme.onSurfaceVariant),
+                title: const Text('复制文本'),
+                onTap: () => Navigator.of(ctx).pop('copy'),
+              ),
+              ListTile(
+                leading: Icon(Icons.reply_rounded, color: scheme.onSurfaceVariant),
+                title: const Text('回复'),
+                onTap: () => Navigator.of(ctx).pop('reply'),
+              ),
+              if (m.canEditText)
+                ListTile(
+                  leading: Icon(Icons.edit_rounded, color: scheme.onSurfaceVariant),
+                  title: const Text('编辑'),
+                  onTap: () => Navigator.of(ctx).pop('edit'),
+                ),
+              ListTile(
+                leading: Icon(Icons.forward_rounded, color: scheme.onSurfaceVariant),
+                title: const Text('转发'),
+                onTap: () => Navigator.of(ctx).pop('forward'),
+              ),
+              ListTile(
+                leading: Icon(
+                  m.isPinned
+                      ? Icons.push_pin_outlined
+                      : Icons.push_pin_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
+                title: Text(m.isPinned ? '取消置顶' : '置顶'),
+                onTap: () => Navigator.of(ctx).pop('pin'),
+              ),
+              ListTile(
+                leading: Icon(Icons.delete_outline_rounded, color: scheme.error),
+                title: Text('删除', style: TextStyle(color: scheme.error)),
+                onTap: () => Navigator.of(ctx).pop('delete'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'copy':
+        await _copyMessage(m);
+        break;
+      case 'reply':
+        _startReply(m);
+        break;
+      case 'edit':
+        _startEdit(m);
+        break;
+      case 'forward':
+        await _pickForwardTarget(m);
+        break;
+      case 'pin':
+        await _togglePin(m);
+        break;
+      case 'delete':
+        await _confirmDelete(m);
+        break;
+    }
   }
 
   Future<void> _send({String? translatedText}) async {
     final original = _inputCtrl.text;
     final source = (translatedText ?? original).trim();
     if (source.isEmpty || _sending) return;
+    final editing = _editTarget;
+    final replying = _replyTarget;
     setState(() => _sending = true);
     if (translatedText == null) _inputCtrl.clear();
     var toSend = source;
@@ -325,7 +562,21 @@ class _ChatViewState extends State<ChatView> {
           return;
         }
       }
-      await widget.account.sendText(widget.chatId, toSend);
+      if (editing != null) {
+        await widget.account.editText(widget.chatId, editing.id, toSend);
+      } else {
+        await widget.account.sendText(
+          widget.chatId,
+          toSend,
+          replyToMessageId: replying?.id,
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _editTarget = null;
+          _replyTarget = null;
+        });
+      }
     } catch (e) {
       if (mounted) {
         _inputCtrl.text = original;
@@ -335,7 +586,7 @@ class _ChatViewState extends State<ChatView> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '发送失败：${e.toString().replaceFirst('Exception: ', '')}',
+              '${editing != null ? '编辑' : '发送'}失败：${e.toString().replaceFirst('Exception: ', '')}',
             ),
           ),
         );
@@ -537,51 +788,118 @@ class _ChatViewState extends State<ChatView> {
               ),
             ),
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _inputCtrl,
-                  focusNode: _inputFocus,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _send(),
-                  decoration: const InputDecoration(
-                    hintText: '输入消息…',
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 13,
+              if (_editTarget != null || _replyTarget != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _editTarget != null
+                              ? Icons.edit_rounded
+                              : Icons.reply_rounded,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _editTarget != null
+                                    ? '编辑消息'
+                                    : '回复 ${_replyTarget!.isOutgoing ? '我' : (widget.account.senderNameOf(_replyTarget!).trim().isEmpty ? '消息' : widget.account.senderNameOf(_replyTarget!))}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.primary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                (_editTarget ?? _replyTarget!).actionPreview,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '取消',
+                          onPressed: _cancelComposerMode,
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: '翻译输入内容',
-                onPressed: _sending ? null : _translateDraft,
-                icon: const Icon(Icons.translate_rounded, size: 20),
-              ),
-              const SizedBox(width: 2),
-              Tooltip(
-                message: widget.state.translateBeforeSend
-                    ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
-                    : '发送',
-                child: FilledButton(
-                  onPressed: _sending ? null : _send,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(52, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _inputCtrl,
+                      focusNode: _inputFocus,
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      decoration: InputDecoration(
+                        hintText: _editTarget != null ? '编辑消息…' : '输入消息…',
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 13,
+                        ),
+                      ),
+                    ),
                   ),
-                  child: _sending
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.send_rounded, size: 20),
-                ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: '翻译输入内容',
+                    onPressed: _sending ? null : _translateDraft,
+                    icon: const Icon(Icons.translate_rounded, size: 20),
+                  ),
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: widget.state.translateBeforeSend
+                        ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
+                        : (_editTarget != null ? '保存' : '发送'),
+                    child: FilledButton(
+                      onPressed: _sending ? null : _send,
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(52, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                      ),
+                      child: _sending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              _editTarget != null
+                                  ? Icons.check_rounded
+                                  : Icons.send_rounded,
+                              size: 20,
+                            ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -600,6 +918,9 @@ class _MessageBubble extends StatelessWidget {
     this.showSender = false,
     this.senderName = '',
     this.senderAvatarPath = '',
+    this.replyPreview = '',
+    this.replyAuthor = '',
+    this.onMenu,
     this.translationOnly = false,
     this.translationRevealedOriginal = false,
     this.onToggleTranslationOriginal,
@@ -618,6 +939,9 @@ class _MessageBubble extends StatelessWidget {
   final bool showSender;
   final String senderName;
   final String senderAvatarPath;
+  final String replyPreview;
+  final String replyAuthor;
+  final VoidCallback? onMenu;
   final bool translationOnly;
   final bool translationRevealedOriginal;
   final VoidCallback? onToggleTranslationOriginal;
@@ -643,6 +967,60 @@ class _MessageBubble extends StatelessWidget {
     final label = m.webPageLabel.trim();
     return (url.isNotEmpty && body.contains(url)) ||
         (label.isNotEmpty && body.contains(label));
+  }
+
+  Widget _replyQuote(BuildContext context, Color fg) {
+    if (replyPreview.trim().isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 3,
+            height: 30,
+            decoration: BoxDecoration(
+              color: fg.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (replyAuthor.trim().isNotEmpty)
+                  Text(
+                    replyAuthor,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: fg.withValues(alpha: 0.85),
+                    ),
+                  ),
+                Text(
+                  replyPreview,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: fg.withValues(alpha: 0.72),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 群聊收到的消息在气泡左侧显示发言人头像与昵称。
@@ -1425,6 +1803,7 @@ class _MessageBubble extends StatelessWidget {
                 : CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              _replyQuote(context, fg),
               Tooltip(
                 message: message.stickerEmoji.isEmpty
                     ? '贴纸'
@@ -1432,12 +1811,42 @@ class _MessageBubble extends StatelessWidget {
                 child: _stickerView(context),
               ),
               const SizedBox(height: 2),
-              Text(
-                formatTimeHm(message.date),
-                style: TextStyle(
-                  fontSize: 10.5,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (message.isPinned)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Icon(
+                        Icons.push_pin_rounded,
+                        size: 11,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  Text(
+                    formatTimeHm(message.date),
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                    ),
+                  ),
+                  if (onMenu != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: InkWell(
+                        onTap: onMenu,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.more_horiz_rounded,
+                            size: 15,
+                            color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -1472,6 +1881,7 @@ class _MessageBubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              _replyQuote(context, fg),
               if (message.isPhoto) ...[
                 _photoView(context),
                 if (message.caption.isNotEmpty) ...[
@@ -1686,6 +2096,29 @@ class _MessageBubble extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (message.isPinned)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Tooltip(
+                        message: '已置顶',
+                        child: Icon(
+                          Icons.push_pin_rounded,
+                          size: 12,
+                          color: fg.withValues(alpha: 0.62),
+                        ),
+                      ),
+                    ),
+                  if (message.isEdited)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(
+                        '已编辑',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: fg.withValues(alpha: 0.6),
+                        ),
+                      ),
+                    ),
                   Text(
                     formatTimeHm(message.date),
                     style: TextStyle(
@@ -1693,6 +2126,25 @@ class _MessageBubble extends StatelessWidget {
                       color: fg.withValues(alpha: 0.62),
                     ),
                   ),
+                  if (onMenu != null)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Tooltip(
+                        message: '消息操作',
+                        child: InkWell(
+                          onTap: onMenu,
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.more_horiz_rounded,
+                              size: 16,
+                              color: fg.withValues(alpha: 0.62),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ],
