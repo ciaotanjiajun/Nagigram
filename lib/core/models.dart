@@ -7,7 +7,9 @@ int photoFileIdFrom(dynamic photo) {
     final f = photo[key];
     if (f is Map) {
       final raw = f['id'];
-      final id = raw is num ? raw.toInt() : (raw is String ? int.tryParse(raw) ?? 0 : 0);
+      final id = raw is num
+          ? raw.toInt()
+          : (raw is String ? int.tryParse(raw) ?? 0 : 0);
       if (id > 0) return id;
     }
   }
@@ -57,6 +59,7 @@ class TgChat {
 
   final int id;
   String title;
+
   /// private / group / channel / secret / unknown
   String type;
   String lastText;
@@ -92,7 +95,9 @@ class TgChat {
   }
 
   factory TgChat.fromRaw(Map<String, dynamic> raw) {
-    final typeRaw = (raw['type'] is Map) ? Map<String, dynamic>.from(raw['type'] as Map) : <String, dynamic>{};
+    final typeRaw = (raw['type'] is Map)
+        ? Map<String, dynamic>.from(raw['type'] as Map)
+        : <String, dynamic>{};
     final t = typeRaw['@type'] as String? ?? '';
     String kind = 'unknown';
     if (t == 'chatTypePrivate' || t == 'chatTypeSecret') {
@@ -107,16 +112,24 @@ class TgChat {
     int lastDate = 0;
     int lastId = 0;
     if (last is Map) {
-      lastText = messageTextFromContent(last['content'] is Map ? Map<String, dynamic>.from(last['content'] as Map) : null);
+      lastText = messageTextFromContent(
+        last['content'] is Map
+            ? Map<String, dynamic>.from(last['content'] as Map)
+            : null,
+      );
       lastDate = (last['date'] is num) ? (last['date'] as num).toInt() : 0;
       lastId = (last['id'] is num) ? (last['id'] as num).toInt() : 0;
     }
-    final positions = raw['positions'] is List ? (raw['positions'] as List) : const [];
+    final positions = raw['positions'] is List
+        ? (raw['positions'] as List)
+        : const [];
     var inMain = positions.isEmpty; // 位置尚未下发时先按主列表处理
     var order = 0;
     var pinned = false;
     for (final p in positions) {
-      if (p is Map && p['list'] is Map && (p['list'] as Map)['@type'] == 'chatListMain') {
+      if (p is Map &&
+          p['list'] is Map &&
+          (p['list'] as Map)['@type'] == 'chatListMain') {
         inMain = true;
         order = (p['order'] is num) ? (p['order'] as num).toInt() : 0;
         pinned = p['is_pinned'] == true;
@@ -124,11 +137,15 @@ class TgChat {
     }
     return TgChat(
       id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
-      title: (raw['title'] as String?)?.trim().isNotEmpty == true ? raw['title'] as String : '未命名会话',
+      title: (raw['title'] as String?)?.trim().isNotEmpty == true
+          ? raw['title'] as String
+          : '未命名会话',
       type: kind,
       lastText: lastText,
       lastDate: lastDate,
-      unreadCount: (raw['unread_count'] is num) ? (raw['unread_count'] as num).toInt() : 0,
+      unreadCount: (raw['unread_count'] is num)
+          ? (raw['unread_count'] as num).toInt()
+          : 0,
       pinned: pinned,
       order: order,
       inMainList: inMain,
@@ -283,7 +300,8 @@ class TgMessage {
   String authorSignature;
 
   /// 是否有可用于群聊发言人展示的身份信息
-  bool get hasSenderIdentity => senderUserId > 0 || senderChatId > 0 || authorSignature.isNotEmpty;
+  bool get hasSenderIdentity =>
+      senderUserId > 0 || senderChatId > 0 || authorSignature.isNotEmpty;
 
   /// messageSticker：贴纸，缩略图（或贴纸本体）的 TDLib file_id、emoji、本地图片路径
   bool isSticker;
@@ -296,7 +314,8 @@ class TgMessage {
   String? stickerError;
 
   /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
-  String get translatableText => (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
+  String get translatableText =>
+      (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
 
   /// 从消息内容读取 TDLib `link_preview`（兼容旧 `web_page`）链接预览字段；没有预览时清空旧值。
   void applyWebPageFromContent(Map<String, dynamic>? content) {
@@ -334,21 +353,30 @@ class TgMessage {
 
   /// 界面侧翻译缓存（切换会话后随消息列表保留）
   String? translation;
+
+  /// 译文坐标系里的可点击链接（含原软链锚文本还原后的范围）。
+  List<TextLink> translationLinks = const [];
   String? translationError;
   bool translationLoading = false;
   bool revealed = false;
 
   factory TgMessage.fromRaw(Map<String, dynamic> raw) {
-    final content = raw['content'] is Map ? Map<String, dynamic>.from(raw['content'] as Map) : null;
+    final content = raw['content'] is Map
+        ? Map<String, dynamic>.from(raw['content'] as Map)
+        : null;
     final type = content?['@type'] as String? ?? '';
     var senderUserId = 0;
     var senderChatId = 0;
     final senderId = raw['sender_id'];
     if (senderId is Map) {
       if (senderId['@type'] == 'messageSenderUser') {
-        senderUserId = (senderId['user_id'] is num) ? (senderId['user_id'] as num).toInt() : 0;
+        senderUserId = (senderId['user_id'] is num)
+            ? (senderId['user_id'] as num).toInt()
+            : 0;
       } else if (senderId['@type'] == 'messageSenderChat') {
-        senderChatId = (senderId['chat_id'] is num) ? (senderId['chat_id'] as num).toInt() : 0;
+        senderChatId = (senderId['chat_id'] is num)
+            ? (senderId['chat_id'] as num).toInt()
+            : 0;
       }
     }
     final authorSignature = ((raw['author_signature'] as String?) ?? '').trim();
@@ -445,7 +473,9 @@ class TgMessage {
     if (isVoice && content != null) {
       final vn = content['voice_note'];
       if (vn is Map) {
-        voiceDuration = (vn['duration'] is num) ? (vn['duration'] as num).toInt() : 0;
+        voiceDuration = (vn['duration'] is num)
+            ? (vn['duration'] as num).toInt()
+            : 0;
         final f = vn['voice'];
         if (f is Map) {
           voiceFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
@@ -474,7 +504,9 @@ class TgMessage {
       final vd = content[isAnimation ? 'animation' : 'video'];
       if (vd is Map) {
         videoName = (vd['file_name'] as String?) ?? '';
-        videoDuration = (vd['duration'] is num) ? (vd['duration'] as num).toInt() : 0;
+        videoDuration = (vd['duration'] is num)
+            ? (vd['duration'] as num).toInt()
+            : 0;
         final thumb = vd['thumbnail'];
         if (thumb is Map && thumb['file'] is Map) {
           final tf = thumb['file'] as Map;
@@ -567,7 +599,9 @@ class TgMessage {
       stickerEmoji: stickerEmoji,
       stickerPath: stickerPath,
       pending: raw['sending_state'] != null,
-      failed: raw['sending_state'] is Map && (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
+      failed:
+          raw['sending_state'] is Map &&
+          (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
     );
   }
 }
@@ -578,11 +612,15 @@ class MediaSlice {
     required this.messages,
     required this.nextOffset,
     required this.hasMore,
+    this.total = 0,
   });
 
   final List<TgMessage> messages;
   final String nextOffset;
   final bool hasMore;
+
+  /// 服务端返回的总条数；0 表示未提供。
+  final int total;
 }
 
 /// 一页频道 Timeline：本页帖子 + 各频道下次继续加载的游标（from_message_id）+ 已确认没有更多帖子的频道。
@@ -663,7 +701,9 @@ String messageTextFromContent(Map<String, dynamic>? content) {
       final c = cap();
       if (c.isNotEmpty) return '[文件] $c';
       final doc = content['document'];
-      final name = (doc is Map) ? ((doc['file_name'] as String?) ?? '').trim() : '';
+      final name = (doc is Map)
+          ? ((doc['file_name'] as String?) ?? '').trim()
+          : '';
       return name.isEmpty ? '[文件]' : '[文件] $name';
     case 'messagePoll':
       final q = content['question'];
@@ -717,7 +757,8 @@ String formatChatListTime(int unixSeconds) {
   if (unixSeconds <= 0) return '';
   final d = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
   final now = DateTime.now();
-  final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
+  final sameDay =
+      d.year == now.year && d.month == now.month && d.day == now.day;
   if (sameDay) return formatTimeHm(unixSeconds);
   final hh = d.hour.toString().padLeft(2, '0');
   final mm = d.minute.toString().padLeft(2, '0');

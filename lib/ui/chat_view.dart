@@ -20,9 +20,16 @@ import 'widgets.dart';
 /// Android 通过 MethodChannel 以 FileProvider URI 调 ACTION_VIEW。
 void openWithSystem(String path) {
   if (Platform.isWindows) {
-    Process.run('cmd', ['/c', 'start', '', path]).catchError((_) => ProcessResult(0, 1, '', ''));
+    Process.run('cmd', [
+      '/c',
+      'start',
+      '',
+      path,
+    ]).catchError((_) => ProcessResult(0, 1, '', ''));
   } else if (Platform.isLinux) {
-    Process.run('xdg-open', [path]).catchError((_) => ProcessResult(0, 1, '', ''));
+    Process.run('xdg-open', [
+      path,
+    ]).catchError((_) => ProcessResult(0, 1, '', ''));
   } else if (Platform.isAndroid) {
     const MethodChannel('nagigram/platform')
         .invokeMethod('openFile', {'path': path})
@@ -36,12 +43,16 @@ void openVideoWithSystem(String target) {
   if (Platform.isAndroid) {
     final isUrl = target.startsWith('http://') || target.startsWith('https://');
     const MethodChannel('nagigram/platform')
-        .invokeMethod<bool>('playVideo', isUrl ? {'url': target} : {'path': target})
+        .invokeMethod<bool>(
+          'playVideo',
+          isUrl ? {'url': target} : {'path': target},
+        )
         .then((ok) {
-      if (ok != true) openWithSystem(target);
-    }).catchError((_) {
-      openWithSystem(target);
-    });
+          if (ok != true) openWithSystem(target);
+        })
+        .catchError((_) {
+          openWithSystem(target);
+        });
     return;
   }
   openWithSystem(target);
@@ -118,7 +129,11 @@ class _ChatViewState extends State<ChatView> {
     if (!_scrollCtrl.hasClients) return;
     final target = _scrollCtrl.position.maxScrollExtent;
     if (animate) {
-      _scrollCtrl.animateTo(target, duration: const Duration(milliseconds: 160), curve: Curves.easeOut);
+      _scrollCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+      );
     } else {
       _scrollCtrl.jumpTo(target);
     }
@@ -129,7 +144,9 @@ class _ChatViewState extends State<ChatView> {
       final grew = _lastCount >= 0 && messages.length > _lastCount;
       _lastCount = messages.length;
       if (grew && widget.focusMessageId == null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(animate: true));
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _scrollToBottom(animate: true),
+        );
       }
     }
     if (_pendingRestoreOffset != null && messages.isNotEmpty) {
@@ -161,10 +178,16 @@ class _ChatViewState extends State<ChatView> {
       if (isGroup && !m.isOutgoing && m.hasSenderIdentity) {
         widget.account.ensureSenderProfile(m);
       }
-      if (m.isPhoto && m.photoPath.isEmpty && !m.photoLoading && m.photoError == null) {
+      if (m.isPhoto &&
+          m.photoPath.isEmpty &&
+          !m.photoLoading &&
+          m.photoError == null) {
         unawaited(widget.account.downloadPhoto(m));
       }
-      if (m.isSticker && m.stickerPath.isEmpty && !m.stickerLoading && m.stickerError == null) {
+      if (m.isSticker &&
+          m.stickerPath.isEmpty &&
+          !m.stickerLoading &&
+          m.stickerError == null) {
         unawaited(widget.account.downloadSticker(m));
       }
       if (m.isVideo && m.videoThumbFileId > 0 && m.videoThumbPath.isEmpty) {
@@ -192,12 +215,18 @@ class _ChatViewState extends State<ChatView> {
     setState(() {
       m.translationLoading = true;
       m.translationError = null;
+      m.translationLinks = const [];
     });
     try {
-      final out = await widget.state.translate(m.translatableText);
+      final hasCaption = m.isPhoto || m.isDocument || m.isVoice || m.isVideo;
+      final out = await widget.state.translateRich(
+        m.translatableText,
+        links: hasCaption ? m.captionLinks : m.textLinks,
+      );
       if (!mounted) return;
       setState(() {
-        m.translation = out;
+        m.translation = out.text;
+        m.translationLinks = out.links;
         m.translationLoading = false;
       });
     } catch (e) {
@@ -252,9 +281,8 @@ class _ChatViewState extends State<ChatView> {
         if (target != null && target.isNotEmpty) {
           openVideoWithSystem(target);
         } else if (m.videoError != null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('视频加载失败：${m.videoError}')),
-          );
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('视频加载失败：${m.videoError}')));
         }
       },
       onRetrySticker: () {
@@ -305,7 +333,11 @@ class _ChatViewState extends State<ChatView> {
           offset: _inputCtrl.text.length,
         );
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('发送失败：${e.toString().replaceFirst('Exception: ', '')}')),
+          SnackBar(
+            content: Text(
+              '发送失败：${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
         );
       }
     } finally {
@@ -319,9 +351,8 @@ class _ChatViewState extends State<ChatView> {
   Future<void> _translateDraft() async {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('先输入要翻译的内容')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('先输入要翻译的内容')));
       return;
     }
     FocusScope.of(context).unfocus();
@@ -351,10 +382,15 @@ class _ChatViewState extends State<ChatView> {
     final compactLandscape = media.width > media.height && media.height < 520;
     if (chat == null) {
       return Center(
-        child: Text('会话不存在或已删除', style: TextStyle(color: scheme.onSurfaceVariant)),
+        child: Text(
+          '会话不存在或已删除',
+          style: TextStyle(color: scheme.onSurfaceVariant),
+        ),
       );
     }
-    if (chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+    if (chat.photoFileId > 0 &&
+        chat.photoPath.isEmpty &&
+        !chat.photoRequested) {
       unawaited(widget.account.downloadAvatar(chat));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -401,15 +437,25 @@ class _ChatViewState extends State<ChatView> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      chat.isChannel ? '频道' : chat.isGroup ? '群组' : '私聊',
-                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                      chat.isChannel
+                          ? '频道'
+                          : chat.isGroup
+                          ? '群组'
+                          : '私聊',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
               ),
               if (widget.state.autoTranslate)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
                   decoration: BoxDecoration(
                     color: scheme.secondaryContainer,
                     borderRadius: BorderRadius.circular(10),
@@ -417,11 +463,19 @@ class _ChatViewState extends State<ChatView> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.translate_rounded, size: 14, color: scheme.onSecondaryContainer),
+                      Icon(
+                        Icons.translate_rounded,
+                        size: 14,
+                        color: scheme.onSecondaryContainer,
+                      ),
                       const SizedBox(width: 5),
                       Text(
                         '自动翻译',
-                        style: TextStyle(fontSize: 11.5, color: scheme.onSecondaryContainer, fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: scheme.onSecondaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ],
                   ),
@@ -435,36 +489,41 @@ class _ChatViewState extends State<ChatView> {
               ? Center(
                   child: Text(
                     '暂无消息，发一条打个招呼吧',
-                    style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 )
               : widget.focusMessageId == null
-                  ? ListView.builder(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                      itemCount: messages.length,
-                      itemBuilder: (context, i) => _buildBubble(messages[i]),
-                    )
-                  : SingleChildScrollView(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final m in messages)
-                            Container(
-                              key: m.id == widget.focusMessageId ? _focusKey : null,
-                              decoration: m.id == widget.focusMessageId
-                                  ? BoxDecoration(
-                                      color: scheme.secondaryContainer.withValues(alpha: 0.3),
-                                      borderRadius: BorderRadius.circular(14),
-                                    )
-                                  : null,
-                              child: _buildBubble(m),
-                            ),
-                        ],
-                      ),
-                    ),
+              ? ListView.builder(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                  itemCount: messages.length,
+                  itemBuilder: (context, i) => _buildBubble(messages[i]),
+                )
+              : SingleChildScrollView(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final m in messages)
+                        Container(
+                          key: m.id == widget.focusMessageId ? _focusKey : null,
+                          decoration: m.id == widget.focusMessageId
+                              ? BoxDecoration(
+                                  color: scheme.secondaryContainer.withValues(
+                                    alpha: 0.3,
+                                  ),
+                                  borderRadius: BorderRadius.circular(14),
+                                )
+                              : null,
+                          child: _buildBubble(m),
+                        ),
+                    ],
+                  ),
+                ),
         ),
         Container(
           padding: compactLandscape
@@ -472,7 +531,11 @@ class _ChatViewState extends State<ChatView> {
               : const EdgeInsets.fromLTRB(16, 12, 16, 14),
           decoration: BoxDecoration(
             color: scheme.surface,
-            border: Border(top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45))),
+            border: Border(
+              top: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -487,7 +550,10 @@ class _ChatViewState extends State<ChatView> {
                   onSubmitted: (_) => _send(),
                   decoration: const InputDecoration(
                     hintText: '输入消息…',
-                    contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 13,
+                    ),
                   ),
                 ),
               ),
@@ -509,7 +575,11 @@ class _ChatViewState extends State<ChatView> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                   ),
                   child: _sending
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.send_rounded, size: 20),
                 ),
               ),
@@ -571,14 +641,17 @@ class _MessageBubble extends StatelessWidget {
     if (body.isEmpty || !m.hasWebPage) return false;
     final url = m.webPageUrl.trim();
     final label = m.webPageLabel.trim();
-    return (url.isNotEmpty && body.contains(url)) || (label.isNotEmpty && body.contains(label));
+    return (url.isNotEmpty && body.contains(url)) ||
+        (label.isNotEmpty && body.contains(label));
   }
 
   /// 群聊收到的消息在气泡左侧显示发言人头像与昵称。
   Widget _withSender(BuildContext context, Widget bubble) {
     if (!showSender || message.isOutgoing) {
       return Align(
-        alignment: message.isOutgoing ? Alignment.centerRight : Alignment.centerLeft,
+        alignment: message.isOutgoing
+            ? Alignment.centerRight
+            : Alignment.centerLeft,
         child: bubble,
       );
     }
@@ -629,9 +702,14 @@ class _MessageBubble extends StatelessWidget {
 
   Widget _documentView(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
-    final downloaded = message.docPath.isNotEmpty && File(message.docPath).existsSync();
-    final name = message.docName.trim().isEmpty ? '未命名文件' : message.docName.trim();
+    final fg = message.isOutgoing
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    final downloaded =
+        message.docPath.isNotEmpty && File(message.docPath).existsSync();
+    final name = message.docName.trim().isEmpty
+        ? '未命名文件'
+        : message.docName.trim();
     final size = _formatBytes(message.docSize);
     final String status;
     if (message.docLoading) {
@@ -661,7 +739,11 @@ class _MessageBubble extends StatelessWidget {
               color: scheme.primary.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(Icons.insert_drive_file_outlined, size: 22, color: scheme.primary),
+            child: Icon(
+              Icons.insert_drive_file_outlined,
+              size: 22,
+              color: scheme.primary,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -673,7 +755,11 @@ class _MessageBubble extends StatelessWidget {
                   name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -682,7 +768,9 @@ class _MessageBubble extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11.5,
-                    color: message.docError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                    color: message.docError != null
+                        ? scheme.error
+                        : fg.withValues(alpha: 0.66),
                   ),
                 ),
               ],
@@ -690,18 +778,37 @@ class _MessageBubble extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           if (message.docLoading)
-            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
           else if (downloaded)
             TextButton(
               onPressed: () => openWithSystem(message.docPath),
-              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-              child: const Text('打开', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text(
+                '打开',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
             )
           else
             TextButton(
               onPressed: onDownloadDocument,
-              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-              child: Text(message.docError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                message.docError == null ? '下载' : '重试',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
         ],
       ),
@@ -723,30 +830,51 @@ class _MessageBubble extends StatelessWidget {
             width: 120,
             height: 120,
             fit: BoxFit.contain,
-            errorBuilder: (context, error, stack) => _stickerPlaceholder(context, '贴纸加载失败', onRetry: onRetrySticker),
+            errorBuilder: (context, error, stack) =>
+                _stickerPlaceholder(context, '贴纸加载失败', onRetry: onRetrySticker),
           ),
         );
       }
     }
     if (message.stickerError != null) {
-      return _stickerPlaceholder(context, '贴纸下载失败：${message.stickerError}', onRetry: onRetrySticker);
+      return _stickerPlaceholder(
+        context,
+        '贴纸下载失败：${message.stickerError}',
+        onRetry: onRetrySticker,
+      );
     }
     return _stickerPlaceholder(context, '', loading: true);
   }
 
-  Widget _stickerPlaceholder(BuildContext context, String label, {bool loading = false, VoidCallback? onRetry}) {
+  Widget _stickerPlaceholder(
+    BuildContext context,
+    String label, {
+    bool loading = false,
+    VoidCallback? onRetry,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
       width: 120,
       height: 120,
-      decoration: BoxDecoration(color: scheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(14)),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           if (loading)
-            const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2))
+            const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2.2),
+            )
           else
-            Icon(Icons.emoji_emotions_outlined, size: 26, color: scheme.onSurfaceVariant),
+            Icon(
+              Icons.emoji_emotions_outlined,
+              size: 26,
+              color: scheme.onSurfaceVariant,
+            ),
           if (label.isNotEmpty) ...[
             const SizedBox(height: 6),
             Padding(
@@ -756,14 +884,20 @@ class _MessageBubble extends StatelessWidget {
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],
           if (onRetry != null)
             TextButton(
               onPressed: onRetry,
-              style: TextButton.styleFrom(minimumSize: const Size(0, 26), padding: const EdgeInsets.symmetric(horizontal: 8)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 26),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
               child: const Text('重试', style: TextStyle(fontSize: 11.5)),
             ),
         ],
@@ -773,8 +907,11 @@ class _MessageBubble extends StatelessWidget {
 
   Widget _voiceView(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
-    final downloaded = message.voicePath.isNotEmpty && File(message.voicePath).existsSync();
+    final fg = message.isOutgoing
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    final downloaded =
+        message.voicePath.isNotEmpty && File(message.voicePath).existsSync();
     final dur = formatDuration(message.voiceDuration);
     final size = _formatBytes(message.voiceSize);
     final String status;
@@ -801,8 +938,15 @@ class _MessageBubble extends StatelessWidget {
           Container(
             width: 38,
             height: 38,
-            decoration: BoxDecoration(color: scheme.primary.withValues(alpha: 0.16), shape: BoxShape.circle),
-            child: Icon(Icons.graphic_eq_rounded, size: 20, color: scheme.primary),
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.16),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              Icons.graphic_eq_rounded,
+              size: 20,
+              color: scheme.primary,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -810,7 +954,14 @@ class _MessageBubble extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('语音消息 · $dur', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg)),
+                Text(
+                  '语音消息 · $dur',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
+                ),
                 const SizedBox(height: 2),
                 Text(
                   status,
@@ -818,7 +969,9 @@ class _MessageBubble extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11.5,
-                    color: message.voiceError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                    color: message.voiceError != null
+                        ? scheme.error
+                        : fg.withValues(alpha: 0.66),
                   ),
                 ),
               ],
@@ -826,18 +979,37 @@ class _MessageBubble extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           if (message.voiceLoading)
-            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
           else if (downloaded)
             TextButton(
               onPressed: () => _openExternal(message.voicePath),
-              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-              child: const Text('播放', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text(
+                '播放',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
             )
           else
             TextButton(
               onPressed: onDownloadVoice,
-              style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-              child: Text(message.voiceError == null ? '下载' : '重试', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                message.voiceError == null ? '下载' : '重试',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
         ],
       ),
@@ -846,14 +1018,23 @@ class _MessageBubble extends StatelessWidget {
 
   Widget _videoView(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
-    final downloaded = message.videoPath.isNotEmpty && File(message.videoPath).existsSync();
-    final thumbReady = message.videoThumbPath.isNotEmpty && File(message.videoThumbPath).existsSync();
-    final name = message.videoName.trim().isEmpty ? '视频' : message.videoName.trim();
+    final fg = message.isOutgoing
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    final downloaded =
+        message.videoPath.isNotEmpty && File(message.videoPath).existsSync();
+    final thumbReady =
+        message.videoThumbPath.isNotEmpty &&
+        File(message.videoThumbPath).existsSync();
+    final name = message.videoName.trim().isEmpty
+        ? '视频'
+        : message.videoName.trim();
     final dur = formatDuration(message.videoDuration);
     final size = _formatBytes(message.videoSize);
     final meta = [dur, if (size.isNotEmpty) size].join(' · ');
-    final total = message.videoTotalBytes > 0 ? message.videoTotalBytes : message.videoSize;
+    final total = message.videoTotalBytes > 0
+        ? message.videoTotalBytes
+        : message.videoSize;
     final got = message.videoDownloadedBytes;
     final fraction = total > 0 ? (got / total).clamp(0.0, 1.0) : null;
     final percent = fraction == null ? null : (fraction * 100).round();
@@ -865,7 +1046,9 @@ class _MessageBubble extends StatelessWidget {
       status = '加载失败：${message.videoError}';
     } else if (message.videoLoading) {
       if (percent != null && got > 0) {
-        status = streaming ? '$meta · 边下边播 · 已缓冲 $percent%' : '$meta · 正在下载 $percent%';
+        status = streaming
+            ? '$meta · 边下边播 · 已缓冲 $percent%'
+            : '$meta · 正在下载 $percent%';
       } else {
         status = streaming ? '$meta · 正在缓冲视频…' : '$meta · 正在下载视频…';
       }
@@ -883,10 +1066,10 @@ class _MessageBubble extends StatelessWidget {
     final buttonLabel = downloaded
         ? '播放'
         : message.videoLoading
-            ? (streaming ? '继续播放' : '下载中…')
-            : message.videoError != null
-                ? '重试'
-                : (streaming ? '在线播放' : '下载');
+        ? (streaming ? '继续播放' : '下载中…')
+        : message.videoError != null
+        ? '重试'
+        : (streaming ? '在线播放' : '下载');
 
     return Material(
       color: Colors.transparent,
@@ -919,20 +1102,35 @@ class _MessageBubble extends StatelessWidget {
                           gaplessPlayback: true,
                           errorBuilder: (_, __, ___) => ColoredBox(
                             color: scheme.primary.withValues(alpha: 0.16),
-                            child: Icon(Icons.movie_outlined, size: 26, color: scheme.primary),
+                            child: Icon(
+                              Icons.movie_outlined,
+                              size: 26,
+                              color: scheme.primary,
+                            ),
                           ),
                         )
                       else
                         ColoredBox(
                           color: scheme.primary.withValues(alpha: 0.16),
-                          child: Icon(Icons.movie_outlined, size: 26, color: scheme.primary),
+                          child: Icon(
+                            Icons.movie_outlined,
+                            size: 26,
+                            color: scheme.primary,
+                          ),
                         ),
                       const Center(
                         child: DecoratedBox(
-                          decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                          decoration: BoxDecoration(
+                            color: Colors.black45,
+                            shape: BoxShape.circle,
+                          ),
                           child: Padding(
                             padding: EdgeInsets.all(6),
-                            child: Icon(Icons.play_arrow_rounded, size: 22, color: Colors.white),
+                            child: Icon(
+                              Icons.play_arrow_rounded,
+                              size: 22,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -946,7 +1144,16 @@ class _MessageBubble extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg)),
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: fg,
+                      ),
+                    ),
                     const SizedBox(height: 2),
                     Text(
                       status,
@@ -954,7 +1161,9 @@ class _MessageBubble extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,
-                        color: message.videoError != null ? scheme.error : fg.withValues(alpha: 0.66),
+                        color: message.videoError != null
+                            ? scheme.error
+                            : fg.withValues(alpha: 0.66),
                       ),
                     ),
                     if (message.videoLoading && !downloaded) ...[
@@ -977,10 +1186,19 @@ class _MessageBubble extends StatelessWidget {
                 onPressed: message.videoLoading && !streaming
                     ? null
                     : downloaded
-                        ? () => openVideoWithSystem(message.videoPath)
-                        : onDownloadVideo,
-                style: TextButton.styleFrom(minimumSize: const Size(0, 32), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                child: Text(buttonLabel, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                    ? () => openVideoWithSystem(message.videoPath)
+                    : onDownloadVideo,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: Text(
+                  buttonLabel,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ],
           ),
@@ -1000,13 +1218,19 @@ class _MessageBubble extends StatelessWidget {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(10),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 320, maxHeight: 260),
+                constraints: const BoxConstraints(
+                  maxWidth: 320,
+                  maxHeight: 260,
+                ),
                 child: Image.file(
                   file,
                   width: 320,
                   fit: BoxFit.cover,
-                  errorBuilder: (context, error, stack) =>
-                      _photoPlaceholder(context, Icons.broken_image_outlined, '图片加载失败'),
+                  errorBuilder: (context, error, stack) => _photoPlaceholder(
+                    context,
+                    Icons.broken_image_outlined,
+                    '图片加载失败',
+                  ),
                 ),
               ),
             ),
@@ -1022,10 +1246,21 @@ class _MessageBubble extends StatelessWidget {
         onRetry: onRetryPhoto,
       );
     }
-    return _photoPlaceholder(context, Icons.image_outlined, '正在下载图片…', loading: true);
+    return _photoPlaceholder(
+      context,
+      Icons.image_outlined,
+      '正在下载图片…',
+      loading: true,
+    );
   }
 
-  Widget _photoPlaceholder(BuildContext context, IconData icon, String label, {bool loading = false, VoidCallback? onRetry}) {
+  Widget _photoPlaceholder(
+    BuildContext context,
+    IconData icon,
+    String label, {
+    bool loading = false,
+    VoidCallback? onRetry,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
       width: 300,
@@ -1038,7 +1273,11 @@ class _MessageBubble extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           if (loading)
-            const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+            const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.4),
+            )
           else
             Icon(icon, size: 28, color: scheme.onSurfaceVariant),
           const SizedBox(height: 8),
@@ -1055,7 +1294,10 @@ class _MessageBubble extends StatelessWidget {
           if (onRetry != null)
             TextButton(
               onPressed: onRetry,
-              style: TextButton.styleFrom(minimumSize: const Size(0, 30), padding: const EdgeInsets.symmetric(horizontal: 12)),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
               child: const Text('重试', style: TextStyle(fontSize: 12)),
             ),
         ],
@@ -1065,129 +1307,44 @@ class _MessageBubble extends StatelessWidget {
 
   /// 当前是否只展示译文（隐藏原文与译文之间的分隔展示）。
   bool get _hideOriginal =>
-      translationOnly && message.translation != null && !translationRevealedOriginal;
+      translationOnly &&
+      message.translation != null &&
+      !translationRevealedOriginal;
 
-  /// 找出原文里被翻译后没有出现在译文中的链接（比如隐藏锚文本链接），
-  /// 在「只显示译文」模式下作为可点击入口补在译文下方。
-  List<TextLink> _hiddenOriginalLinks(
-    String originalText,
-    List<TextLink> originalLinks,
-    String translation,
-  ) {
-    final resolved = resolveLinks(originalText, originalLinks);
-    if (resolved.isEmpty) return const [];
-    final lowerTranslation = translation.toLowerCase();
-    final seen = <String>{};
-    final out = <TextLink>[];
-    for (final link in resolved) {
-      final url = link.url.trim();
-      if (url.isEmpty) continue;
-      final label = link.label.trim();
-      final urlShown = lowerTranslation.contains(url.toLowerCase());
-      final labelShown = label.length >= 2 && translation.contains(label);
-      if (urlShown || labelShown) continue;
-      if (!seen.add('$url|$label')) continue;
-      out.add(link);
-    }
-    return out;
-  }
-
-  Widget _originalLinkChip(BuildContext context, TextLink link) {
+  Widget _translatedMainText(BuildContext context, TextStyle style) {
     final scheme = Theme.of(context).colorScheme;
-    final label = link.label.trim().isEmpty ? link.url : link.label.trim();
-    return InkWell(
-      onTap: () => openLinkUrl(link.url),
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 260),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: scheme.primary.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: scheme.primary.withValues(alpha: 0.3)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.link_rounded, size: 14, color: scheme.primary),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: scheme.primary,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _translatedMainText(
-    BuildContext context,
-    TextStyle style, {
-    String originalText = '',
-    List<TextLink> originalLinks = const [],
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    final fg = message.isOutgoing ? scheme.onPrimaryContainer : scheme.onSurface;
-    final translation = message.translation ?? '';
-    final fallbackLinks = _hiddenOriginalLinks(originalText, originalLinks, translation);
-    return Column(
+    final fg = message.isOutgoing
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 3),
-              child: Icon(Icons.translate_rounded, size: 14, color: fg.withValues(alpha: 0.62)),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: LinkifiedText(
-                translation,
-                style: style,
-              ),
-            ),
-          ],
-        ),
-        if (fallbackLinks.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.only(left: 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '原文链接',
-                  style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.62)),
-                ),
-                const SizedBox(height: 4),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final link in fallbackLinks) _originalLinkChip(context, link),
-                  ],
-                ),
-              ],
-            ),
+        Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Icon(
+            Icons.translate_rounded,
+            size: 14,
+            color: fg.withValues(alpha: 0.62),
           ),
-        ],
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: LinkifiedText(
+            message.translation ?? '',
+            links: message.translationLinks,
+            style: style,
+            chatId: message.chatId,
+          ),
+        ),
       ],
     );
   }
 
-  Widget _captionBody(BuildContext context, String caption, List<TextLink> links) {
+  Widget _captionBody(
+    BuildContext context,
+    String caption,
+    List<TextLink> links,
+  ) {
     final style = TextStyle(
       fontSize: 15,
       height: 1.42,
@@ -1196,14 +1353,14 @@ class _MessageBubble extends StatelessWidget {
           : Theme.of(context).colorScheme.onSurface,
     );
     if (_hideOriginal) {
-      return _translatedMainText(
-        context,
-        style,
-        originalText: caption,
-        originalLinks: links,
-      );
+      return _translatedMainText(context, style);
     }
-    return LinkifiedText(caption, links: links, style: style);
+    return LinkifiedText(
+      caption,
+      links: links,
+      style: style,
+      chatId: message.chatId,
+    );
   }
 
   @override
@@ -1222,14 +1379,26 @@ class _MessageBubble extends StatelessWidget {
           decoration: BoxDecoration(
             color: scheme.surfaceContainerHigh,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.5),
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.shield_outlined, size: 16, color: scheme.onSurfaceVariant),
+              Icon(
+                Icons.shield_outlined,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
               const SizedBox(width: 6),
-              Text('已按广告过滤规则隐藏', style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
+              Text(
+                '已按广告过滤规则隐藏',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
               TextButton(
                 onPressed: onReveal,
                 style: TextButton.styleFrom(
@@ -1251,17 +1420,24 @@ class _MessageBubble extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Column(
-            crossAxisAlignment: outgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            crossAxisAlignment: outgoing
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Tooltip(
-                message: message.stickerEmoji.isEmpty ? '贴纸' : '贴纸 ${message.stickerEmoji}',
+                message: message.stickerEmoji.isEmpty
+                    ? '贴纸'
+                    : '贴纸 ${message.stickerEmoji}',
                 child: _stickerView(context),
               ),
               const SizedBox(height: 2),
               Text(
                 formatTimeHm(message.date),
-                style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                ),
               ),
             ],
           ),
@@ -1277,14 +1453,20 @@ class _MessageBubble extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 4),
           padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
           decoration: BoxDecoration(
-            color: outgoing ? scheme.primaryContainer : scheme.surfaceContainerHigh,
+            color: outgoing
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHigh,
             borderRadius: BorderRadius.only(
               topLeft: const Radius.circular(16),
               topRight: const Radius.circular(16),
               bottomLeft: Radius.circular(outgoing ? 16 : 4),
               bottomRight: Radius.circular(outgoing ? 4 : 16),
             ),
-            border: outgoing ? null : Border.all(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+            border: outgoing
+                ? null
+                : Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1319,13 +1501,12 @@ class _MessageBubble extends StatelessWidget {
                     ? _translatedMainText(
                         context,
                         TextStyle(fontSize: 15, height: 1.42, color: fg),
-                        originalText: message.text,
-                        originalLinks: message.textLinks,
                       )
                     : LinkifiedText(
                         message.text,
                         links: message.textLinks,
                         style: TextStyle(fontSize: 15, height: 1.42, color: fg),
+                        chatId: message.chatId,
                       ),
               if (message.hasWebPage && !_bodyMentionsWebPage(message)) ...[
                 const SizedBox(height: 8),
@@ -1340,13 +1521,23 @@ class _MessageBubble extends StatelessWidget {
                   children: [
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
-                      child: Icon(Icons.translate_rounded, size: 14, color: fg.withValues(alpha: 0.65)),
+                      child: Icon(
+                        Icons.translate_rounded,
+                        size: 14,
+                        color: fg.withValues(alpha: 0.65),
+                      ),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: LinkifiedText(
                         message.translation!,
-                        style: TextStyle(fontSize: 14, height: 1.42, color: fg.withValues(alpha: 0.88)),
+                        links: message.translationLinks,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.42,
+                          color: fg.withValues(alpha: 0.88),
+                        ),
+                        chatId: message.chatId,
                       ),
                     ),
                   ],
@@ -1363,7 +1554,10 @@ class _MessageBubble extends StatelessWidget {
               if (message.failed)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
-                  child: Text('发送失败', style: TextStyle(fontSize: 12, color: scheme.error)),
+                  child: Text(
+                    '发送失败',
+                    style: TextStyle(fontSize: 12, color: scheme.error),
+                  ),
                 ),
               const SizedBox(height: 4),
               Wrap(
@@ -1381,12 +1575,18 @@ class _MessageBubble extends StatelessWidget {
                             SizedBox(
                               width: 11,
                               height: 11,
-                              child: CircularProgressIndicator(strokeWidth: 1.6, color: fg.withValues(alpha: 0.7)),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.6,
+                                color: fg.withValues(alpha: 0.7),
+                              ),
                             ),
                             const SizedBox(width: 5),
                             Text(
                               '翻译中…',
-                              style: TextStyle(fontSize: 11.5, color: fg.withValues(alpha: 0.7)),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: fg.withValues(alpha: 0.7),
+                              ),
                             ),
                           ],
                         ),
@@ -1395,16 +1595,24 @@ class _MessageBubble extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: Tooltip(
-                          message: '翻译为${TranslatorLabels.labelOf(state.targetLang)}',
+                          message:
+                              '翻译为${TranslatorLabels.labelOf(state.targetLang)}',
                           child: InkWell(
                             onTap: onTranslate,
                             borderRadius: BorderRadius.circular(6),
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 2,
+                              ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.translate_rounded, size: 13, color: fg.withValues(alpha: 0.72)),
+                                  Icon(
+                                    Icons.translate_rounded,
+                                    size: 13,
+                                    color: fg.withValues(alpha: 0.72),
+                                  ),
                                   const SizedBox(width: 4),
                                   Text(
                                     '翻译',
@@ -1427,10 +1635,16 @@ class _MessageBubble extends StatelessWidget {
                           onTap: onTranslate,
                           borderRadius: BorderRadius.circular(6),
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
                             child: Text(
                               '重新翻译',
-                              style: TextStyle(fontSize: 11.5, color: fg.withValues(alpha: 0.6)),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: fg.withValues(alpha: 0.6),
+                              ),
                             ),
                           ),
                         ),
@@ -1444,7 +1658,10 @@ class _MessageBubble extends StatelessWidget {
                         onTap: onToggleTranslationOriginal,
                         borderRadius: BorderRadius.circular(6),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -1471,7 +1688,10 @@ class _MessageBubble extends StatelessWidget {
                     ),
                   Text(
                     formatTimeHm(message.date),
-                    style: TextStyle(fontSize: 11, color: fg.withValues(alpha: 0.62)),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: fg.withValues(alpha: 0.62),
+                    ),
                   ),
                 ],
               ),
@@ -1731,10 +1951,7 @@ class _DraftTranslateDialogState extends State<_DraftTranslateDialog> {
                   FilledButton(
                     onPressed: canUse
                         ? () => Navigator.of(context).pop(
-                            _DraftTranslateOutcome(
-                              _result!,
-                              _DraftAction.send,
-                            ),
+                            _DraftTranslateOutcome(_result!, _DraftAction.send),
                           )
                         : null,
                     child: const Text('翻译并发送'),

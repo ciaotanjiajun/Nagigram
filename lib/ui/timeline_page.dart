@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/link_text.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import 'linkified_text.dart';
@@ -45,7 +46,9 @@ class _TimelinePageState extends State<TimelinePage> {
     _load();
   }
 
-  int _totalChannels() => widget.account.chats.values.where((c) => c.isChannel && c.inMainList).length;
+  int _totalChannels() => widget.account.chats.values
+      .where((c) => c.isChannel && c.inMainList)
+      .length;
 
   /// 合并一页结果：去重、推进游标、判断是否还有更多。
   void _applySlice(TimelineSlice slice, List<TimelinePost> into) {
@@ -57,7 +60,9 @@ class _TimelinePageState extends State<TimelinePage> {
     _exhausted = {..._exhausted, ...slice.exhausted};
     into.sort((a, b) => b.message.date.compareTo(a.message.date));
     // 本页空且已经有频道被标记到底 → 没有更多；所有频道都到底 → 没有更多
-    _hasMore = !(slice.posts.isEmpty && slice.exhausted.isNotEmpty) && _exhausted.length < _totalChannels();
+    _hasMore =
+        !(slice.posts.isEmpty && slice.exhausted.isNotEmpty) &&
+        _exhausted.length < _totalChannels();
   }
 
   Future<void> _load() async {
@@ -103,7 +108,11 @@ class _TimelinePageState extends State<TimelinePage> {
       if (!mounted) return;
       setState(() => _loadingMore = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('加载更多失败：${e.toString().replaceFirst('Exception: ', '')}')),
+        SnackBar(
+          content: Text(
+            '加载更多失败：${e.toString().replaceFirst('Exception: ', '')}',
+          ),
+        ),
       );
     }
   }
@@ -125,7 +134,10 @@ class _TimelinePageState extends State<TimelinePage> {
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.arrow_back_rounded),
                 ),
-              const Text('频道订阅', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              const Text(
+                '频道订阅',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+              ),
               const Spacer(),
               IconButton(
                 tooltip: '刷新频道订阅',
@@ -152,11 +164,26 @@ class _TimelinePageState extends State<TimelinePage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.rss_feed_rounded, size: 44, color: scheme.onSurfaceVariant),
+              Icon(
+                Icons.rss_feed_rounded,
+                size: 44,
+                color: scheme.onSurfaceVariant,
+              ),
               const SizedBox(height: 12),
-              Text('读取频道帖子失败', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+              Text(
+                '读取频道帖子失败',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onSurface,
+                ),
+              ),
               const SizedBox(height: 6),
-              Text(_error!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, color: scheme.error)),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: scheme.error),
+              ),
               const SizedBox(height: 16),
               FilledButton(onPressed: _load, child: const Text('重试')),
             ],
@@ -171,14 +198,28 @@ class _TimelinePageState extends State<TimelinePage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.dynamic_feed_outlined, size: 44, color: scheme.onSurfaceVariant),
+              Icon(
+                Icons.dynamic_feed_outlined,
+                size: 44,
+                color: scheme.onSurfaceVariant,
+              ),
               const SizedBox(height: 12),
-              Text('暂无频道帖子', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+              Text(
+                '暂无频道帖子',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onSurface,
+                ),
+              ),
               const SizedBox(height: 6),
               Text(
                 '加入频道后，这里会聚合它们最近的帖子；也可以切到「聊天」页给频道标星。',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
@@ -215,7 +256,11 @@ class _TimelinePageState extends State<TimelinePage> {
           child: OutlinedButton.icon(
             onPressed: _loadingMore ? null : _loadMore,
             icon: _loadingMore
-                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
                 : const Icon(Icons.expand_more_rounded, size: 18),
             label: Text(_loadingMore ? '正在加载…' : '加载更多'),
           ),
@@ -225,7 +270,10 @@ class _TimelinePageState extends State<TimelinePage> {
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 14),
       child: Center(
-        child: Text('已加载全部帖子', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+        child: Text(
+          '已加载全部帖子',
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
       ),
     );
   }
@@ -252,6 +300,7 @@ class _TimelineCard extends StatefulWidget {
 class _TimelineCardState extends State<_TimelineCard> {
   bool _translating = false;
   String? _translation;
+  List<TextLink> _translationLinks = const [];
   String? _error;
 
   @override
@@ -273,12 +322,22 @@ class _TimelineCardState extends State<_TimelineCard> {
     setState(() {
       _translating = true;
       _error = null;
+      _translationLinks = const [];
     });
     try {
-      final out = await widget.state.translate(m.translatableText);
+      final sourceLinks = m.isPhoto
+          ? m.captionLinks
+          : (m.isDocument
+                ? (m.caption.isEmpty ? m.textLinks : m.captionLinks)
+                : m.textLinks);
+      final out = await widget.state.translateRich(
+        m.translatableText,
+        links: sourceLinks,
+      );
       if (!mounted) return;
       setState(() {
-        _translation = out;
+        _translation = out.text;
+        _translationLinks = out.links;
         _translating = false;
       });
     } catch (e) {
@@ -296,13 +355,27 @@ class _TimelineCardState extends State<_TimelineCard> {
     final post = widget.post;
     final m = post.message;
     final chat = widget.account.chats[post.chatId];
-    if (chat != null && chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+    if (chat != null &&
+        chat.photoFileId > 0 &&
+        chat.photoPath.isEmpty &&
+        !chat.photoRequested) {
       unawaited(widget.account.downloadAvatar(chat));
     }
-    final photoOk = m.isPhoto && m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
-    final body = m.isPhoto ? (m.caption.isEmpty ? '[图片]' : m.caption) : (m.isDocument ? (m.caption.isEmpty ? '[文件] ${m.docName}' : m.caption) : m.text);
-    final bodyLinks = m.isPhoto ? m.captionLinks : (m.isDocument ? (m.caption.isEmpty ? m.textLinks : m.captionLinks) : m.textLinks);
-    final onOpen = widget.onOpenChat == null ? null : () => widget.onOpenChat!(post.chatId);
+    final photoOk =
+        m.isPhoto && m.photoPath.isNotEmpty && File(m.photoPath).existsSync();
+    final body = m.isPhoto
+        ? (m.caption.isEmpty ? '[图片]' : m.caption)
+        : (m.isDocument
+              ? (m.caption.isEmpty ? '[文件] ${m.docName}' : m.caption)
+              : m.text);
+    final bodyLinks = m.isPhoto
+        ? m.captionLinks
+        : (m.isDocument
+              ? (m.caption.isEmpty ? m.textLinks : m.captionLinks)
+              : m.textLinks);
+    final onOpen = widget.onOpenChat == null
+        ? null
+        : () => widget.onOpenChat!(post.chatId);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -322,7 +395,11 @@ class _TimelineCardState extends State<_TimelineCard> {
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Row(
                 children: [
-                  CircleAvatarName(name: post.chatTitle, size: 34, imagePath: chat?.photoPath ?? ''),
+                  CircleAvatarName(
+                    name: post.chatTitle,
+                    size: 34,
+                    imagePath: chat?.photoPath ?? '',
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -332,12 +409,18 @@ class _TimelineCardState extends State<_TimelineCard> {
                           post.chatTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                         const SizedBox(height: 1),
                         Text(
                           formatChatListTime(m.date),
-                          style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                       ],
                     ),
@@ -345,17 +428,28 @@ class _TimelineCardState extends State<_TimelineCard> {
                   if (onOpen != null)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
-                      child: Icon(Icons.chevron_right_rounded, size: 18, color: scheme.onSurfaceVariant),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       color: scheme.secondaryContainer,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       '频道',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: scheme.onSecondaryContainer),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSecondaryContainer,
+                      ),
                     ),
                   ),
                 ],
@@ -376,7 +470,8 @@ class _TimelineCardState extends State<_TimelineCard> {
                       File(m.photoPath),
                       width: double.infinity,
                       fit: BoxFit.cover,
-                      errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+                      errorBuilder: (context, error, stack) =>
+                          const SizedBox.shrink(),
                     ),
                   ),
                 ),
@@ -388,25 +483,43 @@ class _TimelineCardState extends State<_TimelineCard> {
             LinkifiedText(
               body,
               links: bodyLinks,
-              style: TextStyle(fontSize: 14.5, height: 1.5, color: scheme.onSurface),
+              style: TextStyle(
+                fontSize: 14.5,
+                height: 1.5,
+                color: scheme.onSurface,
+              ),
+              chatId: post.chatId,
             ),
           ],
           if (_translation != null) ...[
             const SizedBox(height: 8),
-            Container(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+            Container(
+              height: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.5),
+            ),
             const SizedBox(height: 8),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
-                  child: Icon(Icons.translate_rounded, size: 14, color: scheme.primary),
+                  child: Icon(
+                    Icons.translate_rounded,
+                    size: 14,
+                    color: scheme.primary,
+                  ),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: SelectableText(
+                  child: LinkifiedText(
                     _translation!,
-                    style: TextStyle(fontSize: 14, height: 1.5, color: scheme.onSurface.withValues(alpha: 0.86)),
+                    links: _translationLinks,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.5,
+                      color: scheme.onSurface.withValues(alpha: 0.86),
+                    ),
+                    chatId: post.chatId,
                   ),
                 ),
               ],
@@ -415,7 +528,10 @@ class _TimelineCardState extends State<_TimelineCard> {
           if (_error != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Text('翻译失败：$_error', style: TextStyle(fontSize: 12, color: scheme.error)),
+              child: Text(
+                '翻译失败：$_error',
+                style: TextStyle(fontSize: 12, color: scheme.error),
+              ),
             ),
           if (m.translatableText.trim().isNotEmpty) ...[
             const SizedBox(height: 6),
@@ -425,9 +541,19 @@ class _TimelineCardState extends State<_TimelineCard> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6)),
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 1.6),
+                      ),
                       const SizedBox(width: 6),
-                      Text('翻译中…', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                      Text(
+                        '翻译中…',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
                     ],
                   )
                 else
@@ -435,15 +561,28 @@ class _TimelineCardState extends State<_TimelineCard> {
                     onTap: _translate,
                     borderRadius: BorderRadius.circular(6),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 3,
+                      ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.translate_rounded, size: 14, color: scheme.primary),
+                          Icon(
+                            Icons.translate_rounded,
+                            size: 14,
+                            color: scheme.primary,
+                          ),
                           const SizedBox(width: 4),
                           Text(
-                            _translation == null ? '翻译为${TranslatorLabels.labelOf(widget.state.targetLang)}' : '重新翻译',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary),
+                            _translation == null
+                                ? '翻译为${TranslatorLabels.labelOf(widget.state.targetLang)}'
+                                : '重新翻译',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.primary,
+                            ),
                           ),
                         ],
                       ),

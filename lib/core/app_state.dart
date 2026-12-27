@@ -7,6 +7,8 @@ import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'builtin_api.dart';
 import 'device_identity.dart';
 import 'direct_proxy.dart';
+import 'link_text.dart';
+import 'link_translation.dart';
 import 'rust_core.dart';
 import 'td_account.dart';
 import 'translation_providers.dart';
@@ -600,6 +602,22 @@ class AppState extends ChangeNotifier {
   }) {
     return Translator.translate(
       text: text,
+      targetLang: targetLang ?? this.targetLang,
+      endpoint: translateEndpoint,
+      provider: provider ?? translateProvider,
+      credentials: translateCredentials,
+    );
+  }
+
+  Future<LinkedTranslation> translateRich(
+    String text, {
+    List<TextLink> links = const [],
+    String? targetLang,
+    String? provider,
+  }) {
+    return Translator.translateRich(
+      text: text,
+      links: links,
       targetLang: targetLang ?? this.targetLang,
       endpoint: translateEndpoint,
       provider: provider ?? translateProvider,

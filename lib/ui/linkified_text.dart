@@ -13,13 +13,20 @@ typedef ExternalLinkOpener = Future<bool> Function(String url);
 
 /// 统一打开消息里的链接：Telegram 站内链接优先走应用内会话跳转，
 /// 其余地址交给系统浏览器；显式传入 [opener] 时（测试或特殊场景）只走回调。
-Future<bool> openLinkUrl(String url, {ExternalLinkOpener? opener}) async {
+Future<bool> openLinkUrl(
+  String url, {
+  ExternalLinkOpener? opener,
+  int? hashtagChatId,
+}) async {
   final target = url.trim();
   if (!isAllowedExternalUrl(target)) return false;
   if (opener != null) return opener(target);
   final hashtag = hashtagFromUrl(target);
   if (hashtag.isNotEmpty) {
-    final opened = await HashtagSearchLauncher.open(hashtag);
+    final opened = await HashtagSearchLauncher.open(
+      hashtag,
+      chatId: hashtagChatId,
+    );
     if (opened) return true;
   }
   if (parseTelegramLinkTarget(target) != null) {
@@ -36,6 +43,7 @@ class LinkifiedText extends StatefulWidget {
     super.key,
     this.style,
     this.links = const [],
+    this.chatId,
     this.maxLines,
     this.overflow,
     this.opener,
@@ -46,6 +54,9 @@ class LinkifiedText extends StatefulWidget {
 
   /// 来自消息文本实体的链接；为空时自动识别正文里的网址。
   final List<TextLink> links;
+
+  /// 标签点击后用于提供「此聊天」页签的会话 id；与当前展示无关时可为空。
+  final int? chatId;
   final int? maxLines;
   final TextOverflow? overflow;
   final ExternalLinkOpener? opener;
@@ -71,7 +82,7 @@ class _LinkifiedTextState extends State<LinkifiedText> {
   }
 
   Future<void> _open(String url) async {
-    await openLinkUrl(url, opener: widget.opener);
+    await openLinkUrl(url, opener: widget.opener, hashtagChatId: widget.chatId);
   }
 
   @override
@@ -105,12 +116,14 @@ class _LinkifiedTextState extends State<LinkifiedText> {
       }
       final recognizer = TapGestureRecognizer()..onTap = () => _open(link.url);
       _recognizers.add(recognizer);
-      spans.add(TextSpan(
-        text: widget.text.substring(link.start, link.end),
-        style: linkStyle,
-        recognizer: recognizer,
-        mouseCursor: SystemMouseCursors.click,
-      ));
+      spans.add(
+        TextSpan(
+          text: widget.text.substring(link.start, link.end),
+          style: linkStyle,
+          recognizer: recognizer,
+          mouseCursor: SystemMouseCursors.click,
+        ),
+      );
       cursor = link.end;
     }
     if (cursor < widget.text.length) {

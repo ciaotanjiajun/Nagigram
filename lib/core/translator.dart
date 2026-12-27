@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'digest.dart';
+import 'link_text.dart';
+import 'link_translation.dart';
 
 /// 消息翻译：
 /// - 支持 Google、DeepL、Microsoft、Yandex、Lingocloud、YouDao、Sogou、Baidu 八家服务商；
@@ -185,6 +187,30 @@ class Translator {
     return restoreFormatting(raw, protected.tokens);
   }
 
+  /// 翻译并保留消息里的链接与软链锚文本：锚文本用占位符保护，译文回来后
+  /// 还原到原位置并重建译文坐标系的点击范围。
+  static Future<LinkedTranslation> translateRich({
+    required String text,
+    List<TextLink> links = const [],
+    required String targetLang,
+    String endpoint = '',
+    String provider = google,
+    Map<String, String> credentials = const {},
+  }) async {
+    final trimmedText = text.trim();
+    if (trimmedText.isEmpty)
+      return const LinkedTranslation(text: '', links: []);
+    final protected = protectLinksForTranslation(trimmedText, links);
+    final raw = await translate(
+      text: protected.text,
+      targetLang: targetLang,
+      endpoint: endpoint,
+      provider: provider,
+      credentials: credentials,
+    );
+    return restoreLinksInTranslation(raw, protected.links);
+  }
+
   static Future<String> _translateRaw(
     String text, {
     required String targetLang,
@@ -323,11 +349,10 @@ class Translator {
     required String targetLang,
   }) async {
     final target = _microsoftTarget(targetLang);
-    final uri = Uri.https(
-      'edge.microsoft.com',
-      '/translate/translatetext',
-      {'to': target, 'isEnterpriseClient': 'false'},
-    );
+    final uri = Uri.https('edge.microsoft.com', '/translate/translatetext', {
+      'to': target,
+      'isEnterpriseClient': 'false',
+    });
     final reply = await _send(
       method: 'POST',
       uri: uri,
@@ -486,8 +511,7 @@ class Translator {
         'trans_type': 'auto2$target',
         'detect': true,
         'media': 'text',
-        'request_id':
-            'nagigram-${DateTime.now().millisecondsSinceEpoch}',
+        'request_id': 'nagigram-${DateTime.now().millisecondsSinceEpoch}',
       }),
     );
     _requireOk(reply, 'Lingocloud');
@@ -499,9 +523,7 @@ class Translator {
     }
     if (t is String && t.trim().isNotEmpty) return t.trim();
     final msg = data is Map ? (data['message'] ?? data['error']) : null;
-    throw Exception(
-      msg == null ? 'Lingocloud 返回内容为空' : 'Lingocloud 翻译失败：$msg',
-    );
+    throw Exception(msg == null ? 'Lingocloud 返回内容为空' : 'Lingocloud 翻译失败：$msg');
   }
 
   static Future<String> _translateYoudao({
@@ -617,10 +639,42 @@ class Translator {
       'no': 'nb',
     };
     const supported = {
-      'ar', 'bg', 'cs', 'da', 'de', 'el', 'en-gb', 'en-us', 'es', 'es-419',
-      'et', 'fi', 'fr', 'he', 'hu', 'id', 'it', 'ja', 'ko', 'lt', 'lv', 'nb',
-      'nl', 'pl', 'pt-br', 'pt-pt', 'ro', 'ru', 'sk', 'sl', 'sv', 'tr', 'uk',
-      'vi', 'zh-hans', 'zh-hant',
+      'ar',
+      'bg',
+      'cs',
+      'da',
+      'de',
+      'el',
+      'en-gb',
+      'en-us',
+      'es',
+      'es-419',
+      'et',
+      'fi',
+      'fr',
+      'he',
+      'hu',
+      'id',
+      'it',
+      'ja',
+      'ko',
+      'lt',
+      'lv',
+      'nb',
+      'nl',
+      'pl',
+      'pt-br',
+      'pt-pt',
+      'ro',
+      'ru',
+      'sk',
+      'sl',
+      'sv',
+      'tr',
+      'uk',
+      'vi',
+      'zh-hans',
+      'zh-hant',
     };
     final target = map[lang] ?? lang.toLowerCase();
     if (!supported.contains(target.toLowerCase())) {
@@ -630,11 +684,7 @@ class Translator {
   }
 
   static String _microsoftTarget(String lang) {
-    const map = {
-      'zh-CN': 'zh-Hans',
-      'zh-TW': 'zh-Hant',
-      'no': 'nb',
-    };
+    const map = {'zh-CN': 'zh-Hans', 'zh-TW': 'zh-Hant', 'no': 'nb'};
     return map[lang] ?? lang;
   }
 
@@ -644,20 +694,12 @@ class Translator {
   }
 
   static String _sogouTarget(String lang) {
-    const map = {
-      'zh-CN': 'zh-CHS',
-      'zh-TW': 'zh-CHT',
-    };
+    const map = {'zh-CN': 'zh-CHS', 'zh-TW': 'zh-CHT'};
     return map[lang] ?? lang;
   }
 
   static String _caiyunTarget(String lang) {
-    const map = {
-      'zh-CN': 'zh',
-      'zh-TW': 'zh',
-      'en': 'en',
-      'ja': 'ja',
-    };
+    const map = {'zh-CN': 'zh', 'zh-TW': 'zh', 'en': 'en', 'ja': 'ja'};
     final target = map[lang];
     if (target == null) {
       throw Exception('Lingocloud 暂不支持该目标语言，请切换其他翻译服务商');
@@ -666,12 +708,7 @@ class Translator {
   }
 
   static String _youdaoLang(String lang) {
-    const map = {
-      'zh-CN': 'zh-CHS',
-      'zh-TW': 'zh-CHT',
-      'ja': 'ja',
-      'ko': 'ko',
-    };
+    const map = {'zh-CN': 'zh-CHS', 'zh-TW': 'zh-CHT', 'ja': 'ja', 'ko': 'ko'};
     return map[lang] ?? lang;
   }
 
@@ -749,18 +786,15 @@ class Translator {
       (m) => hold(m.group(0)!),
     );
     // URL（Markdown 链接目标与裸链接都保留原样）
-    output = output.replaceAllMapped(
-      RegExp(r'https?://[^\s<>()\[\]]+'),
-      (m) {
-        final raw = m.group(0)!;
-        // 末尾常见标点不吞进去
-        final trailing = RegExp(r'[.,;:!?。，；：！？]+$').firstMatch(raw);
-        if (trailing == null) return hold(raw);
-        final cut = raw.length - trailing.group(0)!.length;
-        if (cut <= 0) return hold(raw);
-        return '${hold(raw.substring(0, cut))}${trailing.group(0)}';
-      },
-    );
+    output = output.replaceAllMapped(RegExp(r'https?://[^\s<>()\[\]]+'), (m) {
+      final raw = m.group(0)!;
+      // 末尾常见标点不吞进去
+      final trailing = RegExp(r'[.,;:!?。，；：！？]+$').firstMatch(raw);
+      if (trailing == null) return hold(raw);
+      final cut = raw.length - trailing.group(0)!.length;
+      if (cut <= 0) return hold(raw);
+      return '${hold(raw.substring(0, cut))}${trailing.group(0)}';
+    });
     return ProtectedText(output, tokens);
   }
 
@@ -768,10 +802,7 @@ class Translator {
   static String restoreFormatting(String translated, List<String> tokens) {
     var out = translated;
     for (var i = 0; i < tokens.length; i++) {
-      final pattern = RegExp(
-        'NG\\s*TOKEN\\s*$i\\s*END',
-        caseSensitive: false,
-      );
+      final pattern = RegExp('NG\\s*TOKEN\\s*$i\\s*END', caseSensitive: false);
       out = out.replaceAll(pattern, tokens[i]);
     }
     return out;
@@ -911,7 +942,8 @@ class Translator {
     HttpClient? client,
   }) async {
     final ownClient = client == null;
-    final http = client ??
+    final http =
+        client ??
         (HttpClient()..connectionTimeout = const Duration(seconds: 10));
     try {
       final req = await http
@@ -942,9 +974,7 @@ class Translator {
         }
       }
       if (res.statusCode == 429) {
-        throw Exception(
-          '翻译服务限流 · HTTP 429 · 请稍后重试或切换其他翻译服务商',
-        );
+        throw Exception('翻译服务限流 · HTTP 429 · 请稍后重试或切换其他翻译服务商');
       }
       return _HttpReply(res.statusCode, text);
     } on TimeoutException {
