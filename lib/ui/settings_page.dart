@@ -144,22 +144,12 @@ class _SettingsPageState extends State<SettingsPage> {
     if (u.hasUpdate) {
       final result = await u.startUpdate();
       if (!mounted) return;
-      if (result != null) {
-        _snack(result);
-      } else if (u.downloadError != null) {
-        _snack(u.downloadError!);
-      }
+      if (result != null) _snack(result);
       return;
     }
+    // 与 Music 一致：检查结果、已是最新与失败原因都写在更新行本身，
+    // 不再额外弹 SnackBar。
     await u.check();
-    if (!mounted) return;
-    // 与 Music 一致：发现新版本后只更新当前行的新版本号与「点击更新」，
-    // 再点一次就直接下载安装，不再额外弹 SnackBar。
-    if (u.error != null) {
-      _snack('检查更新失败：${u.error}');
-    } else if (!u.hasUpdate) {
-      _snack('已是最新版本');
-    }
   }
 
   @override

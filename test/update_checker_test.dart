@@ -228,7 +228,23 @@ void main() {
       );
       await checker.check();
       expect(checker.hasUpdate, isFalse);
-      expect(checker.latestVersion, '2026.12.26.10');
+      expect(checker.latestVersion, isNull);
+      expect(checker.upToDate, isTrue);
+      expect(checker.error, isNull);
+    });
+
+    test('silent check does not mark the row as up to date', () async {
+      final raw = [_release(tag: 'v2026.12.26.10', prerelease: true)];
+      final checker = UpdateChecker(
+        currentVersion: '2026.12.26.10',
+        channel: updateChannelBeta,
+        platform: 'windows',
+        fetchReleases: () async => jsonEncode(raw),
+      );
+      await checker.check(silent: true);
+      expect(checker.hasUpdate, isFalse);
+      expect(checker.latestVersion, isNull);
+      expect(checker.upToDate, isFalse);
     });
 
     test(
@@ -242,6 +258,8 @@ void main() {
         );
         await manual.check();
         expect(manual.error, isNotNull);
+        expect(manual.latestVersion, isNull);
+        expect(manual.upToDate, isFalse);
 
         final silent = UpdateChecker(
           currentVersion: '2026.12.26.2',
@@ -270,6 +288,9 @@ void main() {
       expect(checker.latestVersion, '2026.12.26.10');
       await checker.setChannel(updateChannelStable);
       expect(checker.channel, updateChannelStable);
+      expect(checker.latestVersion, isNull);
+      expect(checker.upToDate, isFalse);
+      await checker.check();
       expect(checker.latestVersion, '2026.12.26.3');
     });
 

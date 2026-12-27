@@ -289,6 +289,7 @@ class UpdateChecker extends ChangeNotifier {
 
   bool checking = false;
   bool checked = false;
+  bool upToDate = false;
   UpdateInfo? latest;
   String? error;
   DateTime? lastChecked;
@@ -320,6 +321,8 @@ class UpdateChecker extends ChangeNotifier {
     if (busy) return;
     checking = true;
     error = null;
+    downloadError = null;
+    if (!silent) upToDate = false;
     notifyListeners();
     try {
       final body = await _fetchReleases();
@@ -330,13 +333,19 @@ class UpdateChecker extends ChangeNotifier {
         channel: channel,
         platform: platform,
       );
-      latest = picked == null ? null : _infoFromRelease(picked);
+      final info = picked == null ? null : _infoFromRelease(picked);
+      final newer =
+          info != null && compareVersions(info.version, currentVersion) > 0;
+      latest = newer ? info : null;
+      upToDate = !silent && !newer;
       checked = true;
       lastChecked = DateTime.now();
     } catch (e) {
       lastChecked = DateTime.now();
       if (!silent) {
-        error = e is UpdateException ? e.message : '检查更新失败';
+        latest = null;
+        upToDate = false;
+        error = e is UpdateException ? e.message : '检查失败：$e';
       }
     } finally {
       checking = false;
@@ -352,11 +361,11 @@ class UpdateChecker extends ChangeNotifier {
     channel = next;
     latest = null;
     checked = false;
+    upToDate = false;
     error = null;
     downloadError = null;
     downloadedFile = null;
     notifyListeners();
-    await check(silent: true);
   }
 
   static Future<String> _fetchReleaseList() async {

@@ -433,7 +433,8 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Widget _buildChatList(BuildContext context, ColorScheme scheme, TdAccount acc, List<TgChat> chats) {
-    final connected = acc.connectionState == 'connectionStateReady';
+    final connected = acc.connectionState == 'connectionStateReady' ||
+        acc.connectionState == 'connectionStateUpdating';
     final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
     return Column(
       children: [

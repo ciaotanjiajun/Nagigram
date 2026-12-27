@@ -175,7 +175,129 @@ void main() {
     expect(find.text('正在下载 45%'), findsOneWidget);
     expect(find.text('正在下载更新'), findsNothing);
     expect(find.text('45%'), findsNothing);
+    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('update row keeps current version while checking', (
+    tester,
+  ) async {
+    final checker = UpdateChecker(
+      currentVersion: '2026.12.27.9',
+      channel: updateChannelBeta,
+      platform: 'windows',
+    );
+    addTearDown(checker.dispose);
+    checker.checking = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    expect(find.text('正在检查更新…'), findsOneWidget);
+    expect(find.text('v2026.12.27.9'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('update row shows up-to-date title with current version', (
+    tester,
+  ) async {
+    final checker = UpdateChecker(
+      currentVersion: '2026.12.27.9',
+      channel: updateChannelBeta,
+      platform: 'windows',
+    );
+    addTearDown(checker.dispose);
+    checker.upToDate = true;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    expect(find.text('已是最新版本'), findsOneWidget);
+    expect(find.text('v2026.12.27.9'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('update row keeps version and shows inline failure notice', (
+    tester,
+  ) async {
+    final checker = UpdateChecker(
+      currentVersion: '2026.12.27.9',
+      channel: updateChannelBeta,
+      platform: 'windows',
+    );
+    addTearDown(checker.dispose);
+    checker.error = '网络连接失败，请稍后重试';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    expect(find.text('检查更新失败'), findsOneWidget);
+    expect(find.text('v2026.12.27.9'), findsOneWidget);
+    expect(find.text('网络连接失败，请稍后重试'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+  });
+
+  testWidgets('download failure keeps update action and inline notice', (
+    tester,
+  ) async {
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+    checker.downloadError = '下载失败：网络中断';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateSettingsRow(checker: checker, onTap: () {}),
+        ),
+      ),
+    );
+
+    expect(find.text('发现新版本 2026.12.27.10'), findsOneWidget);
+    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
+    expect(find.text('下载失败：网络中断'), findsOneWidget);
+  });
+
+  testWidgets('update row fits a narrow phone width during download', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final checker = _checkerWithUpdate();
+    addTearDown(checker.dispose);
+    checker.downloading = true;
+    checker.progress = 0.45;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(14),
+            child: UpdateSettingsRow(checker: checker, onTap: () {}),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('正在下载 45%'), findsOneWidget);
+    expect(find.text('19.9 MB | 点击更新'), findsOneWidget);
   });
 
   test('update status titles follow Music wording', () {
@@ -198,5 +320,13 @@ void main() {
     checker.installing = false;
     checker.checking = true;
     expect(updateStatusTitle(checker), '正在检查更新…');
+
+    checker.checking = false;
+    checker.latest = null;
+    checker.upToDate = true;
+    expect(updateStatusTitle(checker), '已是最新版本');
+    checker.upToDate = false;
+    checker.error = '网络连接失败，请稍后重试';
+    expect(updateStatusTitle(checker), '检查更新失败');
   });
 }

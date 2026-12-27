@@ -281,11 +281,11 @@ class _HomePageState extends State<HomePage> {
     return true;
   }
 
-  /// 启动后延迟静默检查一次主程序更新：发现新版本且开启「接收更新通知」时
-  /// 弹窗提示；同一版本只提示一次；网络失败不打扰用户。
+  /// 启动后延迟静默检查一次主程序更新：即使关闭「接收更新通知」也照常检查，
+  /// 但只在开启通知时弹窗提示；同一版本只提示一次；网络失败不打扰用户。
   Future<void> _silentUpdateCheck() async {
     final state = widget.state;
-    if (!mounted || state.demo || !state.updateNotifications) return;
+    if (!mounted || state.demo) return;
     try {
       await state.updates.check(silent: true);
       if (!mounted) return;
