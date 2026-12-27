@@ -183,6 +183,14 @@ class TgMessage {
     this.voiceDuration = 0,
     this.voiceSize = 0,
     this.voicePath = '',
+    this.isAudio = false,
+    this.audioFileId = 0,
+    this.audioTitle = '',
+    this.audioPerformer = '',
+    this.audioFileName = '',
+    this.audioDuration = 0,
+    this.audioSize = 0,
+    this.audioPath = '',
     this.isVideo = false,
     this.videoFileId = 0,
     this.videoName = '',
@@ -280,6 +288,37 @@ class TgMessage {
   bool voiceLoading = false;
   String? voiceError;
 
+  /// messageAudio：音乐/音频消息，TDLib file_id、标题、歌手、文件名、时长（秒）、大小、本地路径
+  bool isAudio;
+  int audioFileId;
+  String audioTitle;
+  String audioPerformer;
+  String audioFileName;
+  int audioDuration;
+  int audioSize;
+  String audioPath;
+
+  /// 音频下载状态（运行期）
+  bool audioLoading = false;
+  String? audioError;
+
+  /// 界面展示用的音频标题与副标题。
+  String get audioLabel {
+    final title = audioTitle.trim();
+    if (title.isNotEmpty) return title;
+    final name = audioFileName.trim();
+    if (name.isNotEmpty) return name;
+    return '未命名音频';
+  }
+
+  String get audioSubtitle {
+    final performer = audioPerformer.trim();
+    if (performer.isNotEmpty) return performer;
+    final title = audioTitle.trim();
+    final name = audioFileName.trim();
+    return title.isNotEmpty && name.isNotEmpty && name != title ? name : '';
+  }
+
   /// messageVideo：视频消息，TDLib file_id、文件名、大小、时长（秒）、本地路径
   bool isVideo;
   int videoFileId;
@@ -329,11 +368,18 @@ class TgMessage {
 
   /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸不翻译）
   String get translatableText =>
-      (isPhoto || isDocument || isVoice || isVideo) ? caption : text;
+      (isPhoto || isDocument || isVoice || isAudio || isVideo) ? caption : text;
 
   /// 是否支持直接编辑正文：仅自己发送的普通文本消息。
   bool get canEditText =>
-      isOutgoing && !isPhoto && !isDocument && !isVoice && !isVideo && !isSticker && text.trim().isNotEmpty;
+      isOutgoing &&
+      !isPhoto &&
+      !isDocument &&
+      !isVoice &&
+      !isAudio &&
+      !isVideo &&
+      !isSticker &&
+      text.trim().isNotEmpty;
 
   /// 消息菜单与回复引用里使用的简短预览。
   String get actionPreview {
@@ -342,6 +388,7 @@ class TgMessage {
     if (isPhoto) return '[图片]';
     if (isVideo) return '[视频]';
     if (isVoice) return '[语音]';
+    if (isAudio) return '[音频] ${audioLabel}';
     if (isDocument) return '[文件]';
     if (isSticker) return '[贴纸]';
     return '[消息]';
@@ -519,6 +566,37 @@ class TgMessage {
       if (voiceFileId <= 0) isVoice = false;
     }
 
+    // ── 音频 messageAudio ──
+    var isAudio = type == 'messageAudio';
+    var audioFileId = 0;
+    var audioTitle = '';
+    var audioPerformer = '';
+    var audioFileName = '';
+    var audioDuration = 0;
+    var audioSize = 0;
+    var audioPath = '';
+    if (isAudio && content != null) {
+      final au = content['audio'];
+      if (au is Map) {
+        audioTitle = ((au['title'] as String?) ?? '').trim();
+        audioPerformer = ((au['performer'] as String?) ?? '').trim();
+        audioFileName = ((au['file_name'] as String?) ?? '').trim();
+        audioDuration = (au['duration'] is num)
+            ? (au['duration'] as num).toInt()
+            : 0;
+        final f = au['audio'];
+        if (f is Map) {
+          audioFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
+          audioSize = _fileSize(f);
+          final local = f['local'];
+          if (local is Map && local['is_downloading_completed'] == true) {
+            audioPath = (local['path'] as String?) ?? '';
+          }
+        }
+      }
+      if (audioFileId <= 0) isAudio = false;
+    }
+
     // ── 视频 messageVideo / 动图 messageAnimation ──
     // 动图本质也是 mp4 视频，统一按视频字段保存；收藏和网盘里才能下载并用系统播放器打开。
     final isAnimation = type == 'messageAnimation';
@@ -621,6 +699,14 @@ class TgMessage {
       voiceDuration: voiceDuration,
       voiceSize: voiceSize,
       voicePath: voicePath,
+      isAudio: isAudio,
+      audioFileId: audioFileId,
+      audioTitle: audioTitle,
+      audioPerformer: audioPerformer,
+      audioFileName: audioFileName,
+      audioDuration: audioDuration,
+      audioSize: audioSize,
+      audioPath: audioPath,
       isVideo: isVideo,
       videoFileId: videoFileId,
       videoName: videoName,
@@ -641,7 +727,9 @@ class TgMessage {
           raw['sending_state'] is Map &&
           (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
       replyToMessageId: replyToMessageId,
-      editDate: (raw['edit_date'] is num) ? (raw['edit_date'] as num).toInt() : 0,
+      editDate: (raw['edit_date'] is num)
+          ? (raw['edit_date'] as num).toInt()
+          : 0,
       isPinned: raw['is_pinned'] == true,
     );
   }

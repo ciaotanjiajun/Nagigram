@@ -1409,7 +1409,11 @@ class TdAccount extends ChangeNotifier {
       if (base.isNotEmpty) {
         name = base;
       } else {
-        final ext = kind == 'video' ? 'mp4' : (kind == 'voice' ? 'ogg' : 'bin');
+        final ext = kind == 'video'
+            ? 'mp4'
+            : (kind == 'voice'
+                  ? 'ogg'
+                  : (kind == 'audio' ? 'mp3' : 'bin'));
         name = DownloadsStore.fallbackName(
           id: '${kind}_$messageId',
           extension: ext,
@@ -1513,6 +1517,62 @@ class TdAccount extends ChangeNotifier {
       m.voiceError = e.toString().replaceFirst('Exception: ', '');
     } finally {
       m.voiceLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// 下载音频消息到本地并写回 [TgMessage.audioPath]；由用户点「播放」或「下载」调用。
+  Future<void> downloadAudio(TgMessage m) async {
+    if (!m.isAudio || m.audioFileId <= 0 || m.audioLoading) return;
+    if (m.audioPath.isNotEmpty && File(m.audioPath).existsSync()) return;
+    m.audioLoading = true;
+    m.audioError = null;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 420));
+        if (demoVoicePath.isNotEmpty && File(demoVoicePath).existsSync()) {
+          m.audioPath = demoVoicePath;
+        } else {
+          final dir = Directory(
+            '${demoDataDir.isEmpty ? Directory.systemTemp.path : demoDataDir}${Platform.pathSeparator}demo',
+          )..createSync(recursive: true);
+          final file = File(
+            '${dir.path}${Platform.pathSeparator}demo_audio.wav',
+          )..writeAsStringSync('demo audio placeholder', flush: true);
+          m.audioPath = file.path;
+        }
+        return;
+      }
+      final res = await invokeChecked('downloadFile', {
+        'file_id': m.audioFileId,
+        'priority': downloadPriority,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 300));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        m.audioPath = path;
+        unawaited(
+          _exportDownloadedFile(
+            path,
+            m.audioFileName.trim().isNotEmpty
+                ? m.audioFileName.trim()
+                : '${m.audioLabel}.mp3',
+            'audio',
+            m.id,
+          ),
+        );
+      } else {
+        m.audioError = '音频下载未完成';
+      }
+    } catch (e) {
+      m.audioError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      m.audioLoading = false;
       notifyListeners();
     }
   }
@@ -1919,6 +1979,7 @@ class TdAccount extends ChangeNotifier {
             'searchMessagesFilterVideo' => m.isVideo,
             'searchMessagesFilterDocument' => m.isDocument,
             'searchMessagesFilterPhoto' => m.isPhoto,
+            'searchMessagesFilterAudio' => m.isAudio,
             _ => false,
           };
           if (!match) continue;
@@ -1935,6 +1996,7 @@ class TdAccount extends ChangeNotifier {
         messages: all.sublist(start, end),
         nextOffset: end < all.length ? '$end' : '',
         hasMore: end < all.length,
+        total: all.length,
       );
     }
 
@@ -1977,10 +2039,14 @@ class TdAccount extends ChangeNotifier {
     } else if (found is Map && found['next_offset'] is String) {
       next = found['next_offset'] as String;
     }
+    final total = (res['total_count'] is num)
+        ? (res['total_count'] as num).toInt()
+        : 0;
     return MediaSlice(
       messages: out,
       nextOffset: next,
       hasMore: next.isNotEmpty && out.isNotEmpty,
+      total: total,
     );
   }
 
@@ -2626,6 +2692,14 @@ class TdAccount extends ChangeNotifier {
         voiceDuration: src.voiceDuration,
         voiceSize: src.voiceSize,
         voicePath: src.voicePath,
+        isAudio: src.isAudio,
+        audioFileId: src.audioFileId,
+        audioTitle: src.audioTitle,
+        audioPerformer: src.audioPerformer,
+        audioFileName: src.audioFileName,
+        audioDuration: src.audioDuration,
+        audioSize: src.audioSize,
+        audioPath: src.audioPath,
         isVideo: src.isVideo,
         videoFileId: src.videoFileId,
         videoName: src.videoName,
@@ -2758,6 +2832,8 @@ class TdAccount extends ChangeNotifier {
         return m.docPath;
       case 'voice':
         return m.voicePath;
+      case 'audio':
+        return m.audioPath;
       default:
         return '';
     }
@@ -2771,6 +2847,8 @@ class TdAccount extends ChangeNotifier {
         return m.docLoading;
       case 'voice':
         return m.voiceLoading;
+      case 'audio':
+        return m.audioLoading;
       default:
         return false;
     }
@@ -2807,16 +2885,22 @@ class TdAccount extends ChangeNotifier {
         m.voiceLoading = false;
         m.voiceError = null;
         break;
+      case 'audio':
+        m.audioPath = '';
+        m.audioLoading = false;
+        m.audioError = null;
+        break;
     }
     notifyListeners();
     return freed;
   }
 
-  /// 清空所有已下载的视频、文件、语音缓存，返回释放的字节数。
+  /// 清空所有已下载的视频、文件、语音、音频缓存，返回释放的字节数。
   Future<int> clearAllLocalMedia({
     bool videos = true,
     bool documents = true,
     bool voices = true,
+    bool audios = true,
   }) async {
     var freed = 0;
     for (final m in allCachedMessages) {
@@ -2828,6 +2912,9 @@ class TdAccount extends ChangeNotifier {
       }
       if (voices && (m.isVoice || m.voicePath.isNotEmpty)) {
         freed += await deleteLocalMedia(m, 'voice');
+      }
+      if (audios && (m.isAudio || m.audioPath.isNotEmpty)) {
+        freed += await deleteLocalMedia(m, 'audio');
       }
     }
     notifyListeners();
@@ -3185,6 +3272,20 @@ class TdAccount extends ChangeNotifier {
           voiceDuration: 6,
           voiceSize: 1059144,
         ),
+        TgMessage(
+          id: 108,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 200,
+          text: '[音频] 云端漫步',
+          isAudio: true,
+          audioFileId: 9905,
+          audioTitle: '云端漫步',
+          audioPerformer: 'Nagigram Demo',
+          audioFileName: 'cloud-walk.mp3',
+          audioDuration: 186,
+          audioSize: 4325376,
+        ),
       ],
     );
     seed(
@@ -3282,6 +3383,20 @@ class TdAccount extends ChangeNotifier {
           videoSize: 8388608,
           videoDuration: 42,
         ),
+        TgMessage(
+          id: 305,
+          chatId: 3,
+          isOutgoing: false,
+          date: now - 83800,
+          text: '[音频] 夜航星',
+          isAudio: true,
+          audioFileId: 9906,
+          audioTitle: '夜航星',
+          audioPerformer: 'Demo Studio',
+          audioFileName: 'night-flight.mp3',
+          audioDuration: 214,
+          audioSize: 5242880,
+        ),
       ],
     );
     seed(TgChat(id: 6, title: 'Rust 日报', type: 'channel', order: 2500), [
@@ -3337,6 +3452,20 @@ class TdAccount extends ChangeNotifier {
         isOutgoing: true,
         date: now - 86400,
         text: 'Rust + Flutter 桌面开发实践：Rust 负责核心逻辑，Flutter 负责界面。',
+      ),
+      TgMessage(
+        id: 504,
+        chatId: 5,
+        isOutgoing: true,
+        date: now - 86300,
+        text: '[音频] 午后咖啡',
+        isAudio: true,
+        audioFileId: 9907,
+        audioTitle: '午后咖啡',
+        audioPerformer: 'Nagigram Demo',
+        audioFileName: 'afternoon-coffee.mp3',
+        audioDuration: 165,
+        audioSize: 3984588,
       ),
     ]);
     if (loginPreview) {

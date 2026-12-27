@@ -62,6 +62,10 @@ class _CloudPageState extends State<CloudPage> {
       final name = m.docName.trim();
       if (name.isNotEmpty) return name;
     }
+    if (m.isAudio) {
+      final perf = m.audioPerformer.trim();
+      return perf.isEmpty ? m.audioLabel : '${m.audioLabel} · $perf';
+    }
     if (m.isPhoto) return '图片';
     if (m.isVoice) return '语音消息';
     if (m.isSticker) return '贴纸';
@@ -593,7 +597,8 @@ class _SavedRowState extends State<_SavedRow> {
   TgMessage get m => widget.message;
   TdAccount get acc => widget.account;
 
-  List<TextLink> get _links => (m.isPhoto || m.isDocument || m.isVoice || m.isVideo)
+  List<TextLink> get _links =>
+      (m.isPhoto || m.isDocument || m.isVoice || m.isAudio || m.isVideo)
       ? m.captionLinks
       : m.textLinks;
 
@@ -607,6 +612,10 @@ class _SavedRowState extends State<_SavedRow> {
     if (m.isDocument) {
       final name = m.docName.trim();
       if (name.isNotEmpty) return name;
+    }
+    if (m.isAudio) {
+      final perf = m.audioPerformer.trim();
+      return perf.isEmpty ? m.audioLabel : '${m.audioLabel} · $perf';
     }
     if (m.isPhoto) return '图片';
     if (m.isVoice) return '语音消息';
@@ -782,6 +791,15 @@ class _SavedRowState extends State<_SavedRow> {
         pathOf: () => m.voicePath,
         download: () => acc.downloadVoice(m),
         errorOf: () => m.voiceError,
+        fallbackError: '未完成',
+      );
+      return;
+    }
+    if (m.isAudio) {
+      await _openMedia(
+        pathOf: () => m.audioPath,
+        download: () => acc.downloadAudio(m),
+        errorOf: () => m.audioError,
         fallbackError: '未完成',
       );
       return;

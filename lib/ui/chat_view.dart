@@ -296,6 +296,10 @@ class _ChatViewState extends State<ChatView> {
           m.voiceError = null;
           widget.account.downloadVoice(m);
         },
+        onDownloadAudio: () {
+          m.audioError = null;
+          widget.account.downloadAudio(m);
+        },
         onDownloadVideo: () async {
           m.videoError = null;
           final target = await widget.account.prepareVideoPlayback(m);
@@ -929,6 +933,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onRetryPhoto,
     required this.onDownloadDocument,
     required this.onDownloadVoice,
+    required this.onDownloadAudio,
     required this.onDownloadVideo,
     required this.onRetrySticker,
   });
@@ -950,6 +955,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onRetryPhoto;
   final VoidCallback onDownloadDocument;
   final VoidCallback onDownloadVoice;
+  final VoidCallback onDownloadAudio;
   final VoidCallback onDownloadVideo;
   final VoidCallback onRetrySticker;
 
@@ -1383,6 +1389,129 @@ class _MessageBubble extends StatelessWidget {
               ),
               child: Text(
                 message.voiceError == null ? '下载' : '重试',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _audioView(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final fg = message.isOutgoing
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface;
+    final downloaded =
+        message.audioPath.isNotEmpty && File(message.audioPath).existsSync();
+    final dur = formatDuration(message.audioDuration);
+    final size = _formatBytes(message.audioSize);
+    final meta = [if (dur.isNotEmpty) dur, if (size.isNotEmpty) size].join(' · ');
+    final performer = message.audioPerformer.trim();
+    final String status;
+    if (message.audioLoading) {
+      status = '正在下载音频…';
+    } else if (message.audioError != null) {
+      status = '下载失败：${message.audioError}';
+    } else if (downloaded) {
+      status = meta.isEmpty ? '已下载 · 用系统播放器打开' : '$meta · 已下载 · 用系统播放器打开';
+    } else {
+      status = meta.isEmpty ? '点击下载后播放' : '$meta · 点击下载后播放';
+    }
+    return Container(
+      constraints: const BoxConstraints(minWidth: 240, maxWidth: 340),
+      padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: fg.withValues(alpha: 0.12)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.16),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.music_note_rounded, size: 21, color: scheme.primary),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  message.audioLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
+                ),
+                if (performer.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    performer,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: fg.withValues(alpha: 0.78),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 2),
+                Text(
+                  status,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: message.audioError != null
+                        ? scheme.error
+                        : fg.withValues(alpha: 0.66),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (message.audioLoading)
+            const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else if (downloaded)
+            TextButton(
+              onPressed: () => _openExternal(message.audioPath),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: const Text(
+                '播放',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            )
+          else
+            TextButton(
+              onPressed: onDownloadAudio,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                message.audioError == null ? '下载' : '重试',
                 style: const TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -1896,6 +2025,12 @@ class _MessageBubble extends StatelessWidget {
                 ],
               ] else if (message.isVoice) ...[
                 _voiceView(context),
+                if (message.caption.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  _captionBody(context, message.caption, message.captionLinks),
+                ],
+              ] else if (message.isAudio) ...[
+                _audioView(context),
                 if (message.caption.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   _captionBody(context, message.caption, message.captionLinks),

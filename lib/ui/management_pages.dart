@@ -38,6 +38,10 @@ String _mediaName(TgMessage m, String kind) {
     final name = m.docName.trim();
     return name.isNotEmpty ? name : '未命名文件';
   }
+  if (kind == 'audio') {
+    final performer = m.audioPerformer.trim();
+    return performer.isEmpty ? m.audioLabel : '${m.audioLabel} · $performer';
+  }
   return '语音消息';
 }
 
@@ -78,6 +82,8 @@ extension on TgMessage {
         return docPath;
       case 'voice':
         return voicePath;
+      case 'audio':
+        return audioPath;
       default:
         return '';
     }
@@ -112,6 +118,9 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       if (m.isVoice || m.voicePath.isNotEmpty || m.voiceLoading || m.voiceError != null) {
         items.add(_DownloadItem(message: m, kind: 'voice'));
       }
+      if (m.isAudio || m.audioPath.isNotEmpty || m.audioLoading || m.audioError != null) {
+        items.add(_DownloadItem(message: m, kind: 'audio'));
+      }
     }
     return items;
   }
@@ -140,7 +149,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清空本地媒体缓存'),
-        content: const Text('将删除已下载的视频、文件和语音文件，聊天记录不受影响。再次打开时需要重新下载。'),
+        content: const Text('将删除已下载的视频、文件、语音和音频文件，聊天记录不受影响。再次打开时需要重新下载。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清空')),
@@ -268,7 +277,9 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         ? Icons.movie_outlined
         : item.kind == 'doc'
             ? Icons.insert_drive_file_outlined
-            : Icons.mic_none_rounded;
+            : item.kind == 'audio'
+                ? Icons.music_note_rounded
+                : Icons.mic_none_rounded;
     final err = item.message.kindError(item.kind);
     final subtitle = done
         ? '已下载 · ${_sizeOfFile(path)}'
@@ -330,6 +341,8 @@ extension on TgMessage {
         return docError;
       case 'voice':
         return voiceError;
+      case 'audio':
+        return audioError;
       default:
         return null;
     }
@@ -343,6 +356,7 @@ class _StorageScan {
     required this.videoBytes,
     required this.docBytes,
     required this.voiceBytes,
+    required this.audioBytes,
     required this.imageBytes,
   });
 
@@ -351,6 +365,7 @@ class _StorageScan {
   final int videoBytes;
   final int docBytes;
   final int voiceBytes;
+  final int audioBytes;
   final int imageBytes;
 }
 
@@ -412,12 +427,14 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
     var videoBytes = 0;
     var docBytes = 0;
     var voiceBytes = 0;
+    var audioBytes = 0;
     var imageBytes = 0;
     final seen = <String>{};
     for (final m in widget.account.allCachedMessages) {
       videoBytes += _fileLen(m.videoPath, seen);
       docBytes += _fileLen(m.docPath, seen);
       voiceBytes += _fileLen(m.voicePath, seen);
+      audioBytes += _fileLen(m.audioPath, seen);
       imageBytes += _fileLen(m.photoPath, seen);
       imageBytes += _fileLen(m.videoThumbPath, seen);
       imageBytes += _fileLen(m.stickerPath, seen);
@@ -429,6 +446,7 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
       videoBytes: videoBytes,
       docBytes: docBytes,
       voiceBytes: voiceBytes,
+      audioBytes: audioBytes,
       imageBytes: imageBytes,
     );
   }
@@ -449,7 +467,7 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清理本地媒体缓存'),
-        content: const Text('将删除已下载的视频、文件和语音文件，聊天记录和账号登录状态不受影响。'),
+        content: const Text('将删除已下载的视频、文件、语音和音频文件，聊天记录和账号登录状态不受影响。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('清理')),
@@ -523,6 +541,11 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
                     icon: Icons.mic_none_rounded,
                     title: '语音',
                     trailingText: _formatBytes(scan?.voiceBytes ?? 0),
+                  ),
+                  SettingsRow(
+                    icon: Icons.music_note_rounded,
+                    title: '音频',
+                    trailingText: _formatBytes(scan?.audioBytes ?? 0),
                   ),
                   SettingsRow(
                     icon: Icons.image_outlined,
