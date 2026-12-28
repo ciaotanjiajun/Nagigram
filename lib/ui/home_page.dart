@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
@@ -17,6 +16,7 @@ import 'chats_page.dart';
 import 'contacts_page.dart';
 import 'discover_page.dart';
 import 'settings_page.dart';
+import 'touch_feedback.dart';
 import 'update_dialog.dart';
 import 'widgets.dart';
 
@@ -145,7 +145,7 @@ class _HomePageState extends State<HomePage>
   void _select(int index) {
     final target = index.clamp(0, _navCount - 1);
     if (target != _navIndex) {
-      HapticFeedback.selectionClick();
+      unawaited(TouchFeedback.selection());
       setState(() => _navIndex = target);
     }
     if (_page.hasClients) {

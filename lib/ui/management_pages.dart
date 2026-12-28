@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
 import 'settings_widgets.dart';
+import 'touch_feedback.dart';
 
 String _formatBytes(int bytes) {
   if (bytes <= 0) return '0 B';
@@ -852,7 +853,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         title: '接收消息通知',
                         trailing: Switch(
                           value: enabled,
-                          onChanged: (v) async {
+                          onChanged: TouchFeedback.onChanged((v) async {
                             state.setBoolSetting('notifications_enabled', v);
                             await FcmBridge.instance.setNotificationsEnabled(v);
                             if (!mounted) return;
@@ -863,7 +864,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                                   .refreshStatus();
                               if (mounted) setState(() => _fcm = next);
                             }
-                          },
+                          }),
                         ),
                       ),
                     ],
@@ -877,7 +878,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         trailing: Switch(
                           value: enabled && state.notifyPrivate,
                           onChanged: enabled
-                              ? (v) => state.setBoolSetting('notify_private', v)
+                              ? TouchFeedback.onChanged(
+                                  (v) =>
+                                      state.setBoolSetting('notify_private', v),
+                                )
                               : null,
                         ),
                       ),
@@ -887,7 +891,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         trailing: Switch(
                           value: enabled && state.notifyGroups,
                           onChanged: enabled
-                              ? (v) => state.setBoolSetting('notify_groups', v)
+                              ? TouchFeedback.onChanged(
+                                  (v) =>
+                                      state.setBoolSetting('notify_groups', v),
+                                )
                               : null,
                         ),
                       ),
@@ -897,8 +904,12 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         trailing: Switch(
                           value: enabled && state.notifyChannels,
                           onChanged: enabled
-                              ? (v) =>
-                                    state.setBoolSetting('notify_channels', v)
+                              ? TouchFeedback.onChanged(
+                                  (v) => state.setBoolSetting(
+                                    'notify_channels',
+                                    v,
+                                  ),
+                                )
                               : null,
                         ),
                       ),
@@ -913,7 +924,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         trailing: Switch(
                           value: enabled && state.notifyPreview,
                           onChanged: enabled
-                              ? (v) => state.setBoolSetting('notify_preview', v)
+                              ? TouchFeedback.onChanged(
+                                  (v) =>
+                                      state.setBoolSetting('notify_preview', v),
+                                )
                               : null,
                         ),
                       ),
@@ -923,7 +937,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         trailing: Switch(
                           value: enabled && state.notifySound,
                           onChanged: enabled
-                              ? (v) => state.setBoolSetting('notify_sound', v)
+                              ? TouchFeedback.onChanged(
+                                  (v) =>
+                                      state.setBoolSetting('notify_sound', v),
+                                )
                               : null,
                         ),
                       ),
@@ -933,7 +950,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                         trailing: Switch(
                           value: enabled && state.notifyVibrate,
                           onChanged: enabled
-                              ? (v) => state.setBoolSetting('notify_vibrate', v)
+                              ? TouchFeedback.onChanged(
+                                  (v) =>
+                                      state.setBoolSetting('notify_vibrate', v),
+                                )
                               : null,
                         ),
                       ),

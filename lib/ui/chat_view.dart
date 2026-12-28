@@ -18,6 +18,7 @@ import 'link_preview_card.dart';
 import 'linkified_text.dart';
 import 'message_menu.dart';
 import 'photo_preview_page.dart';
+import 'touch_feedback.dart';
 import 'translator_labels.dart';
 import 'widgets.dart';
 
@@ -497,9 +498,12 @@ class _ChatViewState extends State<ChatView> {
                   ),
                   Builder(
                     builder: (btnContext) => InkWell(
-                      onTap: () => _showMessageMenu(
-                        menuTarget,
-                        anchorContext: btnContext,
+                      enableFeedback: false,
+                      onTap: TouchFeedback.onTap(
+                        () => _showMessageMenu(
+                          menuTarget,
+                          anchorContext: btnContext,
+                        ),
                       ),
                       borderRadius: BorderRadius.circular(6),
                       child: Padding(
@@ -732,6 +736,7 @@ class _ChatViewState extends State<ChatView> {
         }
       },
       onLongPressStart: (details) {
+        unawaited(TouchFeedback.heavy());
         _longPressGlobal = details.globalPosition;
       },
       onLongPressEnd: (_) {
@@ -762,6 +767,7 @@ class _ChatViewState extends State<ChatView> {
     final bubble = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPressStart: (details) {
+        unawaited(TouchFeedback.heavy());
         _longPressGlobal = details.globalPosition;
       },
       onLongPressEnd: (_) {
@@ -3139,7 +3145,8 @@ class _MessageBubble extends StatelessWidget {
                       padding: const EdgeInsets.only(left: 4),
                       child: Builder(
                         builder: (btnContext) => InkWell(
-                          onTap: () => onMenu!(btnContext),
+                          enableFeedback: false,
+                          onTap: TouchFeedback.onTap(() => onMenu!(btnContext)),
                           borderRadius: BorderRadius.circular(6),
                           child: Padding(
                             padding: const EdgeInsets.all(2),
@@ -3449,7 +3456,10 @@ class _MessageBubble extends StatelessWidget {
                         message: '消息操作',
                         child: Builder(
                           builder: (btnContext) => InkWell(
-                            onTap: () => onMenu!(btnContext),
+                            enableFeedback: false,
+                            onTap: TouchFeedback.onTap(
+                              () => onMenu!(btnContext),
+                            ),
                             borderRadius: BorderRadius.circular(6),
                             child: Padding(
                               padding: const EdgeInsets.all(2),

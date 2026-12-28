@@ -16,6 +16,7 @@ import 'management_pages.dart';
 import 'privacy_page.dart';
 import 'settings_sections.dart';
 import 'settings_widgets.dart';
+import 'touch_feedback.dart';
 import 'translator_labels.dart';
 import 'update_row.dart';
 import 'widgets.dart';
@@ -357,7 +358,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: '下载加速',
                       trailing: Switch(
                         value: state.downloadAcceleration,
-                        onChanged: state.setDownloadAcceleration,
+                        onChanged: TouchFeedback.onChanged(
+                          state.setDownloadAcceleration,
+                        ),
                       ),
                       onTap: () => state.setDownloadAcceleration(
                         !state.downloadAcceleration,
@@ -390,7 +393,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: '接收更新通知',
                       trailing: Switch(
                         value: state.updateNotifications,
-                        onChanged: state.setUpdateNotifications,
+                        onChanged: TouchFeedback.onChanged(
+                          state.setUpdateNotifications,
+                        ),
                       ),
                     ),
                     UpdateSettingsRow(

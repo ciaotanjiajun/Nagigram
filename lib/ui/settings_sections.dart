@@ -5,6 +5,7 @@ import '../core/app_state.dart';
 import '../core/translation_providers.dart';
 import 'language_picker.dart';
 import 'settings_widgets.dart';
+import 'touch_feedback.dart';
 import 'translation_provider_page.dart';
 import 'translator_labels.dart';
 
@@ -80,10 +81,14 @@ class AppearanceSettingsPage extends StatelessWidget {
                     title: '动态取色',
                     trailing: Switch(
                       value: state.dynamicColor,
-                      onChanged: (v) => state.setBoolSetting('dynamic_color', v),
+                      onChanged: TouchFeedback.onChanged(
+                        (v) => state.setBoolSetting('dynamic_color', v),
+                      ),
                     ),
-                    onTap: () =>
-                        state.setBoolSetting('dynamic_color', !state.dynamicColor),
+                    onTap: () => state.setBoolSetting(
+                      'dynamic_color',
+                      !state.dynamicColor,
+                    ),
                   ),
                 ],
               ),
@@ -161,19 +166,23 @@ class TranslationSettingsPage extends StatelessWidget {
                     title: '自动翻译收到的消息',
                     trailing: Switch(
                       value: state.autoTranslate,
-                      onChanged: (v) =>
-                          state.setBoolSetting('auto_translate', v),
+                      onChanged: TouchFeedback.onChanged(
+                        (v) => state.setBoolSetting('auto_translate', v),
+                      ),
                     ),
-                    onTap: () =>
-                        state.setBoolSetting('auto_translate', !state.autoTranslate),
+                    onTap: () => state.setBoolSetting(
+                      'auto_translate',
+                      !state.autoTranslate,
+                    ),
                   ),
                   SettingsRow(
                     icon: Icons.send_rounded,
                     title: '发送前翻译',
                     trailing: Switch(
                       value: state.translateBeforeSend,
-                      onChanged: (v) =>
-                          state.setBoolSetting('translate_before_send', v),
+                      onChanged: TouchFeedback.onChanged(
+                        (v) => state.setBoolSetting('translate_before_send', v),
+                      ),
                     ),
                     onTap: () => state.setBoolSetting(
                       'translate_before_send',
@@ -201,8 +210,11 @@ class TranslationSettingsPage extends StatelessWidget {
                           child: _TranslationDisplayOption(
                             selected: state.translationDisplay == 'both',
                             label: '显示原文和翻译',
-                            preview: const _TranslationPreview(showOriginal: true),
-                            onTap: () => state.setSetting('translation_display', 'both'),
+                            preview: const _TranslationPreview(
+                              showOriginal: true,
+                            ),
+                            onTap: () =>
+                                state.setSetting('translation_display', 'both'),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -210,8 +222,13 @@ class TranslationSettingsPage extends StatelessWidget {
                           child: _TranslationDisplayOption(
                             selected: state.translationDisplay == 'translation',
                             label: '只显示译文',
-                            preview: const _TranslationPreview(showOriginal: false),
-                            onTap: () => state.setSetting('translation_display', 'translation'),
+                            preview: const _TranslationPreview(
+                              showOriginal: false,
+                            ),
+                            onTap: () => state.setSetting(
+                              'translation_display',
+                              'translation',
+                            ),
                           ),
                         ),
                       ],
@@ -345,9 +362,7 @@ class _TextTranslatePageState extends State<TextTranslatePage> {
                   controller: _inputCtrl,
                   minLines: 4,
                   maxLines: 8,
-                  decoration: const InputDecoration(
-                    hintText: '输入或粘贴文本',
-                  ),
+                  decoration: const InputDecoration(hintText: '输入或粘贴文本'),
                 ),
               ),
               Padding(
@@ -455,8 +470,9 @@ class _AdblockSettingsPageState extends State<AdblockSettingsPage> {
                     trailingText: count > 0 ? '$count 条规则' : '',
                     trailing: Switch(
                       value: state.adblockEnabled,
-                      onChanged: (v) =>
-                          state.setBoolSetting('adblock_enabled', v),
+                      onChanged: TouchFeedback.onChanged(
+                        (v) => state.setBoolSetting('adblock_enabled', v),
+                      ),
                     ),
                     onTap: () => state.setBoolSetting(
                       'adblock_enabled',
@@ -474,9 +490,7 @@ class _AdblockSettingsPageState extends State<AdblockSettingsPage> {
                       controller: _rulesCtrl,
                       minLines: 5,
                       maxLines: 10,
-                      decoration: const InputDecoration(
-                        hintText: '每行一个关键词',
-                      ),
+                      decoration: const InputDecoration(hintText: '每行一个关键词'),
                     ),
                   ),
                   Padding(
@@ -504,6 +518,7 @@ class _AdblockSettingsPageState extends State<AdblockSettingsPage> {
     );
   }
 }
+
 /// 翻译展示效果的可选预览卡片：对应「显示原文和翻译」与「只显示译文」。
 class _TranslationDisplayOption extends StatelessWidget {
   const _TranslationDisplayOption({
@@ -540,7 +555,9 @@ class _TranslationDisplayOption extends StatelessWidget {
                 color: scheme.surfaceContainerHighest,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: selected ? scheme.primary : scheme.outlineVariant.withValues(alpha: 0.5),
+                  color: selected
+                      ? scheme.primary
+                      : scheme.outlineVariant.withValues(alpha: 0.5),
                   width: selected ? 2 : 1,
                 ),
               ),
@@ -580,7 +597,9 @@ class _TranslationPreview extends StatelessWidget {
       decoration: BoxDecoration(
         color: bubble,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.35),
+        ),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -588,7 +607,11 @@ class _TranslationPreview extends StatelessWidget {
         children: [
           Text(
             'Hello World',
-            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: fg),
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: fg,
+            ),
           ),
           if (showOriginal) ...[
             const SizedBox(height: 6),
@@ -596,7 +619,10 @@ class _TranslationPreview extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               '你好世界',
-              style: TextStyle(fontSize: 12.5, color: fg.withValues(alpha: 0.88)),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: fg.withValues(alpha: 0.88),
+              ),
             ),
           ],
         ],

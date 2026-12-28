@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'theme.dart';
+import 'touch_feedback.dart';
 
 /// 会话/账号头像：有真实头像文件时显示图片，否则按名字取确定性颜色 + 首字母。
 class CircleAvatarName extends StatelessWidget {
@@ -220,7 +221,7 @@ class SlidingTabBar extends StatelessWidget {
                                 behavior: HitTestBehavior.opaque,
                                 onTap: () {
                                   if (i != safeIndex) {
-                                    HapticFeedback.selectionClick();
+                                    unawaited(TouchFeedback.selection());
                                     onChanged(i);
                                   }
                                 },

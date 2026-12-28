@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'touch_feedback.dart';
+
 /// 设置页统一分组卡片：与音乐 App 设置页同款 tonal 卡，标题与列表共用左右 20dp 内边线。
 class SettingsGroupCard extends StatelessWidget {
-  const SettingsGroupCard({
-    super.key,
-    this.title,
-    required this.children,
-  });
+  const SettingsGroupCard({super.key, this.title, required this.children});
 
   final String? title;
   final List<Widget> children;
@@ -109,7 +107,9 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = enabled ? scheme.onSurface : scheme.onSurface.withValues(alpha: 0.45);
+    final fg = enabled
+        ? scheme.onSurface
+        : scheme.onSurface.withValues(alpha: 0.45);
     final trailingNode = <Widget>[
       if (trailingText != null && trailingText!.isNotEmpty)
         ConstrainedBox(
@@ -119,16 +119,15 @@ class SettingsRow extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.right,
-            style: TextStyle(
-              fontSize: 13,
-              color: scheme.onSurfaceVariant,
-            ),
+            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
           ),
         ),
       if (trailing != null) trailing!,
       if (showChevron)
         Padding(
-          padding: EdgeInsets.only(left: trailing != null || trailingText != null ? 4 : 0),
+          padding: EdgeInsets.only(
+            left: trailing != null || trailingText != null ? 4 : 0,
+          ),
           child: Icon(
             Icons.chevron_right_rounded,
             size: 20,
@@ -146,7 +145,9 @@ class SettingsRow extends StatelessWidget {
         height: 38,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest.withValues(alpha: enabled ? 1 : 0.45),
+          color: scheme.surfaceContainerHighest.withValues(
+            alpha: enabled ? 1 : 0.45,
+          ),
           shape: BoxShape.circle,
         ),
         child: iconWidget,
@@ -154,8 +155,12 @@ class SettingsRow extends StatelessWidget {
     } else if (icon != null) {
       leading = SettingsIconBox(
         icon!,
-        background: scheme.surfaceContainerHighest.withValues(alpha: enabled ? 1 : 0.45),
-        foreground: enabled ? scheme.primary : scheme.primary.withValues(alpha: 0.45),
+        background: scheme.surfaceContainerHighest.withValues(
+          alpha: enabled ? 1 : 0.45,
+        ),
+        foreground: enabled
+            ? scheme.primary
+            : scheme.primary.withValues(alpha: 0.45),
       );
     }
 
@@ -163,10 +168,7 @@ class SettingsRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
       child: Row(
         children: [
-          if (leading != null) ...[
-            leading,
-            const SizedBox(width: 14),
-          ],
+          if (leading != null) ...[leading, const SizedBox(width: 14)],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,7 +211,8 @@ class SettingsRow extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: enabled ? onTap : null,
+        enableFeedback: false,
+        onTap: TouchFeedback.onTap(enabled ? onTap : null),
         borderRadius: BorderRadius.circular(16),
         child: content,
       ),

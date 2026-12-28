@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'touch_feedback.dart';
+
 /// 消息操作菜单尺寸与落点：贴着消息或「…」按钮弹出，并自动避开屏幕边缘。
 const double messageMenuWidth = 204;
 const double messageMenuItemHeight = 48;
@@ -136,8 +138,15 @@ Future<String?> showMessageActionMenu({
                               label: item.label,
                               child: InkWell(
                                 key: ValueKey('message-action-${item.value}'),
-                                onTap: () =>
-                                    Navigator.of(dialogContext).pop(item.value),
+                                enableFeedback: false,
+                                onTap: TouchFeedback.onTap(
+                                  () =>
+                                      Navigator.of(dialogContext)
+                                          .pop(item.value),
+                                  haptic: item.destructive
+                                      ? TouchHaptic.heavy
+                                      : TouchHaptic.selection,
+                                ),
                                 child: SizedBox(
                                   height: messageMenuItemHeight,
                                   child: Padding(

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/models.dart';
@@ -10,6 +9,7 @@ import '../core/td_account.dart';
 import '../core/telegram_link_service.dart';
 import 'adaptive_layout.dart';
 import 'chat_view.dart';
+import 'touch_feedback.dart';
 import 'widgets.dart';
 
 String connectionStateLabel(String state) {
@@ -213,7 +213,6 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Future<void> _showChatActions(TdAccount acc, TgChat chat) async {
-    HapticFeedback.mediumImpact();
     final read = chat.hasUnread;
     final actions = <(String, String, IconData)>[
       (
@@ -278,7 +277,12 @@ class _ChatsPageState extends State<ChatsPage> {
                       color: item.$1 == 'delete' ? scheme.error : null,
                     ),
                   ),
-                  onTap: () => Navigator.pop(ctx, item.$1),
+                  onTap: TouchFeedback.onTap(
+                    () => Navigator.pop(ctx, item.$1),
+                    haptic: item.$1 == 'delete'
+                        ? TouchHaptic.heavy
+                        : TouchHaptic.selection,
+                  ),
                 ),
             ],
           ),
@@ -312,7 +316,9 @@ class _ChatsPageState extends State<ChatsPage> {
               content: Text('将删除与「${chat.title}」的本机聊天记录，不会撤回对方消息。'),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
+                  onPressed: TouchFeedback.onTap(
+                    () => Navigator.pop(ctx, false),
+                  ),
                   child: const Text('取消'),
                 ),
                 FilledButton(
@@ -320,7 +326,10 @@ class _ChatsPageState extends State<ChatsPage> {
                     backgroundColor: Theme.of(ctx).colorScheme.error,
                     foregroundColor: Theme.of(ctx).colorScheme.onError,
                   ),
-                  onPressed: () => Navigator.pop(ctx, true),
+                  onPressed: TouchFeedback.onTap(
+                    () => Navigator.pop(ctx, true),
+                    haptic: TouchHaptic.heavy,
+                  ),
                   child: const Text('删除'),
                 ),
               ],
@@ -765,10 +774,10 @@ class _ChatsPageState extends State<ChatsPage> {
             color: Colors.transparent,
             child: InkWell(
               key: const ValueKey('archived-chats-entry'),
-              onTap: () {
-                HapticFeedback.selectionClick();
+              onTap: TouchFeedback.onTap(() {
                 setState(() => _archiveOpen = true);
-              },
+              }),
+              enableFeedback: false,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -901,8 +910,12 @@ class _ChatTile extends StatelessWidget {
           ? scheme.secondaryContainer.withValues(alpha: 0.55)
           : Colors.transparent,
       child: InkWell(
-        onTap: onTap,
-        onLongPress: onLongPress,
+        enableFeedback: false,
+        onTap: TouchFeedback.onTap(onTap),
+        onLongPress: () {
+          unawaited(TouchFeedback.heavy());
+          onLongPress();
+        },
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
