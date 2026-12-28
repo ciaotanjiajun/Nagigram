@@ -400,6 +400,50 @@ class TdAccount extends ChangeNotifier {
         _applyPositions(chat, [pos]);
         notifyListeners();
         break;
+      case 'updateChatAddedToList':
+        final chat = chats[_int(d['chat_id'])];
+        final list = d['chat_list'];
+        final listType = list is Map ? list['@type'] : null;
+        if (chat != null) {
+          if (listType == 'chatListArchive') {
+            chat.isArchived = true;
+            chat.inMainList = false;
+          } else if (listType == 'chatListMain') {
+            chat.isArchived = false;
+            chat.inMainList = true;
+          }
+          notifyListeners();
+        }
+        break;
+      case 'updateChatRemovedFromList':
+        final chat = chats[_int(d['chat_id'])];
+        final list = d['chat_list'];
+        final listType = list is Map ? list['@type'] : null;
+        if (chat != null) {
+          if (listType == 'chatListArchive') {
+            chat.isArchived = false;
+          } else if (listType == 'chatListMain') {
+            chat.inMainList = false;
+          }
+          notifyListeners();
+        }
+        break;
+      case 'updateChatIsMarkedAsUnread':
+        final chat = chats[_int(d['chat_id'])];
+        if (chat != null) {
+          chat.isMarkedAsUnread = d['is_marked_as_unread'] == true;
+          notifyListeners();
+        }
+        break;
+      case 'updateChatNotificationSettings':
+        final chat = chats[_int(d['chat_id'])];
+        final raw = d['notification_settings'];
+        if (chat != null && raw is Map) {
+          chat.notificationSettings = Map<String, dynamic>.from(raw);
+          chat.isMuted = _isMutedSettings(chat.notificationSettings);
+          notifyListeners();
+        }
+        break;
       case 'updateChatReadInbox':
         final chat = chats[_int(d['chat_id'])];
         if (chat != null && d['unread_count'] is num) {
@@ -554,37 +598,49 @@ class TdAccount extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
+  bool _isMutedSettings(Map<String, dynamic> settings) {
+    final muteFor = settings['mute_for'];
+    return muteFor is num && muteFor > 0;
+  }
+
   void _applyPositions(TgChat chat, List<dynamic> positions) {
-    var foundMain = false;
     for (final p in positions) {
       if (p is! Map) continue;
       final list = p['list'];
       final listType = (list is Map) ? list['@type'] as String? : null;
+      final order = _int(p['order']);
       if (listType == 'chatListMain') {
-        final order = _int(p['order']);
         if (order != 0) {
-          foundMain = true;
           chat.inMainList = true;
+          chat.isArchived = false;
           chat.order = order;
           chat.pinned = p['is_pinned'] == true;
         } else {
           chat.inMainList = false;
         }
       } else if (listType == 'chatListArchive') {
-        if (chat.inMainList == false) continue;
-        // 归档列表位置不影响主列表标记，交给 Main 位置处理
-      }
-    }
-    // updateChatPosition 只带一条主列表位置且 order=0 → 已移出主列表
-    if (!foundMain && positions.length == 1) {
-      final only = positions.first;
-      if (only is Map &&
-          only['list'] is Map &&
-          (only['list'] as Map)['@type'] == 'chatListMain') {
-        chat.inMainList = false;
+        if (order != 0) {
+          chat.isArchived = true;
+          chat.inMainList = false;
+          chat.order = order;
+          chat.pinned = p['is_pinned'] == true;
+        } else {
+          chat.isArchived = false;
+        }
       }
     }
   }
+
+  List<TgChat> sortedArchivedChats({String query = '', String filter = 'all'}) {
+    return sortChatList(
+      chats.values,
+      query: query,
+      filter: filter,
+      archived: true,
+    );
+  }
+
+  int get archivedChatCount => chats.values.where((c) => c.isArchived).length;
 
   /// wait_email 阶段是否已经提交邮箱、正在等待邮箱验证码。
   bool emailCodeSent = false;
@@ -866,40 +922,21 @@ class TdAccount extends ChangeNotifier {
   // ─────────────── chats / messages ───────────────
 
   List<TgChat> sortedChats({String query = '', String filter = 'all'}) {
-    final q = query.trim().toLowerCase();
-    final list = chats.values.where((c) {
-      if (!c.inMainList) return false;
-      switch (filter) {
-        case 'unread':
-          if (c.unreadCount <= 0) return false;
-          break;
-        case 'private':
-          if (!c.isPrivate) return false;
-          break;
-        case 'group':
-          if (!c.isGroup) return false;
-          break;
-        case 'channel':
-          if (!c.isChannel) return false;
-          break;
-        default:
-          break;
-      }
-      if (q.isNotEmpty && !c.title.toLowerCase().contains(q)) return false;
-      return true;
-    }).toList();
-    list.sort((a, b) {
-      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-      if (a.order != b.order) return b.order.compareTo(a.order);
-      return b.lastDate.compareTo(a.lastDate);
-    });
-    return list;
+    return sortChatList(chats.values, query: query, filter: filter);
   }
 
   List<TgMessage> messagesOf(int chatId) => messages[chatId] ?? const [];
 
   Future<void> openChat(int chatId) async {
-    if (demo) return;
+    if (demo) {
+      final chat = chats[chatId];
+      if (chat != null && chat.hasUnread) {
+        chat.unreadCount = 0;
+        chat.isMarkedAsUnread = false;
+        notifyListeners();
+      }
+      return;
+    }
     try {
       final res = await invokeChecked('getChatHistory', {
         'chat_id': chatId,
@@ -918,23 +955,35 @@ class TdAccount extends ChangeNotifier {
       }
       final chat = chats[chatId];
       final list = messages[chatId];
-      if (chat != null && list != null && list.isNotEmpty) {
-        final ids = list
-            .where((m) => !m.isOutgoing)
-            .map((m) => m.id)
-            .take(40)
-            .toList();
-        if (ids.isNotEmpty) {
-          // 标记已读；老版本 TDLib 可能没有该方法，忽略失败
+      if (chat != null) {
+        if (list != null && list.isNotEmpty) {
+          final ids = list
+              .where((m) => !m.isOutgoing)
+              .map((m) => m.id)
+              .take(40)
+              .toList();
+          if (ids.isNotEmpty) {
+            // 标记已读；老版本 TDLib 可能没有该方法，忽略失败
+            unawaited(
+              invoke('viewMessages', {
+                'chat_id': chatId,
+                'message_ids': ids,
+                'source': {'@type': 'messageSourceChatHistory'},
+                'force_read': true,
+              }, const Duration(seconds: 8)).then((_) {}, onError: (_) {}),
+            );
+          }
+        }
+        if (chat.isMarkedAsUnread) {
           unawaited(
-            invoke('viewMessages', {
+            invoke('toggleChatIsMarkedAsUnread', {
               'chat_id': chatId,
-              'message_ids': ids,
-              'force_read': true,
+              'is_marked_as_unread': false,
             }, const Duration(seconds: 8)).then((_) {}, onError: (_) {}),
           );
         }
         chat.unreadCount = 0;
+        chat.isMarkedAsUnread = false;
       }
       notifyListeners();
     } catch (e) {
@@ -1366,17 +1415,147 @@ class TdAccount extends ChangeNotifier {
   }
 
   Future<void> toggleChatPinned(int chatId, bool pinned) async {
+    final chat = chats[chatId];
+    if (chat == null) return;
     if (demo) {
-      chats[chatId]?.pinned = pinned;
+      chat.pinned = pinned;
       notifyListeners();
       return;
     }
     await invokeChecked('toggleChatIsPinned', {
-      'chat_list': {'@type': 'chatListMain'},
+      'chat_list': chat.isArchived
+          ? {'@type': 'chatListArchive'}
+          : {'@type': 'chatListMain'},
       'chat_id': chatId,
       'is_pinned': pinned,
     }, const Duration(seconds: 20));
-    chats[chatId]?.pinned = pinned;
+    chat.pinned = pinned;
+    notifyListeners();
+  }
+
+  /// 静音 / 取消静音会话；保留 TDLib 返回的其余通知设置字段。
+  Future<void> toggleChatMuted(int chatId, bool muted) async {
+    final chat = chats[chatId];
+    if (chat == null) return;
+    if (demo) {
+      chat.isMuted = muted;
+      notifyListeners();
+      return;
+    }
+    final settings = Map<String, dynamic>.from(chat.notificationSettings);
+    settings['@type'] = 'chatNotificationSettings';
+    settings['use_default_mute_for'] = false;
+    settings['mute_for'] = muted ? 315360000 : 0;
+    await invokeChecked('setChatNotificationSettings', {
+      'chat_id': chatId,
+      'notification_settings': settings,
+    }, const Duration(seconds: 20));
+    chat.notificationSettings = settings;
+    chat.isMuted = muted;
+    notifyListeners();
+  }
+
+  /// 标记已读 / 标记未读。已读时清空未读计数并取消手动未读标记。
+  Future<void> setChatMarkedUnread(int chatId, bool unread) async {
+    final chat = chats[chatId];
+    if (chat == null) return;
+    if (demo) {
+      if (unread) {
+        chat.isMarkedAsUnread = true;
+      } else {
+        chat.unreadCount = 0;
+        chat.isMarkedAsUnread = false;
+      }
+      notifyListeners();
+      return;
+    }
+    if (unread) {
+      await invokeChecked('toggleChatIsMarkedAsUnread', {
+        'chat_id': chatId,
+        'is_marked_as_unread': true,
+      }, const Duration(seconds: 20));
+      chat.isMarkedAsUnread = true;
+    } else {
+      if (chat.isMarkedAsUnread) {
+        await invokeChecked('toggleChatIsMarkedAsUnread', {
+          'chat_id': chatId,
+          'is_marked_as_unread': false,
+        }, const Duration(seconds: 20));
+      }
+      // viewMessages 不接受空 message_ids，先取一段最近历史再标记已读。
+      var ids = const <int>[];
+      try {
+        final res = await invokeChecked('getChatHistory', {
+          'chat_id': chatId,
+          'from_message_id': 0,
+          'offset': 0,
+          'limit': 40,
+          'only_local': false,
+        }, const Duration(seconds: 20));
+        final rawMessages = res['messages'];
+        if (rawMessages is List) {
+          for (final raw in rawMessages.reversed) {
+            if (raw is Map) {
+              _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+            }
+          }
+        }
+        ids = (messages[chatId] ?? const <TgMessage>[])
+            .where((m) => !m.isOutgoing)
+            .map((m) => m.id)
+            .take(40)
+            .toList();
+      } catch (_) {
+        // 历史拉取失败时不阻塞本地已读状态，保留 TDLib 重连后的同步结果。
+      }
+      if (ids.isNotEmpty) {
+        await invokeChecked('viewMessages', {
+          'chat_id': chatId,
+          'message_ids': ids,
+          'source': {'@type': 'messageSourceChatHistory'},
+          'force_read': true,
+        }, const Duration(seconds: 20));
+      }
+      chat.unreadCount = 0;
+      chat.isMarkedAsUnread = false;
+    }
+    notifyListeners();
+  }
+
+  /// 归档 / 取消归档会话。TDLib 会自动将会话从另一个列表移出。
+  Future<void> toggleChatArchived(int chatId, bool archived) async {
+    final chat = chats[chatId];
+    if (chat == null) return;
+    if (demo) {
+      chat.isArchived = archived;
+      chat.inMainList = !archived;
+      notifyListeners();
+      return;
+    }
+    await invokeChecked('addChatToList', {
+      'chat_id': chatId,
+      'chat_list': {'@type': archived ? 'chatListArchive' : 'chatListMain'},
+    }, const Duration(seconds: 20));
+    chat.isArchived = archived;
+    chat.inMainList = !archived;
+    notifyListeners();
+  }
+
+  /// 删除会话及其本机聊天记录，不撤回对方消息。
+  Future<void> deleteChat(int chatId) async {
+    if (demo) {
+      chats.remove(chatId);
+      messages.remove(chatId);
+      notifyListeners();
+      return;
+    }
+    await invokeChecked('deleteChatHistory', {
+      'chat_id': chatId,
+      'remove_from_chat_list': true,
+      'revoke': false,
+    }, const Duration(seconds: 20));
+    chats.remove(chatId);
+    messages.remove(chatId);
     notifyListeners();
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/models.dart';
@@ -145,6 +146,7 @@ class _ChatsPageState extends State<ChatsPage> {
   String _filter = 'all';
   String _query = '';
   bool _autoSelected = false;
+  bool _archiveOpen = false;
 
   static const _filters = <List<String>>[
     ['all', '全部'],
@@ -205,8 +207,138 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   void _openCreatedChat(int id) {
+    if (_archiveOpen) setState(() => _archiveOpen = false);
     widget.account.openChat(id);
     widget.onSelect(id);
+  }
+
+  Future<void> _showChatActions(TdAccount acc, TgChat chat) async {
+    HapticFeedback.mediumImpact();
+    final read = chat.hasUnread;
+    final actions = <(String, String, IconData)>[
+      (
+        'pin',
+        chat.pinned ? '取消置顶' : '置顶会话',
+        chat.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+      ),
+      (
+        'mute',
+        chat.isMuted ? '取消静音' : '静音',
+        chat.isMuted
+            ? Icons.notifications_active_outlined
+            : Icons.notifications_off_outlined,
+      ),
+      (
+        'read',
+        read ? '标记为已读' : '标记为未读',
+        read ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
+      ),
+      (
+        'archive',
+        chat.isArchived ? '取消归档' : '归档',
+        chat.isArchived ? Icons.unarchive_outlined : Icons.archive_outlined,
+      ),
+      ('delete', '删除会话', Icons.delete_outline_rounded),
+    ];
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: CircleAvatarName(
+                  name: chat.title,
+                  size: 40,
+                  imagePath: chat.photoPath,
+                ),
+                title: Text(
+                  chat.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              const Divider(height: 1),
+              for (final item in actions)
+                ListTile(
+                  leading: Icon(
+                    item.$3,
+                    color: item.$1 == 'delete'
+                        ? scheme.error
+                        : scheme.onSurfaceVariant,
+                  ),
+                  title: Text(
+                    item.$2,
+                    style: TextStyle(
+                      color: item.$1 == 'delete' ? scheme.error : null,
+                    ),
+                  ),
+                  onTap: () => Navigator.pop(ctx, item.$1),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    try {
+      switch (action) {
+        case 'pin':
+          await acc.toggleChatPinned(chat.id, !chat.pinned);
+          break;
+        case 'mute':
+          await acc.toggleChatMuted(chat.id, !chat.isMuted);
+          break;
+        case 'read':
+          await acc.setChatMarkedUnread(chat.id, !read);
+          break;
+        case 'archive':
+          final archive = !chat.isArchived;
+          await acc.toggleChatArchived(chat.id, archive);
+          if (mounted && _archiveOpen && acc.archivedChatCount == 0) {
+            setState(() => _archiveOpen = false);
+          }
+          break;
+        case 'delete':
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('删除会话'),
+              content: Text('将删除与「${chat.title}」的本机聊天记录，不会撤回对方消息。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Theme.of(ctx).colorScheme.error,
+                    foregroundColor: Theme.of(ctx).colorScheme.onError,
+                  ),
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('删除'),
+                ),
+              ],
+            ),
+          );
+          if (ok != true) return;
+          await acc.deleteChat(chat.id);
+          if (!mounted) return;
+          if (widget.selectedChatId == chat.id) widget.onSelect(null);
+          if (_archiveOpen && acc.archivedChatCount == 0) {
+            setState(() => _archiveOpen = false);
+          }
+          _snack('已删除会话');
+          break;
+      }
+    } catch (e) {
+      _snack('操作失败：${e.toString().replaceFirst('Exception: ', '')}');
+    }
   }
 
   Future<void> _addFriend(TdAccount acc) async {
@@ -459,6 +591,7 @@ class _ChatsPageState extends State<ChatsPage> {
             acc.chats.containsKey(widget.selectedChatId);
 
         if (!narrow &&
+            !_archiveOpen &&
             !_autoSelected &&
             widget.selectedChatId == null &&
             chats.isNotEmpty) {
@@ -499,30 +632,7 @@ class _ChatsPageState extends State<ChatsPage> {
               ),
             );
           }
-          return AnimatedSwitcher(
-            duration: const Duration(milliseconds: 260),
-            reverseDuration: const Duration(milliseconds: 220),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              fit: StackFit.expand,
-              children: [
-                ...previousChildren,
-                if (currentChild != null) currentChild,
-              ],
-            ),
-            transitionBuilder: (child, animation) {
-              final slide = Tween<Offset>(
-                begin: const Offset(0.08, 0),
-                end: Offset.zero,
-              ).animate(animation);
-              return FadeTransition(
-                opacity: animation,
-                child: SlideTransition(position: slide, child: child),
-              );
-            },
-            child: child,
-          );
+          return child;
         }
 
         final Widget rightPane;
@@ -569,31 +679,7 @@ class _ChatsPageState extends State<ChatsPage> {
             children: [
               SizedBox(width: 348, child: list),
               const VerticalDivider(width: 1),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  layoutBuilder: (currentChild, previousChildren) => Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ...previousChildren,
-                      if (currentChild != null) currentChild,
-                    ],
-                  ),
-                  transitionBuilder: (child, animation) {
-                    final slide = Tween<Offset>(
-                      begin: const Offset(0.03, 0),
-                      end: Offset.zero,
-                    ).animate(animation);
-                    return FadeTransition(
-                      opacity: animation,
-                      child: SlideTransition(position: slide, child: child),
-                    );
-                  },
-                  child: rightPane,
-                ),
-              ),
+              Expanded(child: rightPane),
             ],
           ),
         );
@@ -608,37 +694,124 @@ class _ChatsPageState extends State<ChatsPage> {
     List<TgChat> chats,
   ) {
     final filterIndex = _filters.indexWhere((f) => f[0] == _filter);
+    final archivedChats = acc.sortedArchivedChats(
+      query: _query,
+      filter: _filter,
+    );
+    final visibleChats = _archiveOpen ? archivedChats : chats;
     return Column(
       children: [
-        ChatsListHeader(
-          connectionState: acc.connectionState,
-          onQuickMenu: (ctx) => _showQuickMenu(ctx, acc),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: TextField(
-            controller: _searchCtrl,
-            onChanged: (v) => setState(() => _query = v),
-            decoration: const InputDecoration(
-              hintText: '搜索会话',
-              prefixIcon: Icon(Icons.search_rounded, size: 20),
-              isDense: true,
+        if (_archiveOpen)
+          SizedBox(
+            height: 70,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 18, 20, 10),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: '返回会话列表',
+                    onPressed: () => setState(() => _archiveOpen = false),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
+                  const SizedBox(width: 4),
+                  const Text(
+                    '已归档',
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${archivedChats.length} 个会话',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else
+          ChatsListHeader(
+            connectionState: acc.connectionState,
+            onQuickMenu: (ctx) => _showQuickMenu(ctx, acc),
+          ),
+        if (!_archiveOpen) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (v) => setState(() => _query = v),
+              decoration: const InputDecoration(
+                hintText: '搜索会话',
+                prefixIcon: Icon(Icons.search_rounded, size: 20),
+                isDense: true,
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 10),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SlidingTabBar(
-            tabs: [for (final f in _filters) f[1]],
-            index: filterIndex,
-            onChanged: _switchFilter,
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: SlidingTabBar(
+              tabs: [for (final f in _filters) f[1]],
+              index: filterIndex,
+              onChanged: _switchFilter,
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
+          const SizedBox(height: 8),
+        ],
         const Divider(),
+        if (!_archiveOpen && acc.archivedChatCount > 0) ...[
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: const ValueKey('archived-chats-entry'),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _archiveOpen = true);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 11,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.archive_outlined,
+                      size: 22,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        '已归档',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${acc.archivedChatCount}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const Divider(height: 1),
+        ],
         Expanded(
-          child: chats.isEmpty
+          child: visibleChats.isEmpty
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
@@ -646,13 +819,17 @@ class _ChatsPageState extends State<ChatsPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          Icons.forum_outlined,
+                          _archiveOpen
+                              ? Icons.archive_outlined
+                              : Icons.forum_outlined,
                           size: 44,
                           color: scheme.outline,
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          acc.chats.isEmpty
+                          _archiveOpen
+                              ? '暂无已归档会话'
+                              : acc.chats.isEmpty
                               ? '还没有会话\n登录并同步后，Telegram 会话会显示在这里'
                               : '没有符合条件的会话',
                           textAlign: TextAlign.center,
@@ -668,9 +845,9 @@ class _ChatsPageState extends State<ChatsPage> {
                 )
               : ListView.builder(
                   padding: const EdgeInsets.symmetric(vertical: 6),
-                  itemCount: chats.length,
+                  itemCount: visibleChats.length,
                   itemBuilder: (context, i) {
-                    final chat = chats[i];
+                    final chat = visibleChats[i];
                     return _ChatTile(
                       chat: chat,
                       account: acc,
@@ -679,6 +856,7 @@ class _ChatsPageState extends State<ChatsPage> {
                         widget.onSelect(chat.id);
                         acc.openChat(chat.id);
                       },
+                      onLongPress: () => _showChatActions(acc, chat),
                     );
                   },
                 ),
@@ -694,12 +872,14 @@ class _ChatTile extends StatelessWidget {
     required this.account,
     required this.selected,
     required this.onTap,
+    required this.onLongPress,
   });
 
   final TgChat chat;
   final TdAccount account;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -722,6 +902,7 @@ class _ChatTile extends StatelessWidget {
           : Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
@@ -749,6 +930,15 @@ class _ChatTile extends StatelessWidget {
                             ),
                           ),
                         ),
+                        if (chat.isMuted)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: Icon(
+                              Icons.notifications_off_outlined,
+                              size: 15,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
                         const SizedBox(width: 6),
                         Text(
                           formatChatListTime(chat.lastDate),
@@ -773,7 +963,7 @@ class _ChatTile extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (chat.unreadCount > 0)
+                        if (chat.hasUnread)
                           Container(
                             margin: const EdgeInsets.only(left: 8),
                             padding: const EdgeInsets.symmetric(
@@ -788,7 +978,9 @@ class _ChatTile extends StatelessWidget {
                             child: Text(
                               chat.unreadCount > 99
                                   ? '99+'
-                                  : '${chat.unreadCount}',
+                                  : chat.unreadCount > 0
+                                  ? '${chat.unreadCount}'
+                                  : '•',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: scheme.onPrimary,

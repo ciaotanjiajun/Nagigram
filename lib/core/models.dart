@@ -50,12 +50,16 @@ class TgChat {
     this.lastDate = 0,
     this.unreadCount = 0,
     this.pinned = false,
+    this.isMuted = false,
+    this.isMarkedAsUnread = false,
+    this.isArchived = false,
     this.order = 0,
     this.inMainList = true,
     this.lastMessageId = 0,
     this.photoFileId = 0,
     this.photoPath = '',
-  });
+    Map<String, dynamic>? notificationSettings,
+  }) : notificationSettings = notificationSettings ?? <String, dynamic>{};
 
   final int id;
   String title;
@@ -66,9 +70,13 @@ class TgChat {
   int lastDate;
   int unreadCount;
   bool pinned;
+  bool isMuted;
+  bool isMarkedAsUnread;
+  bool isArchived;
   int order;
   bool inMainList;
   int lastMessageId;
+  Map<String, dynamic> notificationSettings;
 
   /// 会话头像（chatPhotoInfo 的 small/big 文件）与下载后的本地路径。
   int photoFileId;
@@ -79,6 +87,7 @@ class TgChat {
   bool get isPrivate => type == 'private' || type == 'secret';
   bool get isGroup => type == 'group';
   bool get isChannel => type == 'channel';
+  bool get hasUnread => unreadCount > 0 || isMarkedAsUnread;
 
   String get typeLabel {
     switch (type) {
@@ -124,17 +133,52 @@ class TgChat {
         ? (raw['positions'] as List)
         : const [];
     var inMain = positions.isEmpty; // 位置尚未下发时先按主列表处理
+    var archived = false;
     var order = 0;
     var pinned = false;
     for (final p in positions) {
-      if (p is Map &&
-          p['list'] is Map &&
-          (p['list'] as Map)['@type'] == 'chatListMain') {
-        inMain = true;
-        order = (p['order'] is num) ? (p['order'] as num).toInt() : 0;
-        pinned = p['is_pinned'] == true;
+      if (p is! Map || p['list'] is! Map) continue;
+      final listType = (p['list'] as Map)['@type'];
+      final posOrder = (p['order'] is num) ? (p['order'] as num).toInt() : 0;
+      if (listType == 'chatListMain') {
+        if (posOrder != 0) {
+          inMain = true;
+          archived = false;
+          order = posOrder;
+          pinned = p['is_pinned'] == true;
+        } else {
+          inMain = false;
+        }
+      } else if (listType == 'chatListArchive') {
+        if (posOrder != 0) {
+          archived = true;
+          inMain = false;
+          order = posOrder;
+          pinned = p['is_pinned'] == true;
+        }
       }
     }
+    final chatLists = raw['chat_lists'];
+    if (chatLists is List) {
+      final hasArchive = chatLists.any(
+        (l) => l is Map && l['@type'] == 'chatListArchive',
+      );
+      final hasMain = chatLists.any(
+        (l) => l is Map && l['@type'] == 'chatListMain',
+      );
+      if (hasArchive) {
+        archived = true;
+        inMain = false;
+      } else if (hasMain) {
+        archived = false;
+        if (positions.isEmpty) inMain = true;
+      }
+    }
+    final notificationSettings = raw['notification_settings'] is Map
+        ? Map<String, dynamic>.from(raw['notification_settings'] as Map)
+        : <String, dynamic>{};
+    final muteFor = notificationSettings['mute_for'];
+    final isMuted = muteFor is num && muteFor > 0;
     return TgChat(
       id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
       title: (raw['title'] as String?)?.trim().isNotEmpty == true
@@ -147,12 +191,55 @@ class TgChat {
           ? (raw['unread_count'] as num).toInt()
           : 0,
       pinned: pinned,
+      isMuted: isMuted,
+      isMarkedAsUnread: raw['is_marked_as_unread'] == true,
+      isArchived: archived,
       order: order,
       inMainList: inMain,
       lastMessageId: lastId,
       photoFileId: photoFileIdFrom(raw['photo']),
+      notificationSettings: notificationSettings,
     );
   }
+}
+
+/// 会话列表筛选与排序：主列表与已归档列表共用，保证界面与测试口径一致。
+bool chatMatchesFilter(TgChat chat, String filter) {
+  switch (filter) {
+    case 'unread':
+      return chat.hasUnread;
+    case 'private':
+      return chat.isPrivate;
+    case 'group':
+      return chat.isGroup;
+    case 'channel':
+      return chat.isChannel;
+    default:
+      return true;
+  }
+}
+
+List<TgChat> sortChatList(
+  Iterable<TgChat> source, {
+  String query = '',
+  String filter = 'all',
+  bool archived = false,
+}) {
+  final q = query.trim().toLowerCase();
+  final list = source.where((c) {
+    if (archived ? !c.isArchived : (!c.inMainList || c.isArchived)) {
+      return false;
+    }
+    if (!chatMatchesFilter(c, filter)) return false;
+    if (q.isNotEmpty && !c.title.toLowerCase().contains(q)) return false;
+    return true;
+  }).toList();
+  list.sort((a, b) {
+    if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+    if (a.order != b.order) return b.order.compareTo(a.order);
+    return b.lastDate.compareTo(a.lastDate);
+  });
+  return list;
 }
 
 /// Telegram 联系人名片（messageContact 的 contact 字段）。

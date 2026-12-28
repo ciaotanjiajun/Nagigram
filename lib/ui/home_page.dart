@@ -29,10 +29,12 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage>
+    with SingleTickerProviderStateMixin {
   static const _navCount = 4;
 
   int _navIndex = 0;
+  int _chatReturnNavIndex = 0;
   int? _selectedChatId;
   int? _focusMessageId;
   late final Future<bool> Function(String) _linkHandler = _openTelegramLink;
@@ -40,8 +42,12 @@ class _HomePageState extends State<HomePage> {
   /// 站内链接跳转到其它会话时保存来源会话，返回时逐级回到上一个消息页面。
   final List<_ChatLocation> _chatHistory = [];
 
-  /// 一级页签用 PageView 承载，点选与横滑都直接跳页，选中态与内容同帧切换。
+  /// 一级页签用 PageView 承载，点选与横滑都直接跳页，选中态与内容同帧切换；
+  /// 切换时只用整页 180ms 淡入，对齐 Music 的页面揭示节奏。
   final PageController _page = PageController();
+  late final AnimationController _pageFade;
+  late final CurvedAnimation _pageFadeCurve;
+  bool _reduceMotion = false;
 
   /// 聊天筛选页签维护边界快照，供一级横滑判断是否让内部消费。
   final SwipeEdgeHandle _chatTabs = SwipeEdgeHandle();
@@ -56,6 +62,15 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _pageFade = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 180),
+      value: 1,
+    );
+    _pageFadeCurve = CurvedAnimation(
+      parent: _pageFade,
+      curve: Curves.decelerate,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) TelegramLinks.instance.attach(_linkHandler);
     });
@@ -83,9 +98,18 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (_reduceMotion) _pageFade.value = 1;
+  }
+
+  @override
   void dispose() {
     _updateTimer?.cancel();
     TelegramLinks.instance.detach(_linkHandler);
+    _pageFadeCurve.dispose();
+    _pageFade.dispose();
     _page.dispose();
     super.dispose();
   }
@@ -114,6 +138,10 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  void _revealPage() {
+    if (!_reduceMotion) _pageFade.forward(from: 0);
+  }
+
   void _select(int index) {
     final target = index.clamp(0, _navCount - 1);
     if (target != _navIndex) {
@@ -123,15 +151,9 @@ class _HomePageState extends State<HomePage> {
     if (_page.hasClients) {
       final current = _page.page?.round() ?? target;
       if (current != target) {
-        // 跨多个一级页签时先跳到相邻页，再滑到目标，避免一次划过中间全部页面。
-        if ((target - current).abs() > 1) {
-          _page.jumpToPage(target > current ? target - 1 : target + 1);
-        }
-        _page.animateToPage(
-          target,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-        );
+        // 对齐 Music：选中态与目标页同帧跳转，只播放一次整页淡入，不横滑翻页。
+        _page.jumpToPage(target);
+        _revealPage();
       }
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) => _syncPageToNav());
@@ -156,12 +178,14 @@ class _HomePageState extends State<HomePage> {
     _selectRelative(delta);
   }
 
-  void _openChatFromFeed(int id) {
+  void _openChatFromFeed(int id, {int? returnToNavIndex}) {
     _chatHistory.clear();
+    final origin = (returnToNavIndex ?? 0).clamp(0, _navCount - 1);
     setState(() {
       _selectedChatId = id;
       _focusMessageId = null;
       _navIndex = 0;
+      _chatReturnNavIndex = origin;
     });
     _select(0);
   }
@@ -173,6 +197,7 @@ class _HomePageState extends State<HomePage> {
       _chatHistory.add(_ChatLocation(currentChat, _focusMessageId));
     } else {
       _chatHistory.clear();
+      _chatReturnNavIndex = _navIndex == 0 ? 0 : _navIndex;
     }
     setState(() {
       _selectedChatId = id;
@@ -184,10 +209,20 @@ class _HomePageState extends State<HomePage> {
 
   void _returnFromChat() {
     if (_chatHistory.isEmpty) {
+      final target = _chatReturnNavIndex.clamp(0, _navCount - 1);
       setState(() {
         _selectedChatId = null;
         _focusMessageId = null;
+        _navIndex = target;
       });
+      if (_page.hasClients) {
+        if ((_page.page?.round() ?? target) != target) {
+          _page.jumpToPage(target);
+          _revealPage();
+        }
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _syncPageToNav());
+      }
       return;
     }
     final previous = _chatHistory.removeLast();
@@ -348,6 +383,7 @@ class _HomePageState extends State<HomePage> {
             state.core.log('select chat $id');
             setState(() {
               _chatHistory.clear();
+              _chatReturnNavIndex = 0;
               _selectedChatId = id;
               _focusMessageId = null;
             });
@@ -356,14 +392,17 @@ class _HomePageState extends State<HomePage> {
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-1'),
-        child: ContactsPage(account: acc, onOpenChat: _openChatFromFeed),
+        child: ContactsPage(
+          account: acc,
+          onOpenChat: (id) => _openChatFromFeed(id, returnToNavIndex: 1),
+        ),
       ),
       KeepAlivePage(
         key: const ValueKey('home-slot-2'),
         child: DiscoverPage(
           state: state,
           account: acc,
-          onOpenChat: _openChatFromFeed,
+          onOpenChat: (id) => _openChatFromFeed(id, returnToNavIndex: 2),
         ),
       ),
       KeepAlivePage(
@@ -378,12 +417,18 @@ class _HomePageState extends State<HomePage> {
       enabled: swipeEnabled,
       onSwipeStart: _snapshotNestedTabs,
       onSwipe: _onTopSwipe,
-      child: PageView(
-        controller: _page,
-        // 与 Music 一致：页面由 PageView 保活，左滑右滑都抬手即切、无需动画。
-        allowImplicitScrolling: true,
-        physics: const NeverScrollableScrollPhysics(),
-        children: pages,
+      child: FadeTransition(
+        key: const ValueKey('home-page-reveal'),
+        opacity: _pageFadeCurve,
+        child: ClipRect(
+          child: PageView(
+            controller: _page,
+            // 页面由 PageView 保活；切页同帧跳转，外层只做整页淡入。
+            allowImplicitScrolling: true,
+            physics: const NeverScrollableScrollPhysics(),
+            children: pages,
+          ),
+        ),
       ),
     );
   }
@@ -404,6 +449,7 @@ class _HomePageState extends State<HomePage> {
         if (_lastAccountKey != acc.key) {
           _lastAccountKey = acc.key;
           _chatHistory.clear();
+          _chatReturnNavIndex = 0;
           WidgetsBinding.instance.addPostFrameCallback((_) => _syncPageToNav());
         }
 
