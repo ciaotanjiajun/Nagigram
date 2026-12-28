@@ -164,276 +164,260 @@ class _SettingsPageState extends State<SettingsPage> {
         !acc.mePhotoRequested) {
       unawaited(acc.downloadMeAvatar());
     }
-    final compact = MediaQuery.sizeOf(context).width < 600;
     return ListView(
-      padding: EdgeInsets.symmetric(
-        vertical: compact ? 16 : 26,
-        horizontal: compact ? 14 : 26,
-      ),
+      padding: EdgeInsets.zero,
       children: [
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(
-                  height: 28,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Nagigram',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  '我的',
-                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 18),
-
-                // 账号
-                SettingsGroupCard(
-                  children: [
-                    SettingsRow(
-                      bareIcon: true,
-                      iconWidget: CircleAvatarName(
-                        name: acc.meName.isEmpty ? 'T' : acc.meName,
-                        size: 42,
-                        imagePath: acc.mePhotoPath,
-                      ),
-                      title: acc.meName.isEmpty ? '未获取到账号信息' : acc.meName,
-                      trailingText: _connLabel(acc.connectionState),
-                      showChevron: true,
-                      onTap: () => showAccountSwitcher(context, state),
-                    ),
-                    SettingsRow(
-                      icon: Icons.manage_accounts_outlined,
-                      title: '个人资料',
-                      showChevron: true,
-                      onTap: () => _openSection(ProfileEditPage(account: acc)),
-                    ),
-                  ],
-                ),
-
-                // 我的内容
-                SettingsGroupCard(
-                  title: '我的内容',
-                  children: [
-                    SettingsRow(
-                      icon: Icons.bookmarks_outlined,
-                      title: '我的收藏',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        Scaffold(
-                          body: SafeArea(
-                            child: CloudPage(account: acc, initialIndex: 0),
-                          ),
-                        ),
-                      ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.cloud_outlined,
-                      title: '网盘文件',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        Scaffold(
-                          body: SafeArea(
-                            child: CloudPage(account: acc, initialIndex: 1),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-
-                // 设备
-                SettingsGroupCard(
-                  title: '设备',
-                  children: [
-                    SettingsRow(
-                      icon: Icons.devices_rounded,
-                      title: '设备管理',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        DeviceSessionsPage(state: state, account: acc),
-                      ),
-                    ),
-                  ],
-                ),
-
-                // 个性化
-                SettingsGroupCard(
-                  title: '个性化',
-                  children: [
-                    SettingsRow(
-                      icon: Icons.palette_rounded,
-                      title: '外观设置',
-                      trailingText:
-                          '${_themeLabel(state.themeMode)}${state.dynamicColor ? ' · 动态取色' : ''}',
-                      showChevron: true,
-                      onTap: () =>
-                          _openSection(AppearanceSettingsPage(state: state)),
-                    ),
-                    SettingsRow(
-                      icon: Icons.translate_rounded,
-                      title: '翻译',
-                      trailingText:
-                          '${TranslatorLabels.labelOf(state.targetLang)}${state.autoTranslate ? ' · 自动' : ''}',
-                      showChevron: true,
-                      onTap: () =>
-                          _openSection(TranslationSettingsPage(state: state)),
-                    ),
-                    SettingsRow(
-                      icon: Icons.shield_rounded,
-                      title: '广告过滤',
-                      trailingText: state.adblockEnabled
-                          ? '已启用 · ${state.adblockRules.length} 条'
-                          : '已关闭',
-                      showChevron: true,
-                      onTap: () =>
-                          _openSection(AdblockSettingsPage(state: state)),
-                    ),
-                  ],
-                ),
-
-                // 消息与隐私
-                SettingsGroupCard(
-                  title: '消息与隐私',
-                  children: [
-                    SettingsRow(
-                      icon: Icons.auto_delete_outlined,
-                      title: '自动删除消息',
-                      trailingText: _autoDeleteLabel(state),
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        AutoDeleteSettingsPage(state: state, account: acc),
-                      ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.privacy_tip_rounded,
-                      title: '隐私与安全',
-                      showChevron: true,
-                      onTap: () =>
-                          _openSection(PrivacyPage(state: state, account: acc)),
-                    ),
-                    SettingsRow(
-                      icon: Icons.support_agent_rounded,
-                      title: 'Telegram 客服',
-                      showChevron: true,
-                      onTap: _openTelegramSupport,
-                    ),
-                  ],
-                ),
-
-                // 通知与存储
-                SettingsGroupCard(
-                  title: '通知与存储',
-                  children: [
-                    SettingsRow(
-                      icon: Icons.notifications_active_outlined,
-                      title: '通知管理',
-                      trailingText: state.notificationsEnabled ? '已开启' : '已关闭',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        NotificationSettingsPage(state: state, account: acc),
-                      ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.download_rounded,
-                      title: '下载管理',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        DownloadManagerPage(state: state, account: acc),
-                      ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.sd_storage_outlined,
-                      title: '存储空间管理',
-                      showChevron: true,
-                      onTap: () => _openSection(
-                        StorageManagerPage(state: state, account: acc),
-                      ),
-                    ),
-                    SettingsRow(
-                      icon: Icons.bolt_rounded,
-                      title: '下载加速',
-                      trailing: Switch(
-                        value: state.downloadAcceleration,
-                        onChanged: TouchFeedback.onChanged(
-                          state.setDownloadAcceleration,
-                        ),
-                      ),
-                      onTap: () => state.setDownloadAcceleration(
-                        !state.downloadAcceleration,
-                      ),
-                    ),
-                  ],
-                ),
-
-                // 关于与更新
-                SettingsGroupCard(
-                  title: '关于与更新',
-                  children: [
-                    const SettingsRow(
-                      bareIcon: true,
-                      iconWidget: BrandMark(size: 38, circle: true),
-                      title: 'Nagigram',
-                      trailingText: '版本 ${AppVersion.display}',
-                    ),
-                    SettingsRow(
-                      icon: Icons.swap_horiz_rounded,
-                      title: '更新渠道',
-                      trailingText: state.updateChannel == updateChannelStable
-                          ? '正式版'
-                          : '测试版',
-                      showChevron: true,
-                      onTap: _pickUpdateChannel,
-                    ),
-                    SettingsRow(
-                      icon: Icons.notifications_rounded,
-                      title: '接收更新通知',
-                      trailing: Switch(
-                        value: state.updateNotifications,
-                        onChanged: TouchFeedback.onChanged(
-                          state.setUpdateNotifications,
-                        ),
-                      ),
-                    ),
-                    UpdateSettingsRow(
-                      checker: state.updates,
-                      onTap: () => _handleUpdateTap(state.updates),
-                    ),
-                    SettingsRow(
-                      icon: Icons.code_rounded,
-                      title: 'GitHub 仓库',
-                      trailingText: updateRepo.replaceFirst(
-                        'https://github.com/',
-                        '',
-                      ),
-                      trailing: Icon(
-                        Icons.open_in_new_rounded,
-                        size: 17,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                      onTap: _openRepo,
-                    ),
-                    if (Platform.isAndroid)
+        const AppPageHeader(title: '我的'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // 账号
+                  SettingsGroupCard(
+                    children: [
                       SettingsRow(
-                        icon: Icons.link_rounded,
-                        title: '默认打开链接',
-                        trailingText: '系统设置',
+                        bareIcon: true,
+                        iconWidget: CircleAvatarName(
+                          name: acc.meName.isEmpty ? 'T' : acc.meName,
+                          size: 42,
+                          imagePath: acc.mePhotoPath,
+                        ),
+                        title: acc.meName.isEmpty ? '未获取到账号信息' : acc.meName,
+                        trailingText: _connLabel(acc.connectionState),
                         showChevron: true,
-                        onTap: _openLinkDefaults,
+                        onTap: () => showAccountSwitcher(context, state),
                       ),
-                  ],
-                ),
-              ],
+                      SettingsRow(
+                        icon: Icons.manage_accounts_outlined,
+                        title: '个人资料',
+                        showChevron: true,
+                        onTap: () =>
+                            _openSection(ProfileEditPage(account: acc)),
+                      ),
+                    ],
+                  ),
+
+                  // 我的内容
+                  SettingsGroupCard(
+                    title: '我的内容',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.bookmarks_outlined,
+                        title: '我的收藏',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          Scaffold(
+                            body: SafeArea(
+                              child: CloudPage(account: acc, initialIndex: 0),
+                            ),
+                          ),
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.cloud_outlined,
+                        title: '网盘文件',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          Scaffold(
+                            body: SafeArea(
+                              child: CloudPage(account: acc, initialIndex: 1),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // 设备
+                  SettingsGroupCard(
+                    title: '设备',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.devices_rounded,
+                        title: '设备管理',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          DeviceSessionsPage(state: state, account: acc),
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // 个性化
+                  SettingsGroupCard(
+                    title: '个性化',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.palette_rounded,
+                        title: '外观设置',
+                        trailingText:
+                            '${_themeLabel(state.themeMode)}${state.dynamicColor ? ' · 动态取色' : ''}',
+                        showChevron: true,
+                        onTap: () =>
+                            _openSection(AppearanceSettingsPage(state: state)),
+                      ),
+                      SettingsRow(
+                        icon: Icons.translate_rounded,
+                        title: '翻译',
+                        trailingText:
+                            '${TranslatorLabels.labelOf(state.targetLang)}${state.autoTranslate ? ' · 自动' : ''}',
+                        showChevron: true,
+                        onTap: () =>
+                            _openSection(TranslationSettingsPage(state: state)),
+                      ),
+                      SettingsRow(
+                        icon: Icons.shield_rounded,
+                        title: '广告过滤',
+                        trailingText: state.adblockEnabled
+                            ? '已启用 · ${state.adblockRules.length} 条'
+                            : '已关闭',
+                        showChevron: true,
+                        onTap: () =>
+                            _openSection(AdblockSettingsPage(state: state)),
+                      ),
+                    ],
+                  ),
+
+                  // 消息与隐私
+                  SettingsGroupCard(
+                    title: '消息与隐私',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.auto_delete_outlined,
+                        title: '自动删除消息',
+                        trailingText: _autoDeleteLabel(state),
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          AutoDeleteSettingsPage(state: state, account: acc),
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.privacy_tip_rounded,
+                        title: '隐私与安全',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          PrivacyPage(state: state, account: acc),
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.support_agent_rounded,
+                        title: 'Telegram 客服',
+                        showChevron: true,
+                        onTap: _openTelegramSupport,
+                      ),
+                    ],
+                  ),
+
+                  // 通知与存储
+                  SettingsGroupCard(
+                    title: '通知与存储',
+                    children: [
+                      SettingsRow(
+                        icon: Icons.notifications_active_outlined,
+                        title: '通知管理',
+                        trailingText: state.notificationsEnabled
+                            ? '已开启'
+                            : '已关闭',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          NotificationSettingsPage(state: state, account: acc),
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.download_rounded,
+                        title: '下载管理',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          DownloadManagerPage(state: state, account: acc),
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.sd_storage_outlined,
+                        title: '存储空间管理',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          StorageManagerPage(state: state, account: acc),
+                        ),
+                      ),
+                      SettingsRow(
+                        icon: Icons.bolt_rounded,
+                        title: '下载加速',
+                        trailing: Switch(
+                          value: state.downloadAcceleration,
+                          onChanged: TouchFeedback.onChanged(
+                            state.setDownloadAcceleration,
+                          ),
+                        ),
+                        onTap: () => state.setDownloadAcceleration(
+                          !state.downloadAcceleration,
+                        ),
+                      ),
+                    ],
+                  ),
+
+                  // 关于与更新
+                  SettingsGroupCard(
+                    title: '关于与更新',
+                    children: [
+                      const SettingsRow(
+                        bareIcon: true,
+                        iconWidget: BrandMark(size: 38, circle: true),
+                        title: 'Nagigram',
+                        trailingText: '版本 ${AppVersion.display}',
+                      ),
+                      SettingsRow(
+                        icon: Icons.swap_horiz_rounded,
+                        title: '更新渠道',
+                        trailingText: state.updateChannel == updateChannelStable
+                            ? '正式版'
+                            : '测试版',
+                        showChevron: true,
+                        onTap: _pickUpdateChannel,
+                      ),
+                      SettingsRow(
+                        icon: Icons.notifications_rounded,
+                        title: '接收更新通知',
+                        trailing: Switch(
+                          value: state.updateNotifications,
+                          onChanged: TouchFeedback.onChanged(
+                            state.setUpdateNotifications,
+                          ),
+                        ),
+                      ),
+                      UpdateSettingsRow(
+                        checker: state.updates,
+                        onTap: () => _handleUpdateTap(state.updates),
+                      ),
+                      SettingsRow(
+                        icon: Icons.code_rounded,
+                        title: 'GitHub 仓库',
+                        trailingText: updateRepo.replaceFirst(
+                          'https://github.com/',
+                          '',
+                        ),
+                        trailing: Icon(
+                          Icons.open_in_new_rounded,
+                          size: 17,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        onTap: _openRepo,
+                      ),
+                      if (Platform.isAndroid)
+                        SettingsRow(
+                          icon: Icons.link_rounded,
+                          title: '默认打开链接',
+                          trailingText: '系统设置',
+                          showChevron: true,
+                          onTap: _openLinkDefaults,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

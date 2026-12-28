@@ -10,6 +10,7 @@ import 'content_search_page.dart';
 import 'settings_widgets.dart';
 import 'timeline_page.dart';
 import 'video_page.dart';
+import 'widgets.dart';
 
 /// 发现：内容搜索、视频集合、频道订阅与音乐播单的二级入口。
 class DiscoverPage extends StatelessWidget {
@@ -31,74 +32,71 @@ class DiscoverPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+      padding: EdgeInsets.zero,
       children: [
-        const Padding(
-          padding: EdgeInsets.fromLTRB(8, 0, 8, 14),
-          child: Text(
-            '发现',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
-          ),
-        ),
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: SettingsGroupCard(
-              children: [
-                SettingsRow(
-                  icon: Icons.manage_search_rounded,
-                  title: '内容搜索',
-                  showChevron: true,
-                  onTap: () =>
-                      _open(context, ContentSearchPage(account: account)),
-                ),
-                SettingsRow(
-                  icon: Icons.smart_display_outlined,
-                  title: '视频集合',
-                  showChevron: true,
-                  onTap: () => _open(
-                    context,
-                    Scaffold(
-                      body: SafeArea(
-                        child: VideoPage(
-                          account: account,
-                          onOpenChat: (id) {
-                            Navigator.of(context).pop();
-                            onOpenChat(id);
-                          },
+        const AppPageHeader(title: '发现'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: SettingsGroupCard(
+                children: [
+                  SettingsRow(
+                    icon: Icons.manage_search_rounded,
+                    title: '内容搜索',
+                    showChevron: true,
+                    onTap: () =>
+                        _open(context, ContentSearchPage(account: account)),
+                  ),
+                  SettingsRow(
+                    icon: Icons.smart_display_outlined,
+                    title: '视频集合',
+                    showChevron: true,
+                    onTap: () => _open(
+                      context,
+                      Scaffold(
+                        body: SafeArea(
+                          child: VideoPage(
+                            account: account,
+                            onOpenChat: (id) {
+                              Navigator.of(context).pop();
+                              onOpenChat(id);
+                            },
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                SettingsRow(
-                  icon: Icons.campaign_outlined,
-                  title: '频道订阅',
-                  showChevron: true,
-                  onTap: () => _open(
-                    context,
-                    Scaffold(
-                      body: SafeArea(
-                        child: TimelinePage(
-                          state: state,
-                          account: account,
-                          onOpenChat: (id) {
-                            Navigator.of(context).pop();
-                            onOpenChat(id);
-                          },
+                  SettingsRow(
+                    icon: Icons.campaign_outlined,
+                    title: '频道订阅',
+                    showChevron: true,
+                    onTap: () => _open(
+                      context,
+                      Scaffold(
+                        body: SafeArea(
+                          child: TimelinePage(
+                            state: state,
+                            account: account,
+                            onOpenChat: (id) {
+                              Navigator.of(context).pop();
+                              onOpenChat(id);
+                            },
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                SettingsRow(
-                  icon: Icons.music_note_rounded,
-                  title: '音乐播单',
-                  showChevron: true,
-                  onTap: () =>
-                      _open(context, _MusicPlaylistsPage(account: account)),
-                ),
-              ],
+                  SettingsRow(
+                    icon: Icons.music_note_rounded,
+                    title: '音乐播单',
+                    showChevron: true,
+                    onTap: () =>
+                        _open(context, _MusicPlaylistsPage(account: account)),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

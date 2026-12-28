@@ -139,31 +139,24 @@ class _ContactsPageState extends State<ContactsPage> {
             acc.contactsLoading && !acc.contactsLoaded && contacts.isEmpty;
         return Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 18, 16, 10),
-              child: Row(
-                children: [
-                  const Text(
-                    '联系人',
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+            AppPageHeader(
+              title: '联系人',
+              trailing: [
+                Text(
+                  '${contacts.length} 位',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: scheme.onSurfaceVariant,
                   ),
-                  const Spacer(),
-                  Text(
-                    '${contacts.length} 位',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('add-contact-button'),
-                    onPressed: _addContact,
-                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                    label: const Text('新建'),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  key: const ValueKey('add-contact-button'),
+                  onPressed: _addContact,
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                  label: const Text('新建'),
+                ),
+              ],
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),

@@ -196,7 +196,10 @@ void main() {
       final header = tester.getRect(find.byType(ChatsListHeader));
       final button = tester.getRect(find.byType(IconButton));
       expect(header.width, 360);
-      expect(button.right, closeTo(360 - 14, 0.01));
+      expect(button.right, closeTo(360 - 16, 0.01));
+      final title = tester.getRect(find.text('聊天'));
+      expect(title.left, 24);
+      expect(title.top, 22);
       final pill = tester.getRect(
         find.byKey(const ValueKey('connection-status-pill')),
       );

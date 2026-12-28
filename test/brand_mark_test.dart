@@ -14,7 +14,8 @@ void main() {
     final settings = File('lib/ui/settings_page.dart').readAsStringSync();
     expect(RegExp(r'BrandMark\s*\(').allMatches(settings).length, 1);
     expect(settings.contains('BrandMark(size: 38, circle: true)'), isTrue);
-    expect(settings.contains("'Nagigram'"), isTrue);
+    expect(RegExp(r"'Nagigram'").allMatches(settings).length, 1);
+    expect(settings.contains("title: 'Nagigram'"), isTrue);
 
     final login = File('lib/ui/login_page.dart').readAsStringSync();
     expect(login.contains('BrandMark(size: 56)'), isTrue);

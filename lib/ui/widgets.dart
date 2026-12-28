@@ -62,6 +62,43 @@ String actualFirstRune(String s) {
   return String.fromCharCode(s.runes.first);
 }
 
+/// 一级页面统一标题行：标题固定从左上 24 · 18 开始，行高 70，
+/// 右侧操作区距屏幕右侧 16，让聊天 · 联系人 · 发现 · 我的保持同一位置。
+class AppPageHeader extends StatelessWidget {
+  const AppPageHeader({
+    super.key,
+    required this.title,
+    this.trailing = const <Widget>[],
+  });
+
+  static const double height = 70;
+  static const EdgeInsets padding = EdgeInsets.fromLTRB(24, 18, 16, 10);
+  static const TextStyle titleStyle = TextStyle(
+    fontSize: 24,
+    fontWeight: FontWeight.w800,
+  );
+
+  final String title;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: Padding(
+        padding: padding,
+        child: Row(
+          children: [
+            Text(title, style: titleStyle),
+            const Spacer(),
+            ...trailing,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 设置页 / 隐私页的圆角分组卡片。
 class SectionCard extends StatelessWidget {
   const SectionCard({
@@ -171,9 +208,8 @@ class _SlidingTabBarState extends State<SlidingTabBar>
     with SingleTickerProviderStateMixin {
   TabController? _controller;
 
-  int get _safeIndex => widget.tabs.isEmpty
-      ? 0
-      : widget.index.clamp(0, widget.tabs.length - 1);
+  int get _safeIndex =>
+      widget.tabs.isEmpty ? 0 : widget.index.clamp(0, widget.tabs.length - 1);
 
   @override
   void initState() {

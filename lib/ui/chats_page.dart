@@ -47,68 +47,55 @@ class ChatsListHeader extends StatelessWidget {
     final connected =
         connectionState == 'connectionStateReady' ||
         connectionState == 'connectionStateUpdating';
-    return SizedBox(
-      height: 70,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 14, 10),
-        child: Row(
-          children: [
-            const Text(
-              '聊天',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
-            ),
-            const Spacer(),
-            if (!connected)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 140),
-                child: Container(
-                  key: const ValueKey('connection-status-pill'),
-                  margin: const EdgeInsets.only(right: 4),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFE0A030),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          connectionStateLabel(connectionState),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+    return AppPageHeader(
+      title: '聊天',
+      trailing: [
+        if (!connected)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 140),
+            child: Container(
+              key: const ValueKey('connection-status-pill'),
+              margin: const EdgeInsets.only(right: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(14),
               ),
-            Builder(
-              builder: (buttonContext) => IconButton(
-                tooltip: '新建与快捷操作',
-                onPressed: () => onQuickMenu(buttonContext),
-                icon: const Icon(Icons.add_circle_outline_rounded),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFE0A030),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      connectionStateLabel(connectionState),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
+        Builder(
+          builder: (buttonContext) => IconButton(
+            tooltip: '新建与快捷操作',
+            onPressed: () => onQuickMenu(buttonContext),
+            icon: const Icon(Icons.add_circle_outline_rounded),
+          ),
         ),
-      ),
+      ],
     );
   }
 }
