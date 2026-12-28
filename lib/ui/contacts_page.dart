@@ -9,7 +9,11 @@ import 'widgets.dart';
 
 /// 联系人：展示 Telegram 联系人，支持搜索、新建与删除，点按直接进入会话。
 class ContactsPage extends StatefulWidget {
-  const ContactsPage({super.key, required this.account, required this.onOpenChat});
+  const ContactsPage({
+    super.key,
+    required this.account,
+    required this.onOpenChat,
+  });
 
   final TdAccount account;
   final ValueChanged<int> onOpenChat;
@@ -63,7 +67,9 @@ class _ContactsPageState extends State<ContactsPage> {
   }
 
   void _open(TgChat chat) {
-    if (chat.photoFileId > 0 && chat.photoPath.isEmpty && !chat.photoRequested) {
+    if (chat.photoFileId > 0 &&
+        chat.photoPath.isEmpty &&
+        !chat.photoRequested) {
       unawaited(widget.account.downloadAvatar(chat));
     }
     widget.onOpenChat(chat.id);
@@ -71,7 +77,8 @@ class _ContactsPageState extends State<ContactsPage> {
 
   void _snack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _addContact() async {
@@ -128,7 +135,8 @@ class _ContactsPageState extends State<ContactsPage> {
       builder: (context, _) {
         final acc = widget.account;
         final contacts = _contacts(acc);
-        final loading = acc.contactsLoading && !acc.contactsLoaded && contacts.isEmpty;
+        final loading =
+            acc.contactsLoading && !acc.contactsLoaded && contacts.isEmpty;
         return Column(
           children: [
             Padding(
@@ -142,7 +150,10 @@ class _ContactsPageState extends State<ContactsPage> {
                   const Spacer(),
                   Text(
                     '${contacts.length} 位',
-                    style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(width: 8),
                   FilledButton.tonalIcon(
@@ -180,123 +191,133 @@ class _ContactsPageState extends State<ContactsPage> {
               child: loading
                   ? const Center(child: CircularProgressIndicator())
                   : contacts.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.people_outline_rounded,
-                                  size: 48,
-                                  color: scheme.outline,
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  _query.trim().isEmpty ? '暂无联系人' : '没有匹配的联系人',
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                if (_query.trim().isEmpty && acc.contactsError != null) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    acc.contactsError!,
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: scheme.error,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  TextButton(
-                                    onPressed: () => acc.loadContacts(force: true),
-                                    child: const Text('重试'),
-                                  ),
-                                ] else if (_query.trim().isEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    '点右上角「新建」添加联系人',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ],
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.people_outline_rounded,
+                              size: 48,
+                              color: scheme.outline,
                             ),
-                          ),
-                        )
-                      : RefreshIndicator(
-                          onRefresh: () => acc.loadContacts(force: true),
-                          child: Center(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 760),
-                              child: ListView.separated(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.symmetric(vertical: 6),
-                                itemCount: contacts.length,
-                                separatorBuilder: (_, __) =>
-                                    const Divider(height: 1, indent: 72),
-                                itemBuilder: (context, index) {
-                                  final chat = contacts[index];
-                                  if (chat.photoFileId > 0 &&
-                                      chat.photoPath.isEmpty &&
-                                      !chat.photoRequested &&
-                                      !chat.photoLoading) {
-                                    unawaited(acc.downloadAvatar(chat));
-                                  }
-                                  return ListTile(
-                                    contentPadding: const EdgeInsets.fromLTRB(20, 4, 8, 4),
-                                    leading: CircleAvatarName(
-                                      name: chat.title.isEmpty ? '?' : chat.title,
-                                      size: 44,
-                                      imagePath: chat.photoPath,
-                                    ),
-                                    title: Text(
-                                      chat.title.isEmpty ? '未命名联系人' : chat.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    onTap: () => _open(chat),
-                                    trailing: PopupMenuButton<String>(
-                                      tooltip: '联系人操作',
-                                      onSelected: (value) {
-                                        if (value == 'delete') {
-                                          unawaited(_removeContact(chat));
-                                        }
-                                      },
-                                      itemBuilder: (_) => [
-                                        PopupMenuItem<String>(
-                                          value: 'delete',
-                                          child: Row(
-                                            children: [
-                                              Icon(
-                                                Icons.person_remove_outlined,
-                                                size: 20,
-                                                color: scheme.error,
-                                              ),
-                                              const SizedBox(width: 10),
-                                              Text(
-                                                '删除联系人',
-                                                style: TextStyle(color: scheme.error),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
+                            const SizedBox(height: 12),
+                            Text(
+                              _query.trim().isEmpty ? '暂无联系人' : '没有匹配的联系人',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
+                            if (_query.trim().isEmpty &&
+                                acc.contactsError != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                acc.contactsError!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: scheme.error,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextButton(
+                                onPressed: () => acc.loadContacts(force: true),
+                                child: const Text('重试'),
+                              ),
+                            ] else if (_query.trim().isEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                '点右上角「新建」添加联系人',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: () => acc.loadContacts(force: true),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 760),
+                          child: ListView.separated(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            itemCount: contacts.length,
+                            separatorBuilder: (_, __) =>
+                                const Divider(height: 1, indent: 72),
+                            itemBuilder: (context, index) {
+                              final chat = contacts[index];
+                              if (chat.photoFileId > 0 &&
+                                  chat.photoPath.isEmpty &&
+                                  !chat.photoRequested &&
+                                  !chat.photoLoading) {
+                                unawaited(acc.downloadAvatar(chat));
+                              }
+                              return ListTile(
+                                contentPadding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  4,
+                                  8,
+                                  4,
+                                ),
+                                leading: CircleAvatarName(
+                                  name: chat.title.isEmpty ? '?' : chat.title,
+                                  size: 44,
+                                  imagePath: chat.photoPath,
+                                ),
+                                title: Text(
+                                  chat.title.isEmpty ? '未命名联系人' : chat.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                onTap: () => _open(chat),
+                                trailing: PopupMenuButton<String>(
+                                  popUpAnimationStyle:
+                                      AnimationStyle.noAnimation,
+                                  tooltip: '联系人操作',
+                                  onSelected: (value) {
+                                    if (value == 'delete') {
+                                      unawaited(_removeContact(chat));
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem<String>(
+                                      value: 'delete',
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.person_remove_outlined,
+                                            size: 20,
+                                            color: scheme.error,
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Text(
+                                            '删除联系人',
+                                            style: TextStyle(
+                                              color: scheme.error,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
                           ),
                         ),
+                      ),
+                    ),
             ),
           ],
         );

@@ -1947,6 +1947,7 @@ class _ChatViewState extends State<ChatView> {
                     if (_editTarget == null)
                       PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
+                        popUpAnimationStyle: AnimationStyle.noAnimation,
                         tooltip: '发送图片 · 视频 · 音频 · 文件 · 联系人',
                         enabled: !_sending && !_sendingMedia,
                         onSelected: (action) {

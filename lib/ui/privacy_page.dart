@@ -62,7 +62,11 @@ class _PrivacyPageState extends State<PrivacyPage> {
     return '已查询 $supported 项，其中 $risky 项对「所有人」公开，建议改为「联系人」或「不允许」。';
   }
 
-  Future<void> _apply(PrivacyCheckItem item, String ruleType, String label) async {
+  Future<void> _apply(
+    PrivacyCheckItem item,
+    String ruleType,
+    String label,
+  ) async {
     if (_applying || !item.supported) return;
     setState(() => _applying = true);
     try {
@@ -77,14 +81,15 @@ class _PrivacyPageState extends State<PrivacyPage> {
         item.isPublic = label == '所有人';
         _applying = false;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已把「${item.label}」设为：$label')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已把「${item.label}」设为：$label')));
     } catch (e) {
       if (!mounted) return;
       setState(() => _applying = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('设置失败：${e.toString().replaceFirst('Exception: ', '')}')),
+        SnackBar(
+          content: Text('设置失败：${e.toString().replaceFirst('Exception: ', '')}'),
+        ),
       );
     }
   }
@@ -121,27 +126,47 @@ class _PrivacyPageState extends State<PrivacyPage> {
                   children: [
                     Text(
                       _loading ? '—' : '$score',
-                      style: TextStyle(fontSize: 44, fontWeight: FontWeight.w900, color: scheme.onPrimaryContainer, height: 1),
+                      style: TextStyle(
+                        fontSize: 44,
+                        fontWeight: FontWeight.w900,
+                        color: scheme.onPrimaryContainer,
+                        height: 1,
+                      ),
                     ),
                     const SizedBox(width: 18),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('隐私评分', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: scheme.onPrimaryContainer)),
+                          Text(
+                            '隐私评分',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onPrimaryContainer,
+                            ),
+                          ),
                           const SizedBox(height: 6),
                           ClipRRect(
                             borderRadius: BorderRadius.circular(6),
                             child: LinearProgressIndicator(
                               value: _loading ? 0 : score / 100,
                               minHeight: 8,
-                              backgroundColor: scheme.surface.withValues(alpha: 0.5),
+                              backgroundColor: scheme.surface.withValues(
+                                alpha: 0.5,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
                           Text(
                             _loading ? '正在读取隐私设置…' : _summary,
-                            style: TextStyle(fontSize: 13.5, height: 1.4, color: scheme.onPrimaryContainer.withValues(alpha: 0.9)),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              height: 1.4,
+                              color: scheme.onPrimaryContainer.withValues(
+                                alpha: 0.9,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -158,8 +183,17 @@ class _PrivacyPageState extends State<PrivacyPage> {
                 Container(
                   padding: const EdgeInsets.all(14),
                   margin: const EdgeInsets.only(bottom: 16),
-                  decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(14)),
-                  child: Text(_error!, style: TextStyle(color: scheme.onErrorContainer, fontSize: 13)),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: scheme.onErrorContainer,
+                      fontSize: 13,
+                    ),
+                  ),
                 ),
               if (!_loading && _items.isNotEmpty)
                 for (final item in _items) _buildItem(context, item),
@@ -194,14 +228,22 @@ class _PrivacyPageState extends State<PrivacyPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(item.label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                Text(
+                  item.label,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 const SizedBox(height: 4),
                 Text(
                   '当前：${item.current}',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: !item.supported ? scheme.onSurfaceVariant : (risky ? scheme.error : scheme.primary),
+                    color: !item.supported
+                        ? scheme.onSurfaceVariant
+                        : (risky ? scheme.error : scheme.primary),
                   ),
                 ),
               ],
@@ -210,12 +252,16 @@ class _PrivacyPageState extends State<PrivacyPage> {
           const SizedBox(width: 8),
           if (item.supported)
             PopupMenuButton<String>(
+              popUpAnimationStyle: AnimationStyle.noAnimation,
               enabled: !_applying,
               tooltip: '修改隐私设置',
               onSelected: (v) {
-                if (v == 'allowAll') _apply(item, 'userPrivacySettingRuleAllowAll', '所有人');
-                if (v == 'allowContacts') _apply(item, 'userPrivacySettingRuleAllowContacts', '联系人');
-                if (v == 'restrictAll') _apply(item, 'userPrivacySettingRuleRestrictAll', '不允许');
+                if (v == 'allowAll')
+                  _apply(item, 'userPrivacySettingRuleAllowAll', '所有人');
+                if (v == 'allowContacts')
+                  _apply(item, 'userPrivacySettingRuleAllowContacts', '联系人');
+                if (v == 'restrictAll')
+                  _apply(item, 'userPrivacySettingRuleRestrictAll', '不允许');
               },
               itemBuilder: (context) => const [
                 PopupMenuItem(value: 'allowAll', child: Text('所有人')),
@@ -223,7 +269,10 @@ class _PrivacyPageState extends State<PrivacyPage> {
                 PopupMenuItem(value: 'restrictAll', child: Text('不允许')),
               ],
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: scheme.outlineVariant),
@@ -231,8 +280,18 @@ class _PrivacyPageState extends State<PrivacyPage> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('修改', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                    Icon(Icons.arrow_drop_down_rounded, size: 18, color: scheme.onSurfaceVariant),
+                    const Text(
+                      '修改',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Icon(
+                      Icons.arrow_drop_down_rounded,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ],
                 ),
               ),
@@ -240,7 +299,10 @@ class _PrivacyPageState extends State<PrivacyPage> {
           else
             Padding(
               padding: const EdgeInsets.only(right: 6),
-              child: Text('不支持', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+              child: Text(
+                '不支持',
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
             ),
         ],
       ),
