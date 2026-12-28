@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telegram_client/ui/message_menu.dart';
 
 void main() {
-  testWidgets('长按菜单整张卡片统一淡入，菜单项不逐项出现', (tester) async {
+  testWidgets('长按菜单直接弹出，整张卡片与菜单项无渐显缩放', (tester) async {
     String? picked;
     await tester.pumpWidget(
       MaterialApp(
@@ -50,38 +51,31 @@ void main() {
 
     await tester.tap(find.text('打开'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 70));
 
+    final card = find.byKey(const ValueKey('message-action-menu-card'));
+    expect(card, findsOneWidget);
+    // 第一帧就直接完整出现，不存在整体渐显、缩放或逐项淡入。
     expect(
-      find.byKey(const ValueKey('message-action-menu-card')),
-      findsOneWidget,
-    );
-    // 整张卡片只有一个整体过渡，卡片内部不存在逐项 FadeTransition。
-    final transition = find.byKey(
-      const ValueKey('message-action-menu-transition'),
-    );
-    expect(transition, findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('message-action-menu-card')),
-        matching: find.byType(FadeTransition),
-      ),
+      find.ancestor(of: card, matching: find.byType(FadeTransition)),
       findsNothing,
     );
-    final fade = tester.widget<FadeTransition>(transition);
-    expect(fade.opacity.value, greaterThan(0));
-    expect(fade.opacity.value, lessThan(1));
-    // 动画进行到一半时，所有菜单项已经同时存在并可见。
+    expect(
+      find.ancestor(of: card, matching: find.byType(ScaleTransition)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.byType(FadeTransition)),
+      findsNothing,
+    );
     for (final label in ['复制全文', '回复', '删除']) {
       expect(find.text(label), findsOneWidget);
+      final paragraph = tester.renderObject<RenderParagraph>(find.text(label));
+      expect(paragraph.didExceedMaxLines, isFalse);
     }
 
     await tester.tap(find.byKey(const ValueKey('message-action-reply')));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(picked, 'reply');
-    expect(
-      find.byKey(const ValueKey('message-action-menu-card')),
-      findsNothing,
-    );
+    expect(card, findsNothing);
   });
 }

@@ -76,9 +76,8 @@ class MessageActionItem {
 
 /// 自绘锚定气泡菜单。
 ///
-/// Flutter 3.50 的 [showMenu] 会给每个菜单项分别套一层 [FadeTransition]
-/// 并按项错峰淡入，整张卡片看起来是一行一行出现的。这里改为整张卡片
-/// 统一淡入和轻微缩放，所有菜单项作为同一张卡片同时出现。
+/// 菜单直接弹出，不做渐显、缩放、位移或菜单项逐项淡入；定位避让、滚动、
+/// 外部点击关闭与无障碍语义保持不变。
 Future<String?> showMessageActionMenu({
   required BuildContext context,
   required Size overlaySize,
@@ -92,96 +91,81 @@ Future<String?> showMessageActionMenu({
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.transparent,
-    transitionDuration: const Duration(milliseconds: 140),
+    transitionDuration: Duration.zero,
     transitionBuilder: (_, __, ___, child) => child,
     pageBuilder: (dialogContext, animation, secondaryAnimation) {
       final scheme = Theme.of(dialogContext).colorScheme;
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      );
-      final scale = Tween<double>(begin: 0.96, end: 1).animate(curved);
       return Stack(
         children: [
           Positioned(
             left: position.left,
             top: position.top,
             width: messageMenuWidth,
-            child: FadeTransition(
-              key: const ValueKey('message-action-menu-transition'),
-              opacity: curved,
-              child: ScaleTransition(
-                scale: scale,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: maxHeight),
-                  child: Material(
-                    key: const ValueKey('message-action-menu-card'),
-                    color: scheme.surfaceContainerHigh,
-                    surfaceTintColor: Colors.transparent,
-                    shadowColor: scheme.shadow.withValues(alpha: 0.28),
-                    elevation: 8,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: messageMenuVerticalPadding / 2,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final item in items)
-                            Semantics(
-                              button: true,
-                              label: item.label,
-                              child: InkWell(
-                                key: ValueKey('message-action-${item.value}'),
-                                enableFeedback: false,
-                                onTap: TouchFeedback.onTap(
-                                  () =>
-                                      Navigator.of(dialogContext)
-                                          .pop(item.value),
-                                  haptic: item.destructive
-                                      ? TouchHaptic.heavy
-                                      : TouchHaptic.selection,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: Material(
+                key: const ValueKey('message-action-menu-card'),
+                color: scheme.surfaceContainerHigh,
+                surfaceTintColor: Colors.transparent,
+                shadowColor: scheme.shadow.withValues(alpha: 0.28),
+                elevation: 8,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: messageMenuVerticalPadding / 2,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final item in items)
+                        Semantics(
+                          button: true,
+                          label: item.label,
+                          child: InkWell(
+                            key: ValueKey('message-action-${item.value}'),
+                            enableFeedback: false,
+                            onTap: TouchFeedback.onTap(
+                              () => Navigator.of(dialogContext).pop(item.value),
+                              haptic: item.destructive
+                                  ? TouchHaptic.heavy
+                                  : TouchHaptic.selection,
+                            ),
+                            child: SizedBox(
+                              height: messageMenuItemHeight,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
                                 ),
-                                child: SizedBox(
-                                  height: messageMenuItemHeight,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      item.icon,
+                                      size: 20,
+                                      color: item.destructive
+                                          ? scheme.error
+                                          : scheme.primary,
                                     ),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          item.icon,
-                                          size: 20,
-                                          color: item.destructive
-                                              ? scheme.error
-                                              : scheme.primary,
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Text(
-                                          item.label,
-                                          style: TextStyle(
-                                            fontSize: 14.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: item.destructive
-                                                ? scheme.error
-                                                : scheme.onSurface,
-                                          ),
-                                        ),
-                                      ],
+                                    const SizedBox(width: 12),
+                                    Text(
+                                      item.label,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: item.destructive
+                                            ? scheme.error
+                                            : scheme.onSurface,
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ),
                               ),
                             ),
-                        ],
-                      ),
-                    ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),

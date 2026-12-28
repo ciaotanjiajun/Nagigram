@@ -239,9 +239,12 @@ class _SlidingTabBarState extends State<SlidingTabBar>
         child: TabBar(
           controller: _controller,
           isScrollable: false,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 2),
           dividerColor: Colors.transparent,
           dividerHeight: 0,
           indicatorSize: TabBarIndicatorSize.tab,
+          indicatorPadding: EdgeInsets.zero,
+          indicatorWeight: 0,
           indicator: BoxDecoration(
             color: widget.thumbColor ?? scheme.primaryContainer,
             borderRadius: BorderRadius.circular(radius - pad),
@@ -267,10 +270,14 @@ class _SlidingTabBarState extends State<SlidingTabBar>
             for (final label in widget.tabs)
               Tab(
                 height: tabHeight,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    textAlign: TextAlign.center,
+                  ),
                 ),
               ),
           ],
