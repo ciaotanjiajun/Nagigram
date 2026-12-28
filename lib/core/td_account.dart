@@ -7,8 +7,10 @@ import 'package:flutter/foundation.dart';
 
 import 'downloads_store.dart';
 import 'local_file_picker.dart';
+import 'media_send.dart';
 import 'message_search.dart';
 import 'models.dart';
+import 'profile_models.dart';
 import 'rust_core.dart';
 import 'storage_stats.dart';
 import 'telegram_link.dart';
@@ -124,6 +126,11 @@ class TdAccount extends ChangeNotifier {
   /// 联系人会话对应的 Telegram 用户 id 与手机号，用于发送联系人名片。
   final Map<int, int> contactUserIds = <int, int>{};
   final Map<int, String> contactPhones = <int, String>{};
+  final Map<int, String> _demoInviteLinks = <int, String>{};
+  final Map<int, String> _demoDescriptions = <int, String>{};
+  final Map<int, List<TgChatMember>> _demoExtraMembers =
+      <int, List<TgChatMember>>{};
+  String _demoBio = '热爱跨平台工具与莫奈配色。';
   bool contactsLoaded = false;
   bool contactsLoading = false;
   String? contactsError;
@@ -1413,6 +1420,482 @@ class TdAccount extends ChangeNotifier {
       lastError = e.toString().replaceFirst('Exception: ', '');
     }
     return null;
+  }
+
+  // ─────────────── 会话资料、成员管理与个人资料 ───────────────
+
+  /// 获取会话资料：私聊显示用户名 · 手机号 · 简介；群组与频道显示说明 · 成员数 ·
+  /// 邀请链接与最近成员列表。失败返回 null 并写入 lastError。
+  Future<TgChatInfo?> fetchChatInfo(int chatId) async {
+    final chat = chats[chatId];
+    if (chat == null) {
+      lastError = '会话不存在';
+      return null;
+    }
+    if (demo) {
+      final members = <TgChatMember>[];
+      if (chat.isGroup || chat.isChannel) {
+        members.addAll([
+          TgChatMember(
+            userId: 1,
+            name: meName,
+            username: '@rinagi',
+            statusLabel: '群主',
+          ),
+          const TgChatMember(
+            userId: 9001,
+            name: 'Alice',
+            username: '@alice',
+            statusLabel: '管理员',
+          ),
+          const TgChatMember(userId: 9002, name: 'Bob', username: '@bob'),
+        ]);
+        for (final m in chats.values) {
+          if (!m.isPrivate) continue;
+          if (members.any((e) => e.name == m.title)) continue;
+          members.add(
+            TgChatMember(
+              userId: contactUserIds[m.id] ?? 9000 + members.length,
+              name: m.title,
+              username: '@${m.title.toLowerCase().replaceAll(' ', '_')}',
+            ),
+          );
+        }
+        members.addAll(_demoExtraMembers[chatId] ?? const []);
+      }
+      return TgChatInfo(
+        chatId: chatId,
+        title: chat.title,
+        typeLabel: chat.typeLabel,
+        isChannel: chat.isChannel,
+        username: chat.isPrivate ? '@${chat.title.toLowerCase()}' : '',
+        phone:
+            contactPhones[chatId] ??
+            (chat.isPrivate ? '+86 138 0000 0000' : ''),
+        bio: chat.isPrivate ? '喜欢摄影与跨平台工具。' : '',
+        description:
+            _demoDescriptions[chatId] ??
+            (chat.isChannel ? '频道简介示例。' : (chat.isGroup ? '群组简介示例。' : '')),
+        memberCount: chat.isPrivate ? 0 : members.length,
+        inviteLink: _demoInviteLinks[chatId] ?? '',
+        isMember: true,
+        canManage: true,
+        isSelf: false,
+        members: members,
+      );
+    }
+    try {
+      final raw = await invokeChecked('getChat', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 20));
+      final type = raw['type'] is Map
+          ? Map<String, dynamic>.from(raw['type'] as Map)
+          : <String, dynamic>{};
+      final info = TgChatInfo(
+        chatId: chatId,
+        title: ((raw['title'] as String?) ?? chat.title).trim(),
+        typeLabel: tdChatTypeLabel(type),
+        isChannel:
+            type['@type'] == 'chatTypeSupergroup' && type['is_channel'] == true,
+      );
+      switch (type['@type']) {
+        case 'chatTypePrivate':
+        case 'chatTypeSecret':
+          final userId = _int(type['user_id']);
+          info.isMember = true;
+          info.isSelf = userId > 0 && userId == meId;
+          if (userId > 0) {
+            try {
+              final user = await invokeChecked('getUser', {
+                'user_id': userId,
+              }, const Duration(seconds: 15));
+              final name = tdUserDisplayName(user);
+              if (name.isNotEmpty) info.title = name;
+              info.username = tdUserUsername(user);
+              info.phone = ((user['phone_number'] as String?) ?? '').trim();
+            } catch (_) {}
+            try {
+              final full = await invokeChecked('getUserFullInfo', {
+                'user_id': userId,
+              }, const Duration(seconds: 15));
+              info.bio = tdFormattedText(full['bio']);
+            } catch (_) {}
+          }
+          break;
+        case 'chatTypeBasicGroup':
+          final groupId = _int(type['basic_group_id']);
+          if (groupId > 0) {
+            try {
+              final group = await invokeChecked('getBasicGroup', {
+                'basic_group_id': groupId,
+              }, const Duration(seconds: 15));
+              info.memberCount = _int(group['member_count']);
+              info.isMember = tdMemberStatusIsMember(group['status']);
+              info.canManage = tdMemberStatusCanManage(group['status']);
+            } catch (_) {}
+            try {
+              final full = await invokeChecked('getBasicGroupFullInfo', {
+                'basic_group_id': groupId,
+              }, const Duration(seconds: 20));
+              info.description = ((full['description'] as String?) ?? '')
+                  .trim();
+              final link = full['invite_link'];
+              if (link is Map) {
+                info.inviteLink = ((link['invite_link'] as String?) ?? '')
+                    .trim();
+              }
+              final rawMembers = full['members'];
+              if (rawMembers is List) {
+                final lookup = await _loadMemberUsers(rawMembers);
+                info.members = parseTdChatMembers(
+                  rawMembers,
+                  userLookup: lookup,
+                );
+              }
+            } catch (_) {}
+          }
+          break;
+        case 'chatTypeSupergroup':
+          final groupId = _int(type['supergroup_id']);
+          if (groupId > 0) {
+            try {
+              final group = await invokeChecked('getSupergroup', {
+                'supergroup_id': groupId,
+              }, const Duration(seconds: 15));
+              info.memberCount = _int(group['member_count']);
+              info.isChannel = group['is_channel'] == true;
+              info.isMember = tdMemberStatusIsMember(group['status']);
+              info.canManage = tdMemberStatusCanManage(group['status']);
+            } catch (_) {}
+            try {
+              final full = await invokeChecked('getSupergroupFullInfo', {
+                'supergroup_id': groupId,
+              }, const Duration(seconds: 20));
+              final desc = ((full['description'] as String?) ?? '').trim();
+              if (desc.isNotEmpty) info.description = desc;
+              final count = _int(full['member_count']);
+              if (count > 0) info.memberCount = count;
+              final link = full['invite_link'];
+              if (link is Map) {
+                info.inviteLink = ((link['invite_link'] as String?) ?? '')
+                    .trim();
+              }
+            } catch (_) {}
+            try {
+              final res = await invokeChecked('getSupergroupMembers', {
+                'supergroup_id': groupId,
+                'filter': {'@type': 'supergroupMembersFilterRecent'},
+                'offset': 0,
+                'limit': 50,
+              }, const Duration(seconds: 25));
+              final rawMembers = res['members'];
+              if (rawMembers is List) {
+                final lookup = await _loadMemberUsers(rawMembers);
+                info.members = parseTdChatMembers(
+                  rawMembers,
+                  userLookup: lookup,
+                );
+              }
+            } catch (_) {}
+          }
+          break;
+      }
+      notifyListeners();
+      return info;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  /// 为成员列表批量读取用户昵称与头像，最多取前 30 个成员，失败时保持占位。
+  Future<Map<int, Map<String, dynamic>>> _loadMemberUsers(
+    List<dynamic> rawMembers,
+  ) async {
+    final ids = <int>[];
+    for (final item in rawMembers) {
+      if (item is! Map) continue;
+      final sender = item['member_id'];
+      if (sender is! Map || sender['@type'] != 'messageSenderUser') continue;
+      final id = _int(sender['user_id']);
+      if (id > 0 && !ids.contains(id)) ids.add(id);
+      if (ids.length >= 30) break;
+    }
+    final out = <int, Map<String, dynamic>>{};
+    await Future.wait(
+      ids.map((id) async {
+        try {
+          final user = await invokeChecked('getUser', {
+            'user_id': id,
+          }, const Duration(seconds: 10));
+          final map = Map<String, dynamic>.from(user);
+          out[id] = map;
+          _applyUser(map, notify: false);
+          unawaited(downloadUserAvatar(id));
+        } catch (_) {}
+      }),
+    );
+    return out;
+  }
+
+  /// 创建并返回一个新的群组或频道邀请链接。
+  Future<String?> createInviteLinkForChat(int chatId) async {
+    if (chats[chatId] == null) {
+      lastError = '会话不存在';
+      return null;
+    }
+    if (demo) {
+      final link = 'https://t.me/+NagigramDemo${chatId.abs()}';
+      _demoInviteLinks[chatId] = link;
+      notifyListeners();
+      return link;
+    }
+    try {
+      final res = await invokeChecked('createChatInviteLink', {
+        'chat_id': chatId,
+        'name': 'Nagigram 邀请',
+        'expiration_date': 0,
+        'member_limit': 0,
+        'creates_join_request': false,
+      }, const Duration(seconds: 25));
+      final link = ((res['invite_link'] as String?) ?? '').trim();
+      if (link.isEmpty) {
+        lastError = '未能生成邀请链接';
+        return null;
+      }
+      notifyListeners();
+      return link;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  /// 通过 @username 把用户加入群组或频道；演示模式直接追加到示例成员列表。
+  Future<bool> addMemberByUsername(int chatId, String username) async {
+    final clean = username.trim().replaceFirst(RegExp(r'^@'), '');
+    if (clean.isEmpty) {
+      lastError = '请输入对方用户名';
+      return false;
+    }
+    final chat = chats[chatId];
+    if (chat == null) {
+      lastError = '会话不存在';
+      return false;
+    }
+    if (demo) {
+      final extra = _demoExtraMembers.putIfAbsent(chatId, () => []);
+      if (extra.any((m) => m.username == '@$clean')) return true;
+      extra.add(
+        TgChatMember(
+          userId: 9100 + extra.length,
+          name: clean,
+          username: '@$clean',
+        ),
+      );
+      notifyListeners();
+      return true;
+    }
+    try {
+      final targetChatId = await searchPublicChatByUsername(clean);
+      if (targetChatId == null) return false;
+      final target = await invokeChecked('getChat', {
+        'chat_id': targetChatId,
+      }, const Duration(seconds: 15));
+      final type = target['type'];
+      if (type is! Map || type['@type'] != 'chatTypePrivate') {
+        lastError = '该用户名不是普通用户，无法直接加入';
+        return false;
+      }
+      final userId = _int(type['user_id']);
+      if (userId <= 0) {
+        lastError = '未找到该用户';
+        return false;
+      }
+      final res = await invokeChecked('addChatMember', {
+        'chat_id': chatId,
+        'user_id': userId,
+        'forward_limit': 0,
+      }, const Duration(seconds: 30));
+      final failed = res['failed_to_add_members'];
+      if (failed is List && failed.isNotEmpty) {
+        lastError = '对方隐私设置不允许被加入当前会话';
+        return false;
+      }
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 退出群组或频道，成功后从本地会话列表移除。
+  Future<bool> leaveChatById(int chatId) async {
+    if (chats[chatId] == null) {
+      lastError = '会话不存在';
+      return false;
+    }
+    if (demo) {
+      chats.remove(chatId);
+      messages.remove(chatId);
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('leaveChat', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 25));
+      chats.remove(chatId);
+      messages.remove(chatId);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 修改群组或频道的名称与简介。
+  Future<bool> updateChatProfile(
+    int chatId, {
+    required String title,
+    required String description,
+  }) async {
+    final cleanTitle = title.trim();
+    final cleanDesc = description.trim();
+    if (cleanTitle.isEmpty) {
+      lastError = '名称不能为空';
+      return false;
+    }
+    final chat = chats[chatId];
+    if (chat == null) {
+      lastError = '会话不存在';
+      return false;
+    }
+    if (demo) {
+      chat.title = cleanTitle;
+      _demoDescriptions[chatId] = cleanDesc;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setChatTitle', {
+        'chat_id': chatId,
+        'title': cleanTitle,
+      }, const Duration(seconds: 20));
+      await invokeChecked('setChatDescription', {
+        'chat_id': chatId,
+        'description': cleanDesc,
+      }, const Duration(seconds: 20));
+      chat.title = cleanTitle;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 读取当前登录账号的个人资料。
+  Future<TgMyProfile?> fetchMyProfile() async {
+    if (demo) {
+      return TgMyProfile(
+        firstName: meName,
+        lastName: '',
+        username: '@rinagi',
+        phone: mePhone,
+        bio: _demoBio,
+        photoPath: mePhotoPath,
+      );
+    }
+    try {
+      final me = await invokeChecked(
+        'getMe',
+        null,
+        const Duration(seconds: 15),
+      );
+      final userId = _int(me['id']);
+      var bio = '';
+      if (userId > 0) {
+        try {
+          final full = await invokeChecked('getUserFullInfo', {
+            'user_id': userId,
+          }, const Duration(seconds: 15));
+          bio = tdFormattedText(full['bio']);
+        } catch (_) {}
+      }
+      return TgMyProfile(
+        firstName: ((me['first_name'] as String?) ?? '').trim(),
+        lastName: ((me['last_name'] as String?) ?? '').trim(),
+        username: tdUserUsername(me),
+        phone: ((me['phone_number'] as String?) ?? '').trim(),
+        bio: bio,
+        photoPath: mePhotoPath,
+      );
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  /// 修改自己账号的昵称与简介。
+  Future<bool> updateMyProfile({
+    required String firstName,
+    String lastName = '',
+    String bio = '',
+  }) async {
+    final first = firstName.trim();
+    final last = lastName.trim();
+    if (first.isEmpty) {
+      lastError = '名字不能为空';
+      return false;
+    }
+    final fullName = '$first $last'.trim();
+    if (demo) {
+      meName = fullName;
+      _demoBio = bio.trim();
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setName', {
+        'first_name': first,
+        'last_name': last,
+      }, const Duration(seconds: 20));
+      await invokeChecked('setBio', {
+        'bio': bio.trim(),
+      }, const Duration(seconds: 20));
+      meName = fullName;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 修改自己的头像；成功后立即用本地新图刷新界面。
+  Future<bool> updateMyProfilePhoto(PickedLocalFile file) async {
+    if (demo) {
+      mePhotoPath = file.path;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setProfilePhoto', {
+        'photo': {
+          '@type': 'inputChatPhotoStatic',
+          'photo': {'@type': 'inputFileLocal', 'path': file.path},
+        },
+        'is_public': true,
+      }, const Duration(seconds: 60));
+      mePhotoPath = file.path;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
   }
 
   Future<void> toggleChatPinned(int chatId, bool pinned) async {
@@ -3125,11 +3608,11 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  /// 发送本地图片或文件。图片走 inputMessagePhoto，其它文件走 inputMessageDocument。
+  /// 发送本地图片、视频、音频或普通文件。
   Future<void> sendLocalMedia(
     int chatId,
     PickedLocalFile file, {
-    required bool asPhoto,
+    required LocalMediaKind kind,
     String caption = '',
     int? replyToMessageId,
   }) async {
@@ -3137,33 +3620,73 @@ class TdAccount extends ChangeNotifier {
     final replyId = replyToMessageId ?? 0;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (demo) {
-      final m = asPhoto
-          ? TgMessage(
-              id: _nextDemoMessageId(chatId),
-              chatId: chatId,
-              isOutgoing: true,
-              date: now,
-              text: trimmedCaption.isEmpty ? '[图片]' : trimmedCaption,
-              caption: trimmedCaption,
-              isPhoto: true,
-              photoPath: file.path,
-              replyToMessageId: replyId > 0 ? replyId : 0,
-            )
-          : TgMessage(
-              id: _nextDemoMessageId(chatId),
-              chatId: chatId,
-              isOutgoing: true,
-              date: now,
-              text: trimmedCaption.isEmpty
-                  ? '[文件] ${file.name}'
-                  : trimmedCaption,
-              caption: trimmedCaption,
-              isDocument: true,
-              docName: file.name,
-              docSize: file.size,
-              docPath: file.path,
-              replyToMessageId: replyId > 0 ? replyId : 0,
-            );
+      late final TgMessage m;
+      switch (kind) {
+        case LocalMediaKind.photo:
+          m = TgMessage(
+            id: _nextDemoMessageId(chatId),
+            chatId: chatId,
+            isOutgoing: true,
+            date: now,
+            text: trimmedCaption.isEmpty ? '[图片]' : '[图片] $trimmedCaption',
+            caption: trimmedCaption,
+            isPhoto: true,
+            photoPath: file.path,
+            replyToMessageId: replyId > 0 ? replyId : 0,
+          );
+          break;
+        case LocalMediaKind.video:
+          m = TgMessage(
+            id: _nextDemoMessageId(chatId),
+            chatId: chatId,
+            isOutgoing: true,
+            date: now,
+            text: trimmedCaption.isEmpty ? '[视频]' : '[视频] $trimmedCaption',
+            caption: trimmedCaption,
+            isVideo: true,
+            videoName: file.name,
+            videoSize: file.size,
+            videoPath: file.path,
+            replyToMessageId: replyId > 0 ? replyId : 0,
+          );
+          break;
+        case LocalMediaKind.audio:
+          final title = mediaTitleFromFileName(file.name);
+          m = TgMessage(
+            id: _nextDemoMessageId(chatId),
+            chatId: chatId,
+            isOutgoing: true,
+            date: now,
+            text: trimmedCaption.isEmpty
+                ? '[音频] $title'
+                : '[音频] $trimmedCaption',
+            caption: trimmedCaption,
+            isAudio: true,
+            audioTitle: title,
+            audioFileName: file.name,
+            audioSize: file.size,
+            audioPath: file.path,
+            replyToMessageId: replyId > 0 ? replyId : 0,
+          );
+          break;
+        case LocalMediaKind.file:
+          m = TgMessage(
+            id: _nextDemoMessageId(chatId),
+            chatId: chatId,
+            isOutgoing: true,
+            date: now,
+            text: trimmedCaption.isEmpty
+                ? '[文件] ${file.name}'
+                : '[文件] $trimmedCaption',
+            caption: trimmedCaption,
+            isDocument: true,
+            docName: file.name,
+            docSize: file.size,
+            docPath: file.path,
+            replyToMessageId: replyId > 0 ? replyId : 0,
+          );
+          break;
+      }
       messages.putIfAbsent(chatId, () => []).add(m);
       final c = chats[chatId];
       if (c != null) {
@@ -3175,38 +3698,12 @@ class TdAccount extends ChangeNotifier {
       return;
     }
     final localFile = {'@type': 'inputFileLocal', 'path': file.path};
-    final formattedCaption = {
-      '@type': 'formattedText',
-      'text': trimmedCaption,
-      'entities': <Map<String, dynamic>>[],
-    };
-    final content = asPhoto
-        ? <String, dynamic>{
-            '@type': 'inputMessagePhoto',
-            'photo': {
-              '@type': 'inputPhoto',
-              'photo': localFile,
-              'thumbnail': null,
-              'video': null,
-              'added_sticker_file_ids': <int>[],
-              'width': 0,
-              'height': 0,
-            },
-            'caption': formattedCaption,
-            'show_caption_above_media': false,
-            'self_destruct_type': null,
-            'has_spoiler': false,
-          }
-        : <String, dynamic>{
-            '@type': 'inputMessageDocument',
-            'document': {
-              '@type': 'inputDocument',
-              'document': localFile,
-              'thumbnail': null,
-              'disable_content_type_detection': false,
-            },
-            'caption': formattedCaption,
-          };
+    final content = localMediaInputContent(
+      kind: kind,
+      localFile: localFile,
+      fileName: file.name,
+      caption: trimmedCaption,
+    );
     final payload = <String, dynamic>{
       'chat_id': chatId,
       'input_message_content': content,
@@ -3228,14 +3725,32 @@ class TdAccount extends ChangeNotifier {
     if (resp['@type'] == 'message') {
       final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
       if (m.date <= 0) m.date = now;
-      if (asPhoto) {
-        m.isPhoto = true;
-        if (m.photoPath.isEmpty) m.photoPath = file.path;
-      } else {
-        m.isDocument = true;
-        if (m.docName.isEmpty) m.docName = file.name;
-        if (m.docSize <= 0) m.docSize = file.size;
-        if (m.docPath.isEmpty) m.docPath = file.path;
+      switch (kind) {
+        case LocalMediaKind.photo:
+          m.isPhoto = true;
+          if (m.photoPath.isEmpty) m.photoPath = file.path;
+          break;
+        case LocalMediaKind.video:
+          m.isVideo = true;
+          if (m.videoName.isEmpty) m.videoName = file.name;
+          if (m.videoSize <= 0) m.videoSize = file.size;
+          if (m.videoPath.isEmpty) m.videoPath = file.path;
+          break;
+        case LocalMediaKind.audio:
+          m.isAudio = true;
+          if (m.audioTitle.isEmpty) {
+            m.audioTitle = mediaTitleFromFileName(file.name);
+          }
+          if (m.audioFileName.isEmpty) m.audioFileName = file.name;
+          if (m.audioSize <= 0) m.audioSize = file.size;
+          if (m.audioPath.isEmpty) m.audioPath = file.path;
+          break;
+        case LocalMediaKind.file:
+          m.isDocument = true;
+          if (m.docName.isEmpty) m.docName = file.name;
+          if (m.docSize <= 0) m.docSize = file.size;
+          if (m.docPath.isEmpty) m.docPath = file.path;
+          break;
       }
       _upsertMessage(m);
       final c = chats[chatId];
@@ -3776,11 +4291,9 @@ class TdAccount extends ChangeNotifier {
   Future<MediaStorageStats> loadMediaStorageStats() async {
     if (!demo && handle > 0) {
       try {
-        final raw = await invokeChecked(
-          'getStorageStatistics',
-          {'chat_limit': 100},
-          const Duration(seconds: 30),
-        );
+        final raw = await invokeChecked('getStorageStatistics', {
+          'chat_limit': 100,
+        }, const Duration(seconds: 30));
         return mediaStorageStatsFromTd(raw);
       } catch (_) {}
     }
@@ -3890,23 +4403,18 @@ class TdAccount extends ChangeNotifier {
       ];
       if (fileTypes.isNotEmpty) {
         try {
-          final res = await invokeChecked(
-            'optimizeStorage',
-            {
-              'size': 0,
-              'ttl': 0,
-              'count': 0,
-              'immunity_delay': 0,
-              'file_types': fileTypes,
-              'chat_ids': <int>[],
-              'exclude_chat_ids': <int>[],
-              'return_deleted_file_statistics': true,
-              'chat_limit': 100,
-            },
-            const Duration(seconds: 90),
-          );
-          final freed =
-              res['size'] is num ? (res['size'] as num).toInt() : 0;
+          final res = await invokeChecked('optimizeStorage', {
+            'size': 0,
+            'ttl': 0,
+            'count': 0,
+            'immunity_delay': 0,
+            'file_types': fileTypes,
+            'chat_ids': <int>[],
+            'exclude_chat_ids': <int>[],
+            'return_deleted_file_statistics': true,
+            'chat_limit': 100,
+          }, const Duration(seconds: 90));
+          final freed = res['size'] is num ? (res['size'] as num).toInt() : 0;
           for (final m in allCachedMessages) {
             if (videos && (m.isVideo || m.videoPath.isNotEmpty)) {
               _clearLocalMediaState(m, 'video');

@@ -7,10 +7,12 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/link_text.dart';
 import '../core/local_file_picker.dart';
+import '../core/media_send.dart';
 import '../core/message_album.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
+import 'chat_info_page.dart';
 import 'chat_search_page.dart';
 import 'forward_picker.dart';
 import 'language_picker.dart';
@@ -108,6 +110,7 @@ class ChatView extends StatefulWidget {
     required this.chatId,
     this.focusMessageId,
     this.onBack,
+    this.onLeftChat,
     this.onOpenChat,
   });
 
@@ -120,6 +123,9 @@ class ChatView extends StatefulWidget {
 
   /// 窄屏（Android 手机）下从会话页返回会话列表；桌面两栏模式为空。
   final VoidCallback? onBack;
+
+  /// 在会话资料页退出群组或频道后清空当前选中会话。
+  final VoidCallback? onLeftChat;
 
   /// 在会话内点击联系人名片等入口时切换到另一个会话。
   final ValueChanged<int>? onOpenChat;
@@ -1058,6 +1064,24 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
+  Future<void> _openChatInfo() async {
+    final left = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) =>
+            ChatInfoPage(account: widget.account, chatId: widget.chatId),
+      ),
+    );
+    if (!mounted) return;
+    if (left == true) {
+      final close = widget.onLeftChat ?? widget.onBack;
+      if (close != null) {
+        close();
+      } else if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    }
+  }
+
   Widget _buildSelectionToolbar(ColorScheme scheme) {
     return Row(
       children: [
@@ -1376,12 +1400,13 @@ class _ChatViewState extends State<ChatView> {
     }
   }
 
-  Future<void> _pickAndSendMedia({required bool imagesOnly}) async {
+  Future<void> _pickAndSendMedia(LocalMediaKind kind) async {
     if (_sending || _sendingMedia) return;
     final replying = _replyTarget;
+    final label = localMediaKindLabel(kind);
     PickedLocalFile? file;
     try {
-      file = await pickLocalFile(imagesOnly: imagesOnly);
+      file = await pickLocalFile(kind: pickerKindForMedia(kind));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1403,7 +1428,7 @@ class _ChatViewState extends State<ChatView> {
       await widget.account.sendLocalMedia(
         widget.chatId,
         file,
-        asPhoto: imagesOnly,
+        kind: kind,
         caption: caption,
         replyToMessageId: replying?.id,
       );
@@ -1422,7 +1447,7 @@ class _ChatViewState extends State<ChatView> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${imagesOnly ? '发送图片' : '发送文件'}失败：${e.toString().replaceFirst('Exception: ', '')}',
+              '发送$label失败：${e.toString().replaceFirst('Exception: ', '')}',
             ),
           ),
         );
@@ -1654,33 +1679,51 @@ class _ChatViewState extends State<ChatView> {
                     ),
                     SizedBox(width: compactLandscape ? 8 : 12),
                     Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            chat.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: compactLandscape ? 15 : 16,
-                              fontWeight: FontWeight.w700,
-                            ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: TouchFeedback.onTap(_openChatInfo),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      chat.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: compactLandscape ? 15 : 16,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      chat.isChannel
+                                          ? '频道'
+                                          : chat.isGroup
+                                          ? '群组'
+                                          : '私聊',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            chat.isChannel
-                                ? '频道'
-                                : chat.isGroup
-                                ? '群组'
-                                : '私聊',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
+                    ),
+                    IconButton(
+                      onPressed: TouchFeedback.onTap(_openChatInfo),
+                      tooltip: '会话资料',
+                      icon: const Icon(Icons.info_outline_rounded),
                     ),
                     IconButton(
                       onPressed: _openChatSearch,
@@ -1890,14 +1933,16 @@ class _ChatViewState extends State<ChatView> {
                     if (_editTarget == null)
                       PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
-                        tooltip: '发送图片 · 文件 · 联系人',
+                        tooltip: '发送图片 · 视频 · 音频 · 文件 · 联系人',
                         enabled: !_sending && !_sendingMedia,
                         onSelected: (action) {
                           if (action == 'contact') {
                             unawaited(_pickAndSendContact());
                           } else {
                             unawaited(
-                              _pickAndSendMedia(imagesOnly: action == 'photo'),
+                              _pickAndSendMedia(
+                                localMediaKindFromAction(action),
+                              ),
                             );
                           }
                         },
@@ -1918,6 +1963,26 @@ class _ChatViewState extends State<ChatView> {
                                 Icon(Icons.image_outlined, size: 20),
                                 SizedBox(width: 10),
                                 Text('发送图片'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'video',
+                            child: Row(
+                              children: [
+                                Icon(Icons.videocam_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('发送视频'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'audio',
+                            child: Row(
+                              children: [
+                                Icon(Icons.library_music_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('发送音频'),
                               ],
                             ),
                           ),

@@ -679,6 +679,7 @@ class _ChatsPageState extends State<ChatsPage> {
             account: acc,
             chatId: widget.selectedChatId!,
             focusMessageId: widget.focusMessageId,
+            onLeftChat: () => widget.onSelect(null),
             onOpenChat: widget.onSelect,
           );
         }

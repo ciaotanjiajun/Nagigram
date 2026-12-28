@@ -178,7 +178,12 @@ class MainActivity : FlutterActivity() {
                             val kind = call.argument<String>("type") ?: "any"
                             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
-                                type = if (kind == "image") "image/*" else "*/*"
+                                type = when (kind) {
+                                    "image" -> "image/*"
+                                    "video" -> "video/*"
+                                    "audio" -> "audio/*"
+                                    else -> "*/*"
+                                }
                             }
                             try {
                                 startActivityForResult(intent, REQUEST_PICK_FILE)

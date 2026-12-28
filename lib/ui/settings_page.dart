@@ -14,6 +14,7 @@ import 'cloud_page.dart';
 import 'device_sessions_page.dart';
 import 'management_pages.dart';
 import 'privacy_page.dart';
+import 'profile_edit_page.dart';
 import 'settings_sections.dart';
 import 'settings_widgets.dart';
 import 'touch_feedback.dart';
@@ -210,6 +211,12 @@ class _SettingsPageState extends State<SettingsPage> {
                       trailingText: _connLabel(acc.connectionState),
                       showChevron: true,
                       onTap: () => showAccountSwitcher(context, state),
+                    ),
+                    SettingsRow(
+                      icon: Icons.manage_accounts_outlined,
+                      title: '个人资料',
+                      showChevron: true,
+                      onTap: () => _openSection(ProfileEditPage(account: acc)),
                     ),
                   ],
                 ),

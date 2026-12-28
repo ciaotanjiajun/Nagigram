@@ -111,13 +111,16 @@ PickedLocalFile? pickedFileFromKnownPath(String path) {
   );
 }
 
-/// 打开系统文件选择器。取消或平台没有可用选择器时返回 null。
-Future<PickedLocalFile?> pickLocalFile({required bool imagesOnly}) async {
+/// 打开系统文件选择器。
+///
+/// [kind] 可为 `image` · `video` · `audio` 或 `file`；取消或平台没有可用
+/// 选择器时返回 null。
+Future<PickedLocalFile?> pickLocalFile({String kind = 'file'}) async {
   if (Platform.isAndroid) {
     try {
       final raw = await const MethodChannel('nagigram/platform')
           .invokeMethod<Map<Object?, Object?>>('pickFile', {
-            'type': imagesOnly ? 'image' : 'any',
+            'type': kind == 'file' ? 'any' : kind,
           });
       if (raw == null) return null;
       final path = (raw['path'] as String?)?.trim() ?? '';
@@ -146,19 +149,56 @@ Future<PickedLocalFile?> pickLocalFile({required bool imagesOnly}) async {
 
   String? selected;
   if (Platform.isWindows) {
-    selected = await _pickWindows(imagesOnly: imagesOnly);
+    selected = await _pickWindows(kind: kind);
   } else if (Platform.isLinux) {
-    selected = await _pickLinux(imagesOnly: imagesOnly);
+    selected = await _pickLinux(kind: kind);
   }
   if (selected == null) return null;
   return pickedFileFromKnownPath(selected);
 }
 
-Future<String?> _pickWindows({required bool imagesOnly}) async {
-  final title = imagesOnly ? '选择图片' : '选择文件';
-  final filter = imagesOnly
-      ? '图片 | *.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.heic'
-      : '所有文件 | *.*';
+String _pickerTitle(String kind) {
+  switch (kind) {
+    case 'image':
+      return '选择图片';
+    case 'video':
+      return '选择视频';
+    case 'audio':
+      return '选择音频';
+    default:
+      return '选择文件';
+  }
+}
+
+String _windowsFilter(String kind) {
+  switch (kind) {
+    case 'image':
+      return '图片 | *.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp;*.heic';
+    case 'video':
+      return '视频 | *.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v';
+    case 'audio':
+      return '音频 | *.mp3;*.m4a;*.wav;*.ogg;*.opus;*.flac;*.aac';
+    default:
+      return '所有文件 | *.*';
+  }
+}
+
+String _linuxFilter(String kind) {
+  switch (kind) {
+    case 'image':
+      return '图片 | *.jpg *.jpeg *.png *.gif *.webp *.bmp *.heic';
+    case 'video':
+      return '视频 | *.mp4 *.mov *.mkv *.webm *.avi *.m4v';
+    case 'audio':
+      return '音频 | *.mp3 *.m4a *.wav *.ogg *.opus *.flac *.aac';
+    default:
+      return '*';
+  }
+}
+
+Future<String?> _pickWindows({required String kind}) async {
+  final title = _pickerTitle(kind);
+  final filter = _windowsFilter(kind);
   final script =
       r'''
 Add-Type -AssemblyName System.Windows.Forms
@@ -202,13 +242,11 @@ String _utf16LeBase64(String text) {
   return base64.encode(bytes);
 }
 
-Future<String?> _pickLinux({required bool imagesOnly}) async {
-  final args = <String>[
-    '--file-selection',
-    '--title=${imagesOnly ? '选择图片' : '选择文件'}',
-  ];
-  if (imagesOnly) {
-    args.add('--file-filter=图片 | *.jpg *.jpeg *.png *.gif *.webp *.bmp *.heic');
+Future<String?> _pickLinux({required String kind}) async {
+  final title = _pickerTitle(kind);
+  final args = <String>['--file-selection', '--title=$title'];
+  if (kind != 'file') {
+    args.add('--file-filter=${_linuxFilter(kind)}');
   }
   try {
     final res = await Process.run('zenity', args, stdoutEncoding: utf8);
@@ -221,10 +259,7 @@ Future<String?> _pickLinux({required bool imagesOnly}) async {
     // 没有 zenity 时尝试 KDE 的 kdialog。
   }
   try {
-    final title = imagesOnly ? '选择图片' : '选择文件';
-    final filter = imagesOnly
-        ? '图片 | *.jpg *.jpeg *.png *.gif *.webp *.bmp *.heic'
-        : '*';
+    final filter = _linuxFilter(kind);
     final res = await Process.run('kdialog', [
       '--title',
       title,
