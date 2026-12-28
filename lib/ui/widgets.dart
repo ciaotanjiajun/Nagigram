@@ -259,6 +259,8 @@ class _SlidingTabBarState extends State<SlidingTabBar>
             fontSize: 12.5,
             fontWeight: FontWeight.w500,
           ),
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          splashFactory: NoSplash.splashFactory,
           splashBorderRadius: BorderRadius.circular(radius - pad),
           onTap: (i) {
             if (i != _safeIndex) {
