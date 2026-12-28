@@ -11,7 +11,6 @@ import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'account_switcher.dart';
 import 'adaptive_layout.dart';
-import 'brand_mark.dart';
 import 'chats_page.dart';
 import 'contacts_page.dart';
 import 'discover_page.dart';
@@ -515,10 +514,6 @@ class _HomePageState extends State<HomePage>
                     width: 84,
                     child: Column(
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.only(top: 18, bottom: 6),
-                          child: const BrandMark(size: 44),
-                        ),
                         Expanded(
                           child: NavigationRail(
                             selectedIndex: _navIndex,
