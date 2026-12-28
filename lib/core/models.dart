@@ -322,6 +322,9 @@ class TgMessage {
     this.voiceDuration = 0,
     this.voiceSize = 0,
     this.voicePath = '',
+    this.speechRecognitionPending = false,
+    this.speechRecognitionText = '',
+    this.speechRecognitionError = '',
     this.isAudio = false,
     this.audioFileId = 0,
     this.audioTitle = '',
@@ -474,6 +477,11 @@ class TgMessage {
   /// 语音下载状态（运行期）
   bool voiceLoading = false;
   String? voiceError;
+
+  /// 语音转文字状态，来自 TDLib `speech_recognition_result` 与本地请求状态。
+  bool speechRecognitionPending;
+  String speechRecognitionText;
+  String speechRecognitionError;
 
   /// messageAudio：音乐/音频消息，TDLib file_id、标题、歌手、文件名、时长（秒）、大小、本地路径
   bool isAudio;
@@ -647,6 +655,7 @@ class TgMessage {
         if (duration is num && duration > 0) {
           voiceDuration = duration.toInt();
         }
+        _applySpeechRecognition(vn);
         final voiceFile = vn['voice'];
         if (voiceFile is Map) {
           final size = _fileSize(voiceFile);
@@ -689,6 +698,14 @@ class TgMessage {
         }
       }
     }
+  }
+
+  void _applySpeechRecognition(Map<dynamic, dynamic> voiceNote) {
+    if (!voiceNote.containsKey('speech_recognition_result')) return;
+    final speech = parseVoiceSpeechRecognition(voiceNote);
+    speechRecognitionPending = speech.pending;
+    speechRecognitionText = speech.text;
+    speechRecognitionError = speech.error;
   }
 
   /// 界面侧翻译缓存（切换会话后随消息列表保留）
@@ -813,12 +830,19 @@ class TgMessage {
     var voiceDuration = 0;
     var voiceSize = 0;
     var voicePath = '';
+    var speechRecognitionPending = false;
+    var speechRecognitionText = '';
+    var speechRecognitionError = '';
     if (isVoice && content != null) {
       final vn = content['voice_note'];
       if (vn is Map) {
         voiceDuration = (vn['duration'] is num)
             ? (vn['duration'] as num).toInt()
             : 0;
+        final speech = parseVoiceSpeechRecognition(vn);
+        speechRecognitionPending = speech.pending;
+        speechRecognitionText = speech.text;
+        speechRecognitionError = speech.error;
         final f = vn['voice'];
         if (f is Map) {
           voiceFileId = (f['id'] is num) ? (f['id'] as num).toInt() : 0;
@@ -968,11 +992,11 @@ class TgMessage {
                 : origin['chat_id'];
             replyOriginChatId = (id is num) ? id.toInt() : 0;
           }
-          replyOriginSignature =
-              ((origin['author_signature'] as String?) ?? '').trim();
+          replyOriginSignature = ((origin['author_signature'] as String?) ?? '')
+              .trim();
         } else if (originType == 'messageOriginHiddenUser') {
-          replyOriginHiddenName =
-              ((origin['sender_name'] as String?) ?? '').trim();
+          replyOriginHiddenName = ((origin['sender_name'] as String?) ?? '')
+              .trim();
         }
       }
     }
@@ -1005,6 +1029,9 @@ class TgMessage {
       voiceDuration: voiceDuration,
       voiceSize: voiceSize,
       voicePath: voicePath,
+      speechRecognitionPending: speechRecognitionPending,
+      speechRecognitionText: speechRecognitionText,
+      speechRecognitionError: speechRecognitionError,
       isAudio: isAudio,
       audioFileId: audioFileId,
       audioTitle: audioTitle,
@@ -1048,6 +1075,70 @@ class TgMessage {
           : int.tryParse('${raw['media_album_id'] ?? ''}') ?? 0,
     );
   }
+}
+
+/// 语音识别结果：TDLib `speechRecognitionResult*` 的轻量映射。
+class VoiceSpeechRecognition {
+  const VoiceSpeechRecognition({
+    this.pending = false,
+    this.text = '',
+    this.error = '',
+  });
+
+  final bool pending;
+  final String text;
+  final String error;
+}
+
+/// 解析 `voice_note.speech_recognition_result`。
+VoiceSpeechRecognition parseVoiceSpeechRecognition(
+  Map<dynamic, dynamic>? voiceNote,
+) {
+  if (voiceNote == null) return const VoiceSpeechRecognition();
+  final result = voiceNote['speech_recognition_result'];
+  if (result is! Map) return const VoiceSpeechRecognition();
+  final type = result['@type'] as String? ?? '';
+  if (type == 'speechRecognitionResultPending') {
+    return VoiceSpeechRecognition(
+      pending: true,
+      text: ((result['partial_text'] as String?) ?? '').trim(),
+    );
+  }
+  if (type == 'speechRecognitionResultText') {
+    return VoiceSpeechRecognition(
+      text: ((result['text'] as String?) ?? '').trim(),
+    );
+  }
+  if (type == 'speechRecognitionResultError') {
+    final error = result['error'];
+    final message = error is Map ? ((error['message'] as String?) ?? '') : '';
+    return VoiceSpeechRecognition(error: speechRecognitionErrorLabel(message));
+  }
+  return const VoiceSpeechRecognition();
+}
+
+/// 语音转文字错误的中文提示。
+String speechRecognitionErrorLabel(String raw) {
+  final text = raw.trim();
+  final upper = text.toUpperCase();
+  if (upper.contains('MSG_VOICE_TOO_LONG') || text.contains('too long')) {
+    return '语音过长，无法转文字';
+  }
+  if (upper.contains('TOO_SHORT') || text.contains('too short')) {
+    return '语音过短，无法转文字';
+  }
+  if (upper.contains('LIMIT') ||
+      upper.contains('TRIAL') ||
+      upper.contains('FREE') ||
+      text.contains('not enough')) {
+    return '语音转文字次数已用完，请稍后重试';
+  }
+  if (upper.contains('NOT_FOUND') ||
+      upper.contains('FORBIDDEN') ||
+      upper.contains('UNSUPPORTED')) {
+    return '当前语音无法转文字';
+  }
+  return text.isEmpty ? '转文字失败，请稍后重试' : '转文字失败：$text';
 }
 
 /// 一页媒体搜索结果：跨会话聚合的消息 + 下一页游标。

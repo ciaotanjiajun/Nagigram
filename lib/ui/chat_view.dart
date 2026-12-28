@@ -300,8 +300,7 @@ class _ChatViewState extends State<ChatView> {
       final previous = _lastCount;
       final grew = previous >= 0 && messages.length > previous;
       _lastCount = messages.length;
-      if (_focusMessageId == null &&
-          !(grew && suppressGrowth)) {
+      if (_focusMessageId == null && !(grew && suppressGrowth)) {
         final lastOutgoing = messages.isNotEmpty && messages.last.isOutgoing;
         if (grew &&
             chatShouldAutoScrollOnGrowth(
@@ -841,9 +840,7 @@ class _ChatViewState extends State<ChatView> {
     }
     final repliedName = replied != null
         ? widget.account.senderNameOf(replied)
-        : (m.replyToMessageId > 0
-              ? widget.account.replyOriginNameOf(m)
-              : '');
+        : (m.replyToMessageId > 0 ? widget.account.replyOriginNameOf(m) : '');
     final bubble = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPressStart: (details) {
@@ -864,9 +861,7 @@ class _ChatViewState extends State<ChatView> {
         showSender: showSender,
         senderName: showSender ? widget.account.senderNameOf(m) : '',
         senderAvatarPath: showSender ? widget.account.senderAvatarOf(m) : '',
-        replyPreview: m.replyToMessageId > 0
-            ? m.replyPreviewFor(replied)
-            : '',
+        replyPreview: m.replyToMessageId > 0 ? m.replyPreviewFor(replied) : '',
         replyAuthor: repliedName,
         onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
         onOpenContact: () => _openContact(m),
@@ -894,6 +889,10 @@ class _ChatViewState extends State<ChatView> {
         onDownloadVoice: () {
           m.voiceError = null;
           widget.account.downloadVoice(m);
+        },
+        onRecognizeSpeech: () {
+          m.speechRecognitionError = '';
+          widget.account.recognizeSpeech(m);
         },
         onDownloadAudio: () {
           m.audioError = null;
@@ -2261,6 +2260,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onRetryPhoto,
     required this.onDownloadDocument,
     required this.onDownloadVoice,
+    required this.onRecognizeSpeech,
     required this.onDownloadAudio,
     required this.onDownloadVideo,
     required this.onRetrySticker,
@@ -2284,6 +2284,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onRetryPhoto;
   final VoidCallback onDownloadDocument;
   final VoidCallback onDownloadVoice;
+  final VoidCallback onRecognizeSpeech;
   final VoidCallback onDownloadAudio;
   final VoidCallback onDownloadVideo;
   final VoidCallback onRetrySticker;
@@ -2645,86 +2646,213 @@ class _MessageBubble extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: fg.withValues(alpha: 0.12)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: scheme.primary.withValues(alpha: 0.16),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.graphic_eq_rounded,
-              size: 20,
-              color: scheme.primary,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '语音消息 · $dur',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: fg,
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.16),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 20,
+                  color: scheme.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '语音消息 · $dur',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      status,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: message.voiceError != null
+                            ? scheme.error
+                            : fg.withValues(alpha: 0.66),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (message.voiceLoading)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else if (downloaded)
+                TextButton(
+                  onPressed: () => _openExternal(message.voicePath),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text(
+                    '播放',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else
+                TextButton(
+                  onPressed: onDownloadVoice,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: Text(
+                    message.voiceError == null ? '下载' : '重试',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  status,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: message.voiceError != null
-                        ? scheme.error
-                        : fg.withValues(alpha: 0.66),
-                  ),
-                ),
-              ],
-            ),
+            ],
           ),
-          const SizedBox(width: 8),
-          if (message.voiceLoading)
-            const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else if (downloaded)
-            TextButton(
-              onPressed: () => _openExternal(message.voicePath),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 32),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              child: const Text(
-                '播放',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
-            )
-          else
-            TextButton(
-              onPressed: onDownloadVoice,
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 32),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+          _voiceSpeechView(context, fg, scheme),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceSpeechView(BuildContext context, Color fg, ColorScheme scheme) {
+    final speech = message.speechRecognitionText.trim();
+    final pending = message.speechRecognitionPending;
+    final error = message.speechRecognitionError.trim();
+    if (speech.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+              decoration: BoxDecoration(
+                color: fg.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                message.voiceError == null ? '下载' : '重试',
-                style: const TextStyle(
+                speech,
+                style: TextStyle(
                   fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                  color: fg.withValues(alpha: 0.9),
                 ),
               ),
             ),
-        ],
+            if (pending) ...[
+              const SizedBox(height: 4),
+              Text(
+                '正在转文字…',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: fg.withValues(alpha: 0.6),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    if (pending) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: fg.withValues(alpha: 0.65),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              '正在转文字…',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: fg.withValues(alpha: 0.66),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (error.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                error,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: scheme.error),
+              ),
+            ),
+            TextButton(
+              onPressed: onRecognizeSpeech,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text(
+                '重试',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton(
+        onPressed: onRecognizeSpeech,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(0, 28),
+          padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 2),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: Text(
+          '转文字',
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: fg.withValues(alpha: 0.78),
+          ),
+        ),
       ),
     );
   }

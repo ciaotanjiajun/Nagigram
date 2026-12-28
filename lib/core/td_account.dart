@@ -2568,6 +2568,35 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 请求把语音消息转成文字；结果通过 updateMessageContent 回填到 [TgMessage]。
+  Future<void> recognizeSpeech(TgMessage m) async {
+    if (!m.isVoice || m.id == 0 || m.speechRecognitionPending) return;
+    if (m.speechRecognitionText.isNotEmpty) return;
+    m.speechRecognitionError = '';
+    m.speechRecognitionPending = true;
+    notifyListeners();
+    try {
+      if (demo) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        m.speechRecognitionPending = false;
+        m.speechRecognitionText = '这是一条演示语音的转写结果，用来展示语音转文字。';
+        notifyListeners();
+        return;
+      }
+      await invokeChecked('recognizeSpeech', {
+        'chat_id': m.chatId,
+        'message_id': m.id,
+      }, const Duration(seconds: 90));
+      if (!_disposed) notifyListeners();
+    } catch (e) {
+      m.speechRecognitionPending = false;
+      m.speechRecognitionError = speechRecognitionErrorLabel(
+        e.toString().replaceFirst('Exception: ', ''),
+      );
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   /// 下载音频消息到本地并写回 [TgMessage.audioPath]；由用户点「播放」或「下载」调用。
   Future<void> downloadAudio(TgMessage m) async {
     if (!m.isAudio || m.audioFileId <= 0 || m.audioLoading) return;
