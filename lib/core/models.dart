@@ -601,6 +601,29 @@ class TgMessage {
           }
         }
       }
+    } else if (content['@type'] == 'messageVoiceNote') {
+      final vn = content['voice_note'];
+      if (vn is Map) {
+        final duration = vn['duration'];
+        if (duration is num && duration > 0) {
+          voiceDuration = duration.toInt();
+        }
+        final voiceFile = vn['voice'];
+        if (voiceFile is Map) {
+          final size = _fileSize(voiceFile);
+          if (size > 0) voiceSize = size;
+          final local = voiceFile['local'];
+          final localPath = local is Map
+              ? ((local['path'] as String?) ?? '').trim()
+              : '';
+          if (voicePath.isEmpty &&
+              local is Map &&
+              local['is_downloading_completed'] == true &&
+              localPath.isNotEmpty) {
+            voicePath = localPath;
+          }
+        }
+      }
     } else if (content['@type'] == 'messageAudio') {
       final audio = content['audio'];
       if (audio is Map) {

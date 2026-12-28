@@ -12,6 +12,7 @@ import '../core/message_album.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
+import '../core/voice_recorder.dart';
 import 'chat_info_page.dart';
 import 'chat_search_page.dart';
 import 'forward_picker.dart';
@@ -22,6 +23,8 @@ import 'message_menu.dart';
 import 'photo_preview_page.dart';
 import 'touch_feedback.dart';
 import 'translator_labels.dart';
+import 'voice_record_sheet.dart';
+import 'web_translate_page.dart';
 import 'widgets.dart';
 
 export 'message_menu.dart';
@@ -1430,8 +1433,6 @@ class _ChatViewState extends State<ChatView> {
 
   Future<void> _pickAndSendMedia(LocalMediaKind kind) async {
     if (_sending || _sendingMedia) return;
-    final replying = _replyTarget;
-    final label = localMediaKindLabel(kind);
     PickedLocalFile? file;
     try {
       file = await pickLocalFile(kind: pickerKindForMedia(kind));
@@ -1448,6 +1449,44 @@ class _ChatViewState extends State<ChatView> {
       return;
     }
     if (file == null || !mounted) return;
+    await _sendPickedMedia(file, kind);
+  }
+
+  Future<void> _pickAndSendVoice() async {
+    if (_sending || _sendingMedia) return;
+    _inputFocus.unfocus();
+    PickedLocalFile? file;
+    if (VoiceRecorder.isRecordingSupported) {
+      file = await showVoiceRecordSheet(context);
+    } else {
+      try {
+        file = await pickLocalFile(kind: 'audio');
+      } catch (e) {
+        if (mounted) {
+          _toast('无法选择音频：${_errorText(e)}');
+        }
+        return;
+      }
+      if (file != null && file.durationSeconds <= 0) {
+        file = PickedLocalFile(
+          path: file.path,
+          name: file.name,
+          size: file.size,
+          mime: file.mime,
+          durationSeconds: 1,
+        );
+      }
+    }
+    if (file == null || !mounted) return;
+    await _sendPickedMedia(file, LocalMediaKind.voice);
+  }
+
+  Future<void> _sendPickedMedia(
+    PickedLocalFile file,
+    LocalMediaKind kind,
+  ) async {
+    final replying = _replyTarget;
+    final label = localMediaKindLabel(kind);
     final original = _inputCtrl.text;
     final caption = original.trim();
     setState(() => _sendingMedia = true);
@@ -2008,11 +2047,13 @@ class _ChatViewState extends State<ChatView> {
                       PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
                         popUpAnimationStyle: AnimationStyle.noAnimation,
-                        tooltip: '发送图片 · 视频 · 音频 · 文件 · 联系人',
+                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人',
                         enabled: !_sending && !_sendingMedia,
                         onSelected: (action) {
                           if (action == 'contact') {
                             unawaited(_pickAndSendContact());
+                          } else if (action == 'voice') {
+                            unawaited(_pickAndSendVoice());
                           } else {
                             unawaited(
                               _pickAndSendMedia(
@@ -2048,6 +2089,16 @@ class _ChatViewState extends State<ChatView> {
                                 Icon(Icons.videocam_outlined, size: 20),
                                 SizedBox(width: 10),
                                 Text('发送视频'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'voice',
+                            child: Row(
+                              children: [
+                                Icon(Icons.mic_none_rounded, size: 20),
+                                SizedBox(width: 10),
+                                Text('发送语音'),
                               ],
                             ),
                           ),
@@ -3383,7 +3434,22 @@ class _MessageBubble extends StatelessWidget {
                       ),
               if (message.hasWebPage && !_bodyMentionsWebPage(message)) ...[
                 const SizedBox(height: 8),
-                WebPageLinkCard(message: message, foreground: fg),
+                WebPageLinkCard(
+                  message: message,
+                  foreground: fg,
+                  onTranslate: message.webPageUrl.trim().contains('://')
+                      ? () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => WebTranslatePage(
+                                state: state,
+                                initialUrl: message.webPageUrl,
+                              ),
+                            ),
+                          );
+                        }
+                      : null,
+                ),
               ],
               if (message.translation != null && !_hideOriginal) ...[
                 const SizedBox(height: 8),

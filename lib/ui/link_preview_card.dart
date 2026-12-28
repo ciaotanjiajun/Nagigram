@@ -13,11 +13,15 @@ class WebPageLinkCard extends StatelessWidget {
     required this.message,
     this.foreground,
     this.compact = false,
+    this.onTranslate,
   });
 
   final TgMessage message;
   final Color? foreground;
   final bool compact;
+
+  /// 提供后在链接行显示「翻译网页」按钮，用于抓取外链正文并翻译。
+  final VoidCallback? onTranslate;
 
   @override
   Widget build(BuildContext context) {
@@ -81,7 +85,11 @@ class WebPageLinkCard extends StatelessWidget {
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: fg),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
                 ),
               if (showDesc) ...[
                 if (showTitle) const SizedBox(height: 3),
@@ -89,7 +97,11 @@ class WebPageLinkCard extends StatelessWidget {
                   desc,
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, height: 1.35, color: fg.withValues(alpha: 0.78)),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.35,
+                    color: fg.withValues(alpha: 0.78),
+                  ),
                 ),
               ],
               if (showTitle || showDesc) const SizedBox(height: 6),
@@ -112,7 +124,27 @@ class WebPageLinkCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 4),
-                  Icon(Icons.chevron_right_rounded, size: 18, color: scheme.primary),
+                  if (onTranslate != null)
+                    IconButton(
+                      tooltip: '翻译网页正文',
+                      onPressed: onTranslate,
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 30,
+                        minHeight: 30,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        Icons.translate_rounded,
+                        size: 17,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: scheme.primary,
+                  ),
                 ],
               ),
             ],

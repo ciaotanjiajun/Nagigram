@@ -1,8 +1,8 @@
 /// 聊天附件菜单可发送的本地媒体类型。
 ///
-/// 除普通文件外，图片、视频与音频都走 TDLib 的专用消息类型，
-/// 这样接收端才能直接渲染为图片、视频或音乐卡片，而不是普通附件。
-enum LocalMediaKind { photo, video, audio, file }
+/// 除普通文件外，图片、视频、语音与音频都走 TDLib 的专用消息类型，
+/// 这样接收端才能直接渲染为图片、视频、语音或音乐卡片，而不是普通附件。
+enum LocalMediaKind { photo, video, voice, audio, file }
 
 LocalMediaKind localMediaKindFromAction(String action) {
   switch (action) {
@@ -11,6 +11,8 @@ LocalMediaKind localMediaKindFromAction(String action) {
       return LocalMediaKind.photo;
     case 'video':
       return LocalMediaKind.video;
+    case 'voice':
+      return LocalMediaKind.voice;
     case 'audio':
       return LocalMediaKind.audio;
     default:
@@ -24,6 +26,8 @@ String localMediaKindLabel(LocalMediaKind kind) {
       return '图片';
     case LocalMediaKind.video:
       return '视频';
+    case LocalMediaKind.voice:
+      return '语音';
     case LocalMediaKind.audio:
       return '音频';
     case LocalMediaKind.file:
@@ -37,6 +41,7 @@ String pickerKindForMedia(LocalMediaKind kind) {
       return 'image';
     case LocalMediaKind.video:
       return 'video';
+    case LocalMediaKind.voice:
     case LocalMediaKind.audio:
       return 'audio';
     case LocalMediaKind.file:
@@ -108,6 +113,18 @@ Map<String, dynamic> localMediaInputContent({
         'show_caption_above_media': false,
         'self_destruct_type': null,
         'has_spoiler': false,
+      };
+    case LocalMediaKind.voice:
+      return <String, dynamic>{
+        '@type': 'inputMessageVoiceNote',
+        'voice_note': {
+          '@type': 'inputVoiceNote',
+          'voice_note': localFile,
+          'duration': durationSeconds > 0 ? durationSeconds : 1,
+          'waveform': '',
+        },
+        'caption': formattedCaption,
+        'self_destruct_type': null,
       };
     case LocalMediaKind.audio:
       return <String, dynamic>{

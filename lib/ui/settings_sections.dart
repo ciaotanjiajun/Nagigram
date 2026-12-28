@@ -8,6 +8,7 @@ import 'settings_widgets.dart';
 import 'touch_feedback.dart';
 import 'translation_provider_page.dart';
 import 'translator_labels.dart';
+import 'web_translate_page.dart';
 
 void _snack(BuildContext context, String msg) {
   if (!context.mounted) return;
@@ -136,7 +137,7 @@ class TranslationSettingsPage extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
               SettingsGroupCard(
-                title: '文本翻译',
+                title: '翻译工具',
                 children: [
                   SettingsRow(
                     icon: Icons.text_fields_rounded,
@@ -146,6 +147,17 @@ class TranslationSettingsPage extends StatelessWidget {
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => TextTranslatePage(state: state),
+                      ),
+                    ),
+                  ),
+                  SettingsRow(
+                    icon: Icons.public_rounded,
+                    title: '网页翻译',
+                    trailingText: '抓取网页正文',
+                    showChevron: true,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => WebTranslatePage(state: state),
                       ),
                     ),
                   ),

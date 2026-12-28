@@ -5,13 +5,16 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.firebase.messaging.FirebaseMessaging
 import io.flutter.embedding.android.FlutterActivity
@@ -28,6 +31,10 @@ class MainActivity : FlutterActivity() {
     private var pendingDeepLink: String? = null
     private var pendingNotificationChatId: Long? = null
     private var pendingNotificationPermission: MethodChannel.Result? = null
+    private var pendingRecordStartResult: MethodChannel.Result? = null
+    private var voiceRecorder: MediaRecorder? = null
+    private var voiceRecordFile: File? = null
+    private var voiceRecordStartedAt: Long = 0L
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -170,6 +177,12 @@ class MainActivity : FlutterActivity() {
                         } else {
                             installApk(path, result)
                         }
+                    }
+                    "startVoiceRecord" -> startVoiceRecord(result)
+                    "stopVoiceRecord" -> stopVoiceRecord(result)
+                    "cancelVoiceRecord" -> {
+                        cancelVoiceRecord()
+                        result.success(true)
                     }
                     "pickFile" -> {
                         if (pendingPickResult != null) {
@@ -383,7 +396,7 @@ class MainActivity : FlutterActivity() {
                     "name" to safeName,
                     "mime" to mime,
                     "size" to dest.length(),
-                ) + readVideoMetadata(dest.absolutePath, mime, safeName)
+                ) + readMediaMetadata(dest.absolutePath, mime, safeName)
                 runOnUiThread { result.success(payload) }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -393,8 +406,8 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
-    // 读取视频时长与宽高，供 TDLib inputVideo 填写元数据，避免发送后显示 0:00。
-    private fun readVideoMetadata(
+    // 读取视频时长与宽高、音频时长，供 TDLib inputVideo / inputAudio / inputVoiceNote 填写元数据。
+    private fun readMediaMetadata(
         path: String,
         mime: String,
         name: String,
@@ -403,7 +416,14 @@ class MainActivity : FlutterActivity() {
         val looksVideo = mime.startsWith("video/") ||
             lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".mkv") ||
             lower.endsWith(".webm") || lower.endsWith(".avi") || lower.endsWith(".m4v")
-        if (!looksVideo) return emptyMap()
+        val looksAudio = !looksVideo && (
+            mime.startsWith("audio/") ||
+                lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
+                lower.endsWith(".wav") || lower.endsWith(".ogg") ||
+                lower.endsWith(".opus") || lower.endsWith(".flac") ||
+                lower.endsWith(".aac")
+            )
+        if (!looksVideo && !looksAudio) return emptyMap()
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(path)
@@ -414,6 +434,9 @@ class MainActivity : FlutterActivity() {
                 ((durationMs + 500) / 1000).toInt().coerceAtLeast(1)
             } else {
                 0
+            }
+            if (looksAudio) {
+                return mapOf("duration" to duration)
             }
             var width = retriever
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
@@ -507,6 +530,149 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread { result.success("") }
             }
         }.start()
+    }
+
+    // 录制语音消息：首次使用先申请麦克风权限，成功后在应用缓存目录生成 M4A 文件。
+    private fun startVoiceRecord(result: MethodChannel.Result) {
+        if (voiceRecorder != null) {
+            result.error("busy", "已有录音进行中", null)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            beginVoiceRecord(result)
+            return
+        }
+        if (pendingRecordStartResult != null) {
+            result.error("busy", "正在请求麦克风权限", null)
+            return
+        }
+        pendingRecordStartResult = result
+        requestPermissions(
+            arrayOf(Manifest.permission.RECORD_AUDIO),
+            REQUEST_RECORD_AUDIO_PERMISSION,
+        )
+    }
+
+    private fun beginVoiceRecord(result: MethodChannel.Result) {
+        if (voiceRecorder != null) {
+            result.error("busy", "已有录音进行中", null)
+            return
+        }
+        val dir = File(cacheDir, "voice_notes")
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, "voice_${System.currentTimeMillis()}.m4a")
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(this)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioChannels(1)
+            recorder.setAudioSamplingRate(44100)
+            recorder.setAudioEncodingBitRate(64000)
+            recorder.setOutputFile(file.absolutePath)
+            recorder.prepare()
+            recorder.start()
+            voiceRecorder = recorder
+            voiceRecordFile = file
+            voiceRecordStartedAt = SystemClock.elapsedRealtime()
+            result.success(true)
+        } catch (e: Exception) {
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+                // 忽略释放异常
+            }
+            try {
+                file.delete()
+            } catch (_: Exception) {
+                // 忽略清理异常
+            }
+            result.error("record_failed", e.message ?: "无法开始录音", null)
+        }
+    }
+
+    private fun stopVoiceRecord(result: MethodChannel.Result) {
+        val recorder = voiceRecorder
+        val file = voiceRecordFile
+        if (recorder == null || file == null) {
+            result.error("not_recording", "当前没有正在进行的录音", null)
+            return
+        }
+        val elapsed = if (voiceRecordStartedAt > 0L) {
+            SystemClock.elapsedRealtime() - voiceRecordStartedAt
+        } else {
+            0L
+        }
+        val duration = if (elapsed > 0L) {
+            ((elapsed + 500L) / 1000L).toInt().coerceAtLeast(1)
+        } else {
+            1
+        }
+        try {
+            recorder.stop()
+        } catch (e: RuntimeException) {
+            clearVoiceRecorder(deleteFile = true)
+            result.error("too_short", "录音时间太短，请重试", null)
+            return
+        }
+        clearVoiceRecorder(deleteFile = false)
+        if (!file.exists() || file.length() <= 0L) {
+            try {
+                file.delete()
+            } catch (_: Exception) {
+                // 忽略清理异常
+            }
+            result.error("empty", "录音文件生成失败", null)
+            return
+        }
+        result.success(
+            mapOf(
+                "path" to file.absolutePath,
+                "name" to file.name,
+                "size" to file.length(),
+                "duration" to duration,
+                "mime" to "audio/mp4",
+            )
+        )
+    }
+
+    private fun cancelVoiceRecord() {
+        val recorder = voiceRecorder
+        if (recorder != null) {
+            try {
+                recorder.stop()
+            } catch (_: Exception) {
+                // 录音过短或未启动完成时 stop 可能抛异常，仍需清理文件。
+            }
+        }
+        clearVoiceRecorder(deleteFile = true)
+    }
+
+    private fun clearVoiceRecorder(deleteFile: Boolean) {
+        val recorder = voiceRecorder
+        val file = voiceRecordFile
+        voiceRecorder = null
+        voiceRecordFile = null
+        voiceRecordStartedAt = 0L
+        try {
+            recorder?.release()
+        } catch (_: Exception) {
+            // 忽略释放异常
+        }
+        if (deleteFile && file != null) {
+            try {
+                file.delete()
+            } catch (_: Exception) {
+                // 忽略清理异常
+            }
+        }
     }
 
     // 调起系统 APK 安装器；Android 8+ 未授权「安装未知应用」时先跳授权页，
@@ -614,10 +780,24 @@ class MainActivity : FlutterActivity() {
             val pending = pendingNotificationPermission
             pendingNotificationPermission = null
             pending?.success(NagigramNotifications.canPost(this))
+            return
+        }
+        if (requestCode == REQUEST_RECORD_AUDIO_PERMISSION) {
+            val pending = pendingRecordStartResult
+            pendingRecordStartResult = null
+            if (pending == null) return
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                beginVoiceRecord(pending)
+            } else {
+                pending.error("permission_denied", "需要麦克风权限才能录制语音", null)
+            }
         }
     }
 
     override fun onDestroy() {
+        cancelVoiceRecord()
         NagigramFcmBus.listener = null
         super.onDestroy()
     }
@@ -627,5 +807,6 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_SCAN_QR = 9006
         private const val REQUEST_PICK_FILE = 9007
         private const val REQUEST_NOTIFICATION_PERMISSION = 9008
+        private const val REQUEST_RECORD_AUDIO_PERMISSION = 9009
     }
 }

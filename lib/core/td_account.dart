@@ -3663,6 +3663,21 @@ class TdAccount extends ChangeNotifier {
             replyToMessageId: replyId > 0 ? replyId : 0,
           );
           break;
+        case LocalMediaKind.voice:
+          m = TgMessage(
+            id: _nextDemoMessageId(chatId),
+            chatId: chatId,
+            isOutgoing: true,
+            date: now,
+            text: trimmedCaption.isEmpty ? '[语音]' : '[语音] $trimmedCaption',
+            caption: trimmedCaption,
+            isVoice: true,
+            voiceDuration: file.durationSeconds > 0 ? file.durationSeconds : 1,
+            voiceSize: file.size,
+            voicePath: file.path,
+            replyToMessageId: replyId > 0 ? replyId : 0,
+          );
+          break;
         case LocalMediaKind.audio:
           final title = mediaTitleFromFileName(file.name);
           m = TgMessage(
@@ -3755,6 +3770,14 @@ class TdAccount extends ChangeNotifier {
             m.videoDuration = file.durationSeconds;
           }
           if (m.videoPath.isEmpty) m.videoPath = file.path;
+          break;
+        case LocalMediaKind.voice:
+          m.isVoice = true;
+          if (m.voiceDuration <= 0 && file.durationSeconds > 0) {
+            m.voiceDuration = file.durationSeconds;
+          }
+          if (m.voiceSize <= 0) m.voiceSize = file.size;
+          if (m.voicePath.isEmpty) m.voicePath = file.path;
           break;
         case LocalMediaKind.audio:
           m.isAudio = true;
