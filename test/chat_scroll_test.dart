@@ -39,5 +39,32 @@ void main() {
       expect(chatReverseItemIndex(3, 1), 1);
       expect(chatReverseItemIndex(3, 2), 0);
     });
+
+    test('reverse list compensates offset when new messages grow below', () {
+      expect(
+        chatReversePreservedOffset(
+          oldOffset: 200,
+          extentDelta: 50,
+          newMaxScrollExtent: 450,
+        ),
+        250,
+      );
+      expect(
+        chatReversePreservedOffset(
+          oldOffset: 200,
+          extentDelta: -30,
+          newMaxScrollExtent: 400,
+        ),
+        200,
+      );
+      expect(
+        chatReversePreservedOffset(
+          oldOffset: 400,
+          extentDelta: 100,
+          newMaxScrollExtent: 450,
+        ),
+        450,
+      );
+    });
   });
 }

@@ -38,6 +38,18 @@ bool chatIsNearBottom(
 /// 倒序消息列表的显示下标：最新一条在下标 0，位于列表底部。
 int chatReverseItemIndex(int itemCount, int index) => itemCount - 1 - index;
 
+/// 倒序列表底部插入新消息后，当前内容会整体上移新增的高度；
+/// 阅读历史时把滚动偏移同步增加同样的高度，保持屏幕上的旧消息不动。
+double chatReversePreservedOffset({
+  required double oldOffset,
+  required double extentDelta,
+  required double newMaxScrollExtent,
+}) {
+  final cap = newMaxScrollExtent > 0 ? newMaxScrollExtent : 0.0;
+  final adjusted = oldOffset + (extentDelta > 0 ? extentDelta : 0.0);
+  return adjusted.clamp(0.0, cap);
+}
+
 /// 新消息到达时是否自动滚到底部：本来就在底部就跟随；自己发出的消息也回到底部；
 /// 阅读历史时收到别人的新消息不打断阅读，改为显示「回到底部」按钮。
 bool chatShouldAutoScrollOnGrowth({
@@ -235,7 +247,12 @@ class _ChatViewState extends State<ChatView> {
     await _scrollToBottom(animate: true);
   }
 
-  void _afterFrame(List<TgMessage> messages, bool wasNearBottom) {
+  void _afterFrame(
+    List<TgMessage> messages,
+    bool wasNearBottom,
+    double? previousPixels,
+    double? previousMaxExtent,
+  ) {
     if (_lastCount != messages.length) {
       final previous = _lastCount;
       final grew = previous >= 0 && messages.length > previous;
@@ -247,13 +264,24 @@ class _ChatViewState extends State<ChatView> {
               wasNearBottom: wasNearBottom,
               lastIsOutgoing: lastOutgoing,
             )) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) unawaited(_scrollToBottom(animate: true));
-          });
+          if (mounted) unawaited(_scrollToBottom(animate: true));
         } else if (grew) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _syncJumpToLatest(markNew: true);
-          });
+          if (_reverseList &&
+              previousPixels != null &&
+              previousMaxExtent != null &&
+              _scrollCtrl.hasClients) {
+            final position = _scrollCtrl.position;
+            final extentDelta = position.maxScrollExtent - previousMaxExtent;
+            final target = chatReversePreservedOffset(
+              oldOffset: previousPixels,
+              extentDelta: extentDelta,
+              newMaxScrollExtent: position.maxScrollExtent,
+            );
+            if ((target - position.pixels).abs() > 0.5) {
+              _scrollCtrl.jumpTo(target);
+            }
+          }
+          if (mounted) _syncJumpToLatest(markNew: true);
         }
       }
     }
@@ -1661,9 +1689,22 @@ class _ChatViewState extends State<ChatView> {
         !chat.photoRequested) {
       unawaited(widget.account.downloadAvatar(chat));
     }
+    final hasScrollClients = _scrollCtrl.hasClients;
+    final previousPixels = hasScrollClients
+        ? _scrollCtrl.position.pixels
+        : null;
+    final previousMaxExtent = hasScrollClients
+        ? _scrollCtrl.position.maxScrollExtent
+        : null;
     final wasNearBottom = _isNearBottom();
+    final displayIndexById = <int, int>{
+      for (var index = 0; index < displayItems.length; index++)
+        displayItems[index].id: index,
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _afterFrame(messages, wasNearBottom);
+      if (mounted) {
+        _afterFrame(messages, wasNearBottom, previousPixels, previousMaxExtent);
+      }
     });
 
     return Column(
@@ -1798,12 +1839,26 @@ class _ChatViewState extends State<ChatView> {
                         reverse: true,
                         padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
                         itemCount: displayItems.length,
-                        itemBuilder: (context, i) => _buildDisplayItem(
-                          displayItems[chatReverseItemIndex(
+                        findChildIndexCallback: (key) {
+                          if (key is! ValueKey<int>) return null;
+                          final dataIndex = displayIndexById[key.value];
+                          if (dataIndex == null) return null;
+                          return chatReverseItemIndex(
                             displayItems.length,
-                            i,
-                          )],
-                        ),
+                            dataIndex,
+                          );
+                        },
+                        itemBuilder: (context, i) {
+                          final item =
+                              displayItems[chatReverseItemIndex(
+                                displayItems.length,
+                                i,
+                              )];
+                          return KeyedSubtree(
+                            key: ValueKey<int>(item.id),
+                            child: _buildDisplayItem(item),
+                          );
+                        },
                       )
                     : SingleChildScrollView(
                         controller: _scrollCtrl,
