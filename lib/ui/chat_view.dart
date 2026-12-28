@@ -29,11 +29,14 @@ export 'message_menu.dart';
 /// 距离底部不超过该像素时视为仍在底部：新消息自动跟随，否则保留当前阅读位置。
 const double chatJumpToLatestThreshold = 120;
 
+/// 倒序消息列表以距底部距离作为滚动偏移，0 即最新消息位置。
 bool chatIsNearBottom(
-  double pixels,
-  double maxScrollExtent, {
+  double offsetFromBottom, {
   double threshold = chatJumpToLatestThreshold,
-}) => maxScrollExtent - pixels <= threshold;
+}) => offsetFromBottom <= threshold;
+
+/// 倒序消息列表的显示下标：最新一条在下标 0，位于列表底部。
+int chatReverseItemIndex(int itemCount, int index) => itemCount - 1 - index;
 
 /// 新消息到达时是否自动滚到底部：本来就在底部就跟随；自己发出的消息也回到底部；
 /// 阅读历史时收到别人的新消息不打断阅读，改为显示「回到底部」按钮。
@@ -158,10 +161,12 @@ class _ChatViewState extends State<ChatView> {
   /// 记住每个会话离开前的滚动位置，站内链接跳转后返回能回到原来的消息页面。
   static final Map<int, double> _scrollMemory = <int, double>{};
   double? _pendingRestoreOffset;
+  late final bool _reverseList;
 
   @override
   void initState() {
     super.initState();
+    _reverseList = widget.focusMessageId == null || widget.focusMessageId! <= 0;
     _scrollCtrl.addListener(_syncJumpToLatest);
     final focus = widget.focusMessageId;
     _focusMessageId = focus;
@@ -180,7 +185,7 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   void dispose() {
-    if (_scrollCtrl.hasClients) {
+    if (_reverseList && _scrollCtrl.hasClients) {
       _scrollMemory[widget.chatId] = _scrollCtrl.offset;
     }
     _scrollCtrl.removeListener(_syncJumpToLatest);
@@ -193,7 +198,9 @@ class _ChatViewState extends State<ChatView> {
   bool _isNearBottom() {
     if (!_scrollCtrl.hasClients) return true;
     final position = _scrollCtrl.position;
-    return chatIsNearBottom(position.pixels, position.maxScrollExtent);
+    if (_reverseList) return chatIsNearBottom(position.pixels);
+    return position.maxScrollExtent - position.pixels <=
+        chatJumpToLatestThreshold;
   }
 
   void _syncJumpToLatest({bool markNew = false}) {
@@ -209,7 +216,7 @@ class _ChatViewState extends State<ChatView> {
 
   Future<void> _scrollToBottom({bool animate = false}) async {
     if (!_scrollCtrl.hasClients) return;
-    final target = _scrollCtrl.position.maxScrollExtent;
+    final target = _reverseList ? 0.0 : _scrollCtrl.position.maxScrollExtent;
     if (animate) {
       await _scrollCtrl.animateTo(
         target,
@@ -246,13 +253,6 @@ class _ChatViewState extends State<ChatView> {
         } else if (grew) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) _syncJumpToLatest(markNew: true);
-          });
-        } else if (previous < 0 &&
-            messages.isNotEmpty &&
-            wasNearBottom &&
-            _pendingRestoreOffset == null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) unawaited(_scrollToBottom());
           });
         }
       }
@@ -1792,13 +1792,18 @@ class _ChatViewState extends State<ChatView> {
                           ),
                         ),
                       )
-                    : _focusMessageId == null
+                    : _reverseList
                     ? ListView.builder(
                         controller: _scrollCtrl,
+                        reverse: true,
                         padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
                         itemCount: displayItems.length,
-                        itemBuilder: (context, i) =>
-                            _buildDisplayItem(displayItems[i]),
+                        itemBuilder: (context, i) => _buildDisplayItem(
+                          displayItems[chatReverseItemIndex(
+                            displayItems.length,
+                            i,
+                          )],
+                        ),
                       )
                     : SingleChildScrollView(
                         controller: _scrollCtrl,

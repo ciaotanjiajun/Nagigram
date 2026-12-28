@@ -28,10 +28,16 @@ void main() {
     });
 
     test('jump button appears once the list leaves bottom area', () {
-      expect(chatIsNearBottom(950, 1000), isTrue);
-      expect(chatIsNearBottom(880, 1000), isTrue);
-      expect(chatIsNearBottom(879, 1000), isFalse);
-      expect(chatIsNearBottom(0, 1000), isFalse);
+      expect(chatIsNearBottom(0), isTrue);
+      expect(chatIsNearBottom(120), isTrue);
+      expect(chatIsNearBottom(121), isFalse);
+      expect(chatIsNearBottom(1000), isFalse);
+    });
+
+    test('reverse list keeps newest messages at the bottom', () {
+      expect(chatReverseItemIndex(3, 0), 2);
+      expect(chatReverseItemIndex(3, 1), 1);
+      expect(chatReverseItemIndex(3, 2), 0);
     });
   });
 }
