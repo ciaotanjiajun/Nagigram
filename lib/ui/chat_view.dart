@@ -1491,7 +1491,11 @@ class _ChatViewState extends State<ChatView> {
               final title = widget.account.chats[id]!.title.toLowerCase();
               final phone = (widget.account.contactPhones[id] ?? '')
                   .toLowerCase();
-              return title.contains(q) || phone.contains(q);
+              final username = (widget.account.contactUsernames[id] ?? '')
+                  .toLowerCase();
+              return title.contains(q) ||
+                  phone.contains(q) ||
+                  username.contains(q);
             }).toList();
             return SafeArea(
               child: ConstrainedBox(
@@ -1522,7 +1526,7 @@ class _ChatViewState extends State<ChatView> {
                             setSheetState(() => query = value.trim()),
                         decoration: const InputDecoration(
                           prefixIcon: Icon(Icons.search_rounded, size: 20),
-                          hintText: '搜索联系人姓名或手机号',
+                          hintText: '搜索联系人姓名 · 手机号 · 用户名',
                           isDense: true,
                         ),
                       ),
@@ -1546,7 +1550,18 @@ class _ChatViewState extends State<ChatView> {
                               itemBuilder: (context, index) {
                                 final id = filtered[index];
                                 final chat = widget.account.chats[id]!;
-                                final phone = widget.account.contactPhones[id];
+                                final phone =
+                                    (widget.account.contactPhones[id] ?? '')
+                                        .trim();
+                                final username =
+                                    (widget.account.contactUsernames[id] ?? '')
+                                        .trim();
+                                final hasPhone = phone.isNotEmpty;
+                                final subtitle = hasPhone
+                                    ? phone
+                                    : username.isNotEmpty
+                                    ? '@$username · 将发送主页链接'
+                                    : '未公开手机号 · 将发送用户链接';
                                 return ListTile(
                                   leading: CircleAvatarName(
                                     name: chat.title,
@@ -1557,12 +1572,11 @@ class _ChatViewState extends State<ChatView> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
-                                  subtitle:
-                                      phone == null || phone.trim().isEmpty
-                                      ? null
-                                      : Text(phone),
-                                  trailing: const Icon(
-                                    Icons.send_rounded,
+                                  subtitle: Text(subtitle),
+                                  trailing: Icon(
+                                    hasPhone
+                                        ? Icons.send_rounded
+                                        : Icons.link_rounded,
                                     size: 18,
                                   ),
                                   onTap: () =>

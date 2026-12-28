@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'contact_share.dart';
 import 'downloads_store.dart';
 import 'local_file_picker.dart';
 import 'media_send.dart';
@@ -126,6 +127,7 @@ class TdAccount extends ChangeNotifier {
   /// 联系人会话对应的 Telegram 用户 id 与手机号，用于发送联系人名片。
   final Map<int, int> contactUserIds = <int, int>{};
   final Map<int, String> contactPhones = <int, String>{};
+  final Map<int, String> contactUsernames = <int, String>{};
   final Map<int, String> _demoInviteLinks = <int, String>{};
   final Map<int, String> _demoDescriptions = <int, String>{};
   final Map<int, List<TgChatMember>> _demoExtraMembers =
@@ -1160,6 +1162,7 @@ class TdAccount extends ChangeNotifier {
       );
       final users = raw['users'] is List ? raw['users'] as List : const [];
       final ids = <int>{};
+      contactUsernames.clear();
       for (final item in users) {
         if (item is! Map) continue;
         final uid = _int(item['id']);
@@ -1170,6 +1173,7 @@ class TdAccount extends ChangeNotifier {
         final name = '$first $last'.trim();
         if (name.isNotEmpty) userNames[uid] = name;
         final phone = ((userRaw['phone_number'] as String?) ?? '').trim();
+        final username = activeUsernameFromUser(userRaw);
         try {
           final chatRaw = await invokeChecked('createPrivateChat', {
             'user_id': uid,
@@ -1181,6 +1185,7 @@ class TdAccount extends ChangeNotifier {
             ids.add(chat.id);
             contactUserIds[chat.id] = uid;
             if (phone.isNotEmpty) contactPhones[chat.id] = phone;
+            if (username.isNotEmpty) contactUsernames[chat.id] = username;
           }
         } catch (_) {
           // 单个联系人会话获取失败不影响其余联系人展示。
@@ -1310,6 +1315,7 @@ class TdAccount extends ChangeNotifier {
       contactChatIds.remove(chatId);
       contactUserIds.remove(chatId);
       contactPhones.remove(chatId);
+      contactUsernames.remove(chatId);
       notifyListeners();
       return true;
     }
@@ -1332,6 +1338,7 @@ class TdAccount extends ChangeNotifier {
       contactChatIds.remove(chatId);
       contactUserIds.remove(chatId);
       contactPhones.remove(chatId);
+      contactUsernames.remove(chatId);
       notifyListeners();
       return true;
     } catch (e) {
@@ -3550,6 +3557,7 @@ class TdAccount extends ChangeNotifier {
     int chatId,
     String text, {
     int? replyToMessageId,
+    List<Map<String, dynamic>> entities = const [],
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
@@ -3578,7 +3586,11 @@ class TdAccount extends ChangeNotifier {
       'chat_id': chatId,
       'input_message_content': {
         '@type': 'inputMessageText',
-        'text': {'@type': 'formattedText', 'text': trimmed, 'entities': []},
+        'text': {
+          '@type': 'formattedText',
+          'text': trimmed,
+          'entities': entities,
+        },
       },
     };
     if (replyId > 0) {
@@ -3646,6 +3658,7 @@ class TdAccount extends ChangeNotifier {
             isVideo: true,
             videoName: file.name,
             videoSize: file.size,
+            videoDuration: file.durationSeconds,
             videoPath: file.path,
             replyToMessageId: replyId > 0 ? replyId : 0,
           );
@@ -3665,6 +3678,7 @@ class TdAccount extends ChangeNotifier {
             audioTitle: title,
             audioFileName: file.name,
             audioSize: file.size,
+            audioDuration: file.durationSeconds,
             audioPath: file.path,
             replyToMessageId: replyId > 0 ? replyId : 0,
           );
@@ -3703,6 +3717,9 @@ class TdAccount extends ChangeNotifier {
       localFile: localFile,
       fileName: file.name,
       caption: trimmedCaption,
+      durationSeconds: file.durationSeconds,
+      width: file.width,
+      height: file.height,
     );
     final payload = <String, dynamic>{
       'chat_id': chatId,
@@ -3734,6 +3751,9 @@ class TdAccount extends ChangeNotifier {
           m.isVideo = true;
           if (m.videoName.isEmpty) m.videoName = file.name;
           if (m.videoSize <= 0) m.videoSize = file.size;
+          if (m.videoDuration <= 0 && file.durationSeconds > 0) {
+            m.videoDuration = file.durationSeconds;
+          }
           if (m.videoPath.isEmpty) m.videoPath = file.path;
           break;
         case LocalMediaKind.audio:
@@ -3743,6 +3763,9 @@ class TdAccount extends ChangeNotifier {
           }
           if (m.audioFileName.isEmpty) m.audioFileName = file.name;
           if (m.audioSize <= 0) m.audioSize = file.size;
+          if (m.audioDuration <= 0 && file.durationSeconds > 0) {
+            m.audioDuration = file.durationSeconds;
+          }
           if (m.audioPath.isEmpty) m.audioPath = file.path;
           break;
         case LocalMediaKind.file:
@@ -3820,6 +3843,7 @@ class TdAccount extends ChangeNotifier {
       uid = contactChatId;
     }
     var phone = (contactPhones[contactChatId] ?? '').trim();
+    var username = (contactUsernames[contactChatId] ?? '').trim();
     var first = '';
     var last = '';
     if (uid > 0) {
@@ -3830,6 +3854,11 @@ class TdAccount extends ChangeNotifier {
         if (userRaw['@type'] == 'user') {
           if (phone.isEmpty) {
             phone = ((userRaw['phone_number'] as String?) ?? '').trim();
+          }
+          final fetchedUsername = activeUsernameFromUser(userRaw);
+          if (fetchedUsername.isNotEmpty) {
+            username = fetchedUsername;
+            contactUsernames[contactChatId] = fetchedUsername;
           }
           first = ((userRaw['first_name'] as String?) ?? '').trim();
           last = ((userRaw['last_name'] as String?) ?? '').trim();
@@ -3846,8 +3875,33 @@ class TdAccount extends ChangeNotifier {
     }
     if (first.isEmpty) first = '联系人';
     if (phone.isEmpty) {
-      lastError = '该联系人没有可用手机号';
-      throw Exception(lastError);
+      final fallbackText = contactShareText(
+        displayName: '$first $last'.trim(),
+        username: username,
+        userId: uid,
+      );
+      if (fallbackText.isEmpty) {
+        lastError = '该联系人未公开手机号或用户名，无法发送名片';
+        throw Exception(lastError);
+      }
+      final link = contactProfileUrl(username: username, userId: uid);
+      final linkOffset = link.isEmpty ? -1 : fallbackText.lastIndexOf(link);
+      final entities = <Map<String, dynamic>>[
+        if (linkOffset >= 0)
+          {
+            '@type': 'textEntity',
+            'offset': linkOffset,
+            'length': link.length,
+            'type': {'@type': 'textEntityTypeTextUrl', 'url': link},
+          },
+      ];
+      await sendText(
+        chatId,
+        fallbackText,
+        replyToMessageId: replyId > 0 ? replyId : null,
+        entities: entities,
+      );
+      return;
     }
     contact = TgContact(
       userId: uid,

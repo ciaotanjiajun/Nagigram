@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telegram_client/core/media_send.dart';
+import 'package:telegram_client/core/models.dart';
 
 void main() {
   test('attachment actions map to dedicated TDLib media kinds', () {
@@ -21,6 +22,9 @@ void main() {
       localFile: {'@type': 'inputFileLocal', 'path': '/tmp/clip.mp4'},
       fileName: 'clip.mp4',
       caption: ' 海边日落 ',
+      durationSeconds: 15,
+      width: 1920,
+      height: 1080,
     );
     expect(content['@type'], 'inputMessageVideo');
     final video = content['video'] as Map<String, dynamic>;
@@ -29,6 +33,9 @@ void main() {
       '@type': 'inputFileLocal',
       'path': '/tmp/clip.mp4',
     });
+    expect(video['duration'], 15);
+    expect(video['width'], 1920);
+    expect(video['height'], 1080);
     expect(video['supports_streaming'], isTrue);
     final caption = content['caption'] as Map<String, dynamic>;
     expect(caption['text'], '海边日落');
@@ -77,5 +84,52 @@ void main() {
     expect(mediaTitleFromFileName(r'C:\music\demo.mp3'), 'demo');
     expect(mediaTitleFromFileName('noext'), 'noext');
     expect(mediaTitleFromFileName('.hidden'), '.hidden');
+  });
+
+  test('messageVideo content update fills duration and metadata', () {
+    final message = TgMessage.fromRaw({
+      'id': 901,
+      'chat_id': 12,
+      'is_outgoing': true,
+      'date': 1767000000,
+      'content': {
+        '@type': 'messageVideo',
+        'video': {
+          'duration': 0,
+          'width': 0,
+          'height': 0,
+          'file_name': 'clip.mp4',
+          'video': {
+            'id': 7,
+            'size': 1024,
+            'local': {
+              'path': '/tmp/clip.mp4',
+              'is_downloading_completed': true,
+            },
+          },
+        },
+        'caption': {'text': '', 'entities': []},
+      },
+    });
+    expect(message.videoDuration, 0);
+    message.updateFromContent({
+      '@type': 'messageVideo',
+      'video': {
+        'duration': 18,
+        'width': 1280,
+        'height': 720,
+        'file_name': 'clip.mp4',
+        'video': {
+          'id': 7,
+          'size': 2048,
+          'local': {'path': '/tmp/clip.mp4', 'is_downloading_completed': true},
+        },
+      },
+      'caption': {'text': '', 'entities': []},
+    });
+    expect(message.videoDuration, 18);
+    expect(message.videoSize, 2048);
+    expect(message.videoName, 'clip.mp4');
+    expect(message.videoPath, '/tmp/clip.mp4');
   });
 }

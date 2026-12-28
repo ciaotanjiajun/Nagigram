@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -382,7 +383,7 @@ class MainActivity : FlutterActivity() {
                     "name" to safeName,
                     "mime" to mime,
                     "size" to dest.length(),
-                )
+                ) + readVideoMetadata(dest.absolutePath, mime, safeName)
                 runOnUiThread { result.success(payload) }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -390,6 +391,58 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }.start()
+    }
+
+    // 读取视频时长与宽高，供 TDLib inputVideo 填写元数据，避免发送后显示 0:00。
+    private fun readVideoMetadata(
+        path: String,
+        mime: String,
+        name: String,
+    ): Map<String, Any> {
+        val lower = name.lowercase()
+        val looksVideo = mime.startsWith("video/") ||
+            lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".mkv") ||
+            lower.endsWith(".webm") || lower.endsWith(".avi") || lower.endsWith(".m4v")
+        if (!looksVideo) return emptyMap()
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            val durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val duration = if (durationMs > 0) {
+                ((durationMs + 500) / 1000).toInt().coerceAtLeast(1)
+            } else {
+                0
+            }
+            var width = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            var height = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val rotation = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull() ?: 0
+            if (rotation == 90 || rotation == 270) {
+                val temp = width
+                width = height
+                height = temp
+            }
+            mapOf(
+                "duration" to duration,
+                "width" to width.coerceAtLeast(0),
+                "height" to height.coerceAtLeast(0),
+            )
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+                // 忽略释放异常
+            }
+        }
     }
 
     // 把已下载完成的媒体保存到系统公共下载目录的 Telegram 文件夹，保留 Telegram 原始文件名。

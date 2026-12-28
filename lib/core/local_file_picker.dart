@@ -10,12 +10,20 @@ class PickedLocalFile {
     required this.name,
     required this.size,
     required this.mime,
+    this.durationSeconds = 0,
+    this.width = 0,
+    this.height = 0,
   });
 
   final String path;
   final String name;
   final int size;
   final String mime;
+
+  /// 视频时长（秒）与宽高；平台选择器能读取元数据时填充，否则为 0。
+  final int durationSeconds;
+  final int width;
+  final int height;
 
   bool get isImage => mime.startsWith('image/') || looksLikeImageName(name);
 
@@ -127,6 +135,11 @@ Future<PickedLocalFile?> pickLocalFile({String kind = 'file'}) async {
       final name = (raw['name'] as String?)?.trim();
       final mime = (raw['mime'] as String?)?.trim();
       final size = raw['size'] is num ? (raw['size'] as num).toInt() : 0;
+      final durationSeconds = raw['duration'] is num
+          ? (raw['duration'] as num).toInt()
+          : 0;
+      final width = raw['width'] is num ? (raw['width'] as num).toInt() : 0;
+      final height = raw['height'] is num ? (raw['height'] as num).toInt() : 0;
       if (path.isEmpty) return null;
       final resolvedName = (name == null || name.isEmpty)
           ? fileNameFromPath(path)
@@ -141,6 +154,9 @@ Future<PickedLocalFile?> pickLocalFile({String kind = 'file'}) async {
             (mime == null || mime.isEmpty || mime == 'application/octet-stream')
             ? mimeTypeForName(resolvedName)
             : mime,
+        durationSeconds: durationSeconds,
+        width: width,
+        height: height,
       );
     } on MissingPluginException {
       return null;

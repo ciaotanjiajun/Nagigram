@@ -578,6 +578,55 @@ class TgMessage {
       caption = formatted.text;
       captionLinks = formatted.links;
     }
+    if (content['@type'] == 'messageVideo') {
+      final vd = content['video'];
+      if (vd is Map) {
+        final duration = vd['duration'];
+        if (duration is num && duration > 0) videoDuration = duration.toInt();
+        final name = (vd['file_name'] as String?)?.trim() ?? '';
+        if (name.isNotEmpty) videoName = name;
+        final videoFile = vd['video'];
+        if (videoFile is Map) {
+          final size = _fileSize(videoFile);
+          if (size > 0) videoSize = size;
+          final local = videoFile['local'];
+          final localPath = local is Map
+              ? ((local['path'] as String?) ?? '').trim()
+              : '';
+          if (videoPath.isEmpty &&
+              local is Map &&
+              local['is_downloading_completed'] == true &&
+              localPath.isNotEmpty) {
+            videoPath = localPath;
+          }
+        }
+      }
+    } else if (content['@type'] == 'messageAudio') {
+      final audio = content['audio'];
+      if (audio is Map) {
+        final duration = audio['duration'];
+        if (duration is num && duration > 0) audioDuration = duration.toInt();
+        final title = (audio['title'] as String?)?.trim() ?? '';
+        if (title.isNotEmpty) audioTitle = title;
+        final name = (audio['file_name'] as String?)?.trim() ?? '';
+        if (name.isNotEmpty) audioFileName = name;
+        final audioFile = audio['audio'];
+        if (audioFile is Map) {
+          final size = _fileSize(audioFile);
+          if (size > 0) audioSize = size;
+          final local = audioFile['local'];
+          final localPath = local is Map
+              ? ((local['path'] as String?) ?? '').trim()
+              : '';
+          if (audioPath.isEmpty &&
+              local is Map &&
+              local['is_downloading_completed'] == true &&
+              localPath.isNotEmpty) {
+            audioPath = localPath;
+          }
+        }
+      }
+    }
   }
 
   /// 界面侧翻译缓存（切换会话后随消息列表保留）
@@ -1101,9 +1150,7 @@ String messageTextFromContent(Map<String, dynamic>? content) {
       return topicName.isEmpty ? '创建了话题' : '创建话题「$topicName」';
     case 'messageForumTopicEdited':
       final editedTopicName = ((content['name'] as String?) ?? '').trim();
-      return editedTopicName.isEmpty
-          ? '编辑了话题'
-          : '话题改名为「$editedTopicName」';
+      return editedTopicName.isEmpty ? '编辑了话题' : '话题改名为「$editedTopicName」';
     case 'messageForumTopicIsClosedToggled':
       return content['is_closed'] == true ? '关闭了话题' : '重新打开了话题';
     case 'messageForumTopicIsHiddenToggled':
