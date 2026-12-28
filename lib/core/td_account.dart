@@ -145,6 +145,9 @@ class TdAccount extends ChangeNotifier {
   final Map<int, Set<TgMessage>> _videoMessages = {};
   final Map<int, Future<String?>> _videoStartFutures = {};
   final Map<int, List<Completer<String>>> _videoPathWaiters = {};
+  final Map<int, int> _videoStreamOffsets = {};
+  final Set<int> _videoPrepared = {};
+  final Set<int> _historyLoading = {};
 
   /// 下载加速开关：开启后普通下载请求使用更高优先级，视频仍优先走在线播放。
   bool accelerateDownloads = false;
@@ -936,6 +939,44 @@ class TdAccount extends ChangeNotifier {
   }
 
   List<TgMessage> messagesOf(int chatId) => messages[chatId] ?? const [];
+
+  /// 拉取当前会话更早的一页历史消息；返回是否可能还有更早消息。
+  Future<bool> loadOlderMessages(int chatId, {int limit = 50}) async {
+    if (demo || limit <= 0) return false;
+    if (_historyLoading.contains(chatId)) return false;
+    final list = messages[chatId];
+    if (list == null || list.isEmpty) return false;
+    final oldestId = list.first.id;
+    if (oldestId <= 0) return false;
+    _historyLoading.add(chatId);
+    try {
+      final res = await invokeChecked('getChatHistory', {
+        'chat_id': chatId,
+        'from_message_id': oldestId,
+        'offset': 0,
+        'limit': limit,
+        'only_local': false,
+      }, const Duration(seconds: 25));
+      final rawMsgs = res['messages'];
+      final before = list.length;
+      if (rawMsgs is List) {
+        for (final raw in rawMsgs.reversed) {
+          if (raw is Map) {
+            final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+            if (m.id > 0) _upsertMessage(m);
+          }
+        }
+      }
+      final grew = (messages[chatId]?.length ?? before) > before;
+      notifyListeners();
+      return rawMsgs is List && rawMsgs.length >= limit && grew;
+    } catch (e) {
+      lastError = e.toString();
+      return true;
+    } finally {
+      _historyLoading.remove(chatId);
+    }
+  }
 
   Future<void> openChat(int chatId) async {
     if (demo) {
@@ -2583,44 +2624,82 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  /// 准备视频播放地址：
-  /// - Android：启动 TDLib 后台下载并通过本机 HTTP 流立即返回可播放地址，实现边下边播；
-  /// - 其它平台：等待完整下载后返回本地文件路径。
+  /// 准备视频播放地址：所有平台都启动 TDLib 后台下载，并通过本机 HTTP 流立即返回
+  /// 可播放地址，实现真正的边下边播；播放器拖动进度时还会按需切换 TDLib 下载位置。
   Future<String?> prepareVideoPlayback(TgMessage m) async {
     if (!m.isVideo || m.videoFileId <= 0) return null;
-    if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync())
+    if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
       return m.videoPath;
+    }
     if (demo) {
       await downloadVideo(m);
       return m.videoPath.isNotEmpty && File(m.videoPath).existsSync()
           ? m.videoPath
           : null;
     }
-    if (Platform.isAndroid) {
-      if (m.videoLocalPath.isNotEmpty && m.videoTotalBytes > 0) {
-        if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync())
-          return m.videoPath;
-        return _streamUrlFor(m);
+    if (m.videoLocalPath.isNotEmpty &&
+        m.videoTotalBytes > 0 &&
+        m.videoDownloadedBytes >= m.videoTotalBytes) {
+      if (File(m.videoLocalPath).existsSync()) {
+        m.videoPath = m.videoLocalPath;
+        return m.videoPath;
       }
-      return _startStreamingDownload(m);
     }
-    await downloadVideo(m);
-    if (m.videoError != null) return null;
-    return m.videoPath.isNotEmpty && File(m.videoPath).existsSync()
-        ? m.videoPath
-        : null;
+    VideoStreamServer.instance.onRequestOffset = _ensureVideoDownloadOffset;
+    if (_videoPrepared.contains(m.videoFileId) &&
+        m.videoLocalPath.isNotEmpty &&
+        m.videoTotalBytes > 0) {
+      await _ensureVideoDownloadOffset(m.videoFileId, 0);
+      if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
+        return m.videoPath;
+      }
+      return _streamUrlFor(m);
+    }
+    return _startStreamingDownload(m);
+  }
+
+  Future<void> _ensureVideoDownloadOffset(
+    int fileId,
+    int offset, {
+    bool force = false,
+  }) async {
+    if (demo || _disposed || fileId <= 0) return;
+    if (offset < 0) offset = 0;
+    final current = _videoStreamOffsets[fileId];
+    if (!force && current == offset) return;
+    final targets = _videoMessages[fileId];
+    if (targets != null) {
+      for (final m in targets) {
+        if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) return;
+        if (m.videoTotalBytes > 0 &&
+            m.videoDownloadedBytes >= m.videoTotalBytes) {
+          return;
+        }
+      }
+    }
+    _videoStreamOffsets[fileId] = offset;
+    await invoke('downloadFile', {
+      'file_id': fileId,
+      'priority': 32,
+      'offset': offset,
+      'limit': 0,
+      'synchronous': false,
+    }, const Duration(seconds: 30));
   }
 
   Future<String> _streamUrlFor(TgMessage m) {
     final total = m.videoTotalBytes > 0 ? m.videoTotalBytes : m.videoSize;
+    final offset = _videoStreamOffsets[m.videoFileId] ?? 0;
+    final available = offset == 0 ? m.videoDownloadedBytes : 0;
     return VideoStreamServer.instance.urlFor(
       fileId: m.videoFileId,
       path: m.videoLocalPath,
       totalBytes: total,
-      availableBytes: m.videoDownloadedBytes,
+      availableBytes: available,
       completed:
           m.videoPath.isNotEmpty ||
           (total > 0 && m.videoDownloadedBytes >= total),
+      downloadOffset: offset,
     );
   }
 
@@ -2639,10 +2718,15 @@ class TdAccount extends ChangeNotifier {
   Future<String?> _doStartStreamingDownload(TgMessage m) async {
     m.videoLoading = true;
     m.videoError = null;
-    m.videoDownloadedBytes = 0;
-    m.videoTotalBytes = m.videoSize > 0 ? m.videoSize : 0;
+    if (m.videoTotalBytes <= 0) {
+      m.videoTotalBytes = m.videoSize > 0 ? m.videoSize : 0;
+    }
     notifyListeners();
     try {
+      // 先把 MP4 的 moov 元数据区间取回本地，避免文件尾部的 moov 让播放器
+      // 必须等顺序下载走到文件末尾才能起播。
+      final prefetched = await _prefetchVideoMetadata(m);
+      if (_disposed) return null;
       final res = await invokeChecked('downloadFile', {
         'file_id': m.videoFileId,
         'priority': 32,
@@ -2651,6 +2735,7 @@ class TdAccount extends ChangeNotifier {
         'synchronous': false,
       }, const Duration(seconds: 30));
       if (_disposed) return null;
+      _videoStreamOffsets[m.videoFileId] = 0;
       _applyVideoFileState(m, res, markActive: true);
       if (m.videoPath.isNotEmpty && File(m.videoPath).existsSync()) {
         m.videoLoading = false;
@@ -2673,20 +2758,133 @@ class TdAccount extends ChangeNotifier {
         notifyListeners();
         return null;
       }
-      if (m.videoTotalBytes <= 0 && m.videoSize > 0)
+      if (m.videoTotalBytes <= 0 && m.videoSize > 0) {
         m.videoTotalBytes = m.videoSize;
+      }
       final url = await _streamUrlFor(m);
+      if (prefetched != null) {
+        VideoStreamServer.instance.markRange(
+          m.videoFileId,
+          prefetched.offset,
+          prefetched.length,
+        );
+      }
+      _videoPrepared.add(m.videoFileId);
       if (_disposed) return null;
       m.videoLoading = true;
       notifyListeners();
       return url;
     } catch (e) {
+      _videoPrepared.remove(m.videoFileId);
+      _videoStreamOffsets.remove(m.videoFileId);
       m.videoError = e.toString().replaceFirst('Exception: ', '');
       m.videoLoading = false;
       VideoStreamServer.instance.failFile(m.videoFileId, m.videoError);
       if (!_disposed) notifyListeners();
       return null;
     }
+  }
+
+  /// 解析 MP4 顶层 box，提前把 moov 元数据区间下载落盘；不是 MP4 或失败时静默跳过。
+  Future<({int offset, int length})?> _prefetchVideoMetadata(
+    TgMessage m,
+  ) async {
+    try {
+      final total = m.videoTotalBytes > 0 ? m.videoTotalBytes : m.videoSize;
+      if (total <= 8) return null;
+      final name = m.videoName.trim().toLowerCase();
+      if (name.contains('.') &&
+          !(name.endsWith('.mp4') ||
+              name.endsWith('.m4v') ||
+              name.endsWith('.mov') ||
+              name.endsWith('.3gp'))) {
+        return null;
+      }
+      var boxOffset = 0;
+      for (var i = 0; i < 32 && boxOffset + 8 <= total; i++) {
+        final head = await _readRemoteVideoRange(m, boxOffset, 16);
+        if (head == null || head.length < 8) return null;
+        final size32 = _be32(head, 0);
+        final type = String.fromCharCodes(head.sublist(4, 8));
+        if (!_isMp4BoxType(type)) return null;
+        var size = size32;
+        if (size32 == 1) {
+          if (head.length < 16) return null;
+          size = _be64(head, 8);
+        } else if (size32 == 0) {
+          size = total - boxOffset;
+        }
+        if (size < 8 || boxOffset + size > total) return null;
+        if (type == 'moov') {
+          if (size > 64 * 1024 * 1024) return null;
+          await _downloadRemoteVideoRange(m, boxOffset, size);
+          return (offset: boxOffset, length: size);
+        }
+        boxOffset += size;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _downloadRemoteVideoRange(
+    TgMessage m,
+    int offset,
+    int limit,
+  ) async {
+    final res = await invokeChecked('downloadFile', {
+      'file_id': m.videoFileId,
+      'priority': 32,
+      'offset': offset,
+      'limit': limit,
+      'synchronous': true,
+    }, const Duration(seconds: 25));
+    _applyVideoFileState(m, Map<String, dynamic>.from(res));
+  }
+
+  Future<List<int>?> _readRemoteVideoRange(
+    TgMessage m,
+    int offset,
+    int length,
+  ) async {
+    await _downloadRemoteVideoRange(m, offset, length);
+    final path = m.videoLocalPath;
+    if (path.isEmpty) return null;
+    final file = File(path);
+    if (!await file.exists()) return null;
+    final raf = await file.open(mode: FileMode.read);
+    try {
+      final fileLength = await raf.length();
+      if (offset >= fileLength) return null;
+      final count = math.min(length, fileLength - offset);
+      if (count <= 0) return null;
+      await raf.setPosition(offset);
+      return await raf.read(count);
+    } finally {
+      await raf.close();
+    }
+  }
+
+  bool _isMp4BoxType(String type) {
+    if (type.length != 4) return false;
+    for (final c in type.codeUnits) {
+      if (c < 0x20 || c > 0x7e) return false;
+    }
+    return true;
+  }
+
+  int _be32(List<int> bytes, int offset) {
+    return ((bytes[offset] & 0xff) << 24) |
+        ((bytes[offset + 1] & 0xff) << 16) |
+        ((bytes[offset + 2] & 0xff) << 8) |
+        (bytes[offset + 3] & 0xff);
+  }
+
+  int _be64(List<int> bytes, int offset) {
+    var value = 0;
+    for (var i = 0; i < 8; i++) {
+      value = (value * 256) + (bytes[offset + i] & 0xff);
+    }
+    return value;
   }
 
   Future<String?> _waitForVideoPath(int fileId, Duration timeout) {
@@ -2795,6 +2993,8 @@ class TdAccount extends ChangeNotifier {
       totalBytes: total,
       availableBytes: available,
       completed: completed,
+      downloadOffset: offset,
+      prefixBytes: prefix,
     );
     if (path.isNotEmpty) _completeVideoPathWaiters(id, path);
     if (targets == null || targets.isEmpty) return;

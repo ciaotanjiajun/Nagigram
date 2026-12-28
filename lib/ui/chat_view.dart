@@ -170,6 +170,9 @@ class _ChatViewState extends State<ChatView> {
   Offset? _longPressGlobal;
   bool _showJumpToLatest = false;
   bool _hasNewBelow = false;
+  bool _loadingOlder = false;
+  bool _hasMoreHistory = true;
+  bool _suppressOlderGrowth = false;
   TgMessage? _replyTarget;
   TgMessage? _editTarget;
 
@@ -182,7 +185,7 @@ class _ChatViewState extends State<ChatView> {
   void initState() {
     super.initState();
     _reverseList = widget.focusMessageId == null || widget.focusMessageId! <= 0;
-    _scrollCtrl.addListener(_syncJumpToLatest);
+    _scrollCtrl.addListener(_onScroll);
     final focus = widget.focusMessageId;
     _focusMessageId = focus;
     if (focus == null || focus <= 0) {
@@ -203,7 +206,7 @@ class _ChatViewState extends State<ChatView> {
     if (_reverseList && _scrollCtrl.hasClients) {
       _scrollMemory[widget.chatId] = _scrollCtrl.offset;
     }
-    _scrollCtrl.removeListener(_syncJumpToLatest);
+    _scrollCtrl.removeListener(_onScroll);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _inputFocus.dispose();
@@ -216,6 +219,41 @@ class _ChatViewState extends State<ChatView> {
     if (_reverseList) return chatIsNearBottom(position.pixels);
     return position.maxScrollExtent - position.pixels <=
         chatJumpToLatestThreshold;
+  }
+
+  void _onScroll() {
+    _syncJumpToLatest();
+    _maybeLoadOlder();
+  }
+
+  void _maybeLoadOlder() {
+    if (_loadingOlder || !_hasMoreHistory || !_scrollCtrl.hasClients) return;
+    final position = _scrollCtrl.position;
+    final nearOldest = _reverseList
+        ? position.pixels >= position.maxScrollExtent - 480
+        : position.pixels <= 480;
+    if (!nearOldest) return;
+    unawaited(_loadOlder());
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMoreHistory) return;
+    _loadingOlder = true;
+    _suppressOlderGrowth = true;
+    try {
+      final hasMore = await widget.account.loadOlderMessages(
+        widget.chatId,
+        limit: 50,
+      );
+      if (!mounted) return;
+      _loadingOlder = false;
+      _hasMoreHistory = hasMore;
+      setState(() {});
+    } catch (_) {
+      if (!mounted) return;
+      _loadingOlder = false;
+      setState(() {});
+    }
   }
 
   void _syncJumpToLatest({bool markNew = false}) {
@@ -256,11 +294,14 @@ class _ChatViewState extends State<ChatView> {
     double? previousPixels,
     double? previousMaxExtent,
   ) {
+    final suppressGrowth = _suppressOlderGrowth;
+    _suppressOlderGrowth = false;
     if (_lastCount != messages.length) {
       final previous = _lastCount;
       final grew = previous >= 0 && messages.length > previous;
       _lastCount = messages.length;
-      if (_focusMessageId == null) {
+      if (_focusMessageId == null &&
+          !(grew && suppressGrowth)) {
         final lastOutgoing = messages.isNotEmpty && messages.last.isOutgoing;
         if (grew &&
             chatShouldAutoScrollOnGrowth(
@@ -2840,7 +2881,6 @@ class _MessageBubble extends StatelessWidget {
     final got = message.videoDownloadedBytes;
     final fraction = total > 0 ? (got / total).clamp(0.0, 1.0) : null;
     final percent = fraction == null ? null : (fraction * 100).round();
-    final streaming = Platform.isAndroid;
     final String status;
     if (downloaded) {
       status = '$meta · 已缓存到本地';
@@ -2848,14 +2888,12 @@ class _MessageBubble extends StatelessWidget {
       status = '加载失败：${message.videoError}';
     } else if (message.videoLoading) {
       if (percent != null && got > 0) {
-        status = streaming
-            ? '$meta · 边下边播 · 已缓冲 $percent%'
-            : '$meta · 正在下载 $percent%';
+        status = '$meta · 边下边播 · 已缓冲 $percent%';
       } else {
-        status = streaming ? '$meta · 正在缓冲视频…' : '$meta · 正在下载视频…';
+        status = '$meta · 正在缓冲视频…';
       }
     } else {
-      status = '$meta · ${streaming ? '点击在线播放' : '点击播放并下载'}';
+      status = '$meta · 点击在线播放';
     }
     void onTapCard() {
       if (downloaded) {
@@ -2868,10 +2906,10 @@ class _MessageBubble extends StatelessWidget {
     final buttonLabel = downloaded
         ? '播放'
         : message.videoLoading
-        ? (streaming ? '继续播放' : '下载中…')
+        ? '继续播放'
         : message.videoError != null
         ? '重试'
-        : (streaming ? '在线播放' : '下载');
+        : '在线播放';
 
     return Material(
       color: Colors.transparent,
@@ -2985,9 +3023,7 @@ class _MessageBubble extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               TextButton(
-                onPressed: message.videoLoading && !streaming
-                    ? null
-                    : downloaded
+                onPressed: downloaded
                     ? () => openVideoWithSystem(message.videoPath)
                     : onDownloadVideo,
                 style: TextButton.styleFrom(

@@ -143,6 +143,9 @@ class ChatsPage extends StatefulWidget {
 
 class _ChatsPageState extends State<ChatsPage> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _listCtrl = ScrollController();
+  double _savedListOffset = 0;
+  bool _restoreListOffset = false;
   String _filter = 'all';
   String _query = '';
   bool _autoSelected = false;
@@ -157,7 +160,30 @@ class _ChatsPageState extends State<ChatsPage> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _listCtrl.addListener(_rememberListOffset);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final wasOpen = oldWidget.selectedChatId != null;
+    final isOpen = widget.selectedChatId != null;
+    if (!wasOpen && isOpen) {
+      if (_listCtrl.hasClients) _savedListOffset = _listCtrl.offset;
+      _restoreListOffset = true;
+    }
+  }
+
+  void _rememberListOffset() {
+    if (_listCtrl.hasClients) _savedListOffset = _listCtrl.offset;
+  }
+
+  @override
   void dispose() {
+    _listCtrl.removeListener(_rememberListOffset);
+    _listCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -614,6 +640,18 @@ class _ChatsPageState extends State<ChatsPage> {
         final list = _buildChatList(context, scheme, acc, chats);
 
         if (narrow) {
+          if (!hasChat && _restoreListOffset) {
+            _restoreListOffset = false;
+            final target = _savedListOffset;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !_listCtrl.hasClients) return;
+              final max = _listCtrl.position.maxScrollExtent;
+              final offset = target.clamp(0.0, max);
+              if ((_listCtrl.offset - offset).abs() > 0.5) {
+                _listCtrl.jumpTo(offset);
+              }
+            });
+          }
           final Widget child;
           if (!hasChat) {
             child = KeyedSubtree(
@@ -855,6 +893,7 @@ class _ChatsPageState extends State<ChatsPage> {
                   ),
                 )
               : ListView.builder(
+                  controller: _listCtrl,
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   itemCount: visibleChats.length,
                   itemBuilder: (context, i) {
@@ -864,6 +903,9 @@ class _ChatsPageState extends State<ChatsPage> {
                       account: acc,
                       selected: widget.selectedChatId == chat.id,
                       onTap: () {
+                        if (_listCtrl.hasClients) {
+                          _savedListOffset = _listCtrl.offset;
+                        }
                         widget.onSelect(chat.id);
                         acc.openChat(chat.id);
                       },

@@ -4,10 +4,10 @@ import 'dart:math' as math;
 
 /// 把 TDLib 正在下载的视频文件通过本地 HTTP 服务暴露为可拖动/可渐进播放的流。
 ///
-/// TDLib 后台按顺序写入 `local.path`，`updateFile` 会持续推送
-/// `downloaded_prefix_size`。播放器向本机 HTTP 端口请求 Range 时，
-/// 这里只读取已经落盘的前缀；前缀不够时等待下一次 updateFile，再继续写出。
-/// 这样不用等整个视频下载完，就能在应用内播放器里边下边播。
+/// TDLib 支持从任意 offset 下载文件片段；播放器向本机 HTTP 端口请求 Range 时，
+/// 这里只读取已经落盘的区间。前缀不够时等待下一次 updateFile，再继续写出；
+/// 播放器跳到尚未下载的位置时，通过 [onRequestOffset] 让 TDLib 优先下载该位置。
+/// 这样不用等整个视频下载完，就能在播放器里边下边播并拖动进度。
 class VideoStreamServer {
   VideoStreamServer._();
 
@@ -16,6 +16,9 @@ class VideoStreamServer {
   HttpServer? _server;
   Future<int>? _starting;
   final Map<int, _StreamEntry> _entries = {};
+
+  /// 播放器需要某个尚未落盘的 offset 时回调；由 TdAccount 切到该 offset 下载。
+  Future<void> Function(int fileId, int offset)? onRequestOffset;
 
   Future<int> _ensurePort() async {
     final existing = _server;
@@ -43,14 +46,17 @@ class VideoStreamServer {
     required int totalBytes,
     required int availableBytes,
     required bool completed,
+    int downloadOffset = 0,
   }) async {
     final port = await _ensurePort();
-    final entry = _entries.putIfAbsent(fileId, () => _StreamEntry());
+    final entry = _entries.putIfAbsent(fileId, () => _StreamEntry(fileId));
     entry.update(
       path: path,
       totalBytes: totalBytes,
       availableBytes: availableBytes,
       completed: completed,
+      downloadOffset: downloadOffset,
+      prefixBytes: availableBytes,
     );
     return 'http://127.0.0.1:$port/video/$fileId';
   }
@@ -61,6 +67,8 @@ class VideoStreamServer {
     int? totalBytes,
     int? availableBytes,
     bool? completed,
+    int? downloadOffset,
+    int? prefixBytes,
   }) {
     final entry = _entries[fileId];
     if (entry == null) return;
@@ -69,7 +77,16 @@ class VideoStreamServer {
       totalBytes: totalBytes,
       availableBytes: availableBytes,
       completed: completed,
+      downloadOffset: downloadOffset,
+      prefixBytes: prefixBytes,
     );
+  }
+
+  /// 记录一段已经下载落盘的文件区间，例如预先取回的 MP4 moov 元数据。
+  void markRange(int fileId, int offset, int length) {
+    final entry = _entries[fileId];
+    if (entry == null) return;
+    entry.markRange(offset, length);
   }
 
   void failFile(int fileId, [String? message]) {
@@ -118,38 +135,118 @@ class VideoStreamServer {
   }
 }
 
+class _ByteRange {
+  _ByteRange(this.start, this.end);
+
+  final int start;
+
+  /// 开区间结束位置（不包含该字节）。
+  final int end;
+}
+
 class _StreamEntry {
+  _StreamEntry(this.fileId);
+
+  final int fileId;
   String path = '';
   int totalBytes = 0;
-  int availableBytes = 0;
+  int downloadOffset = 0;
   bool completed = false;
   bool failed = false;
   String? error;
   Completer<void>? _wake;
+  final List<_ByteRange> _ranges = [];
 
   void update({
     String? path,
     int? totalBytes,
     int? availableBytes,
     bool? completed,
+    int? downloadOffset,
+    int? prefixBytes,
   }) {
     if (path != null && path.isNotEmpty) this.path = path;
-    if (totalBytes != null && totalBytes > 0) this.totalBytes = totalBytes;
-    final done = completed ?? this.completed;
-    if (availableBytes != null) {
-      var next = availableBytes < 0 ? 0 : availableBytes;
-      if (this.totalBytes > 0) next = math.min(next, this.totalBytes);
-      if (next > this.availableBytes) this.availableBytes = next;
+    if (totalBytes != null && totalBytes > 0) {
+      this.totalBytes = totalBytes;
+      _clampRanges();
     }
+    final done = completed ?? this.completed;
     if (done) {
       this.completed = true;
-      if (this.totalBytes > 0 && this.availableBytes < this.totalBytes) {
-        this.availableBytes = this.totalBytes;
+      if (this.totalBytes > 0) {
+        _ranges
+          ..clear()
+          ..add(_ByteRange(0, this.totalBytes));
       }
       failed = false;
       error = null;
+      _notify();
+      return;
+    }
+    if (downloadOffset != null) {
+      this.downloadOffset = downloadOffset < 0 ? 0 : downloadOffset;
+    }
+    var prefix = prefixBytes;
+    if (prefix == null && availableBytes != null && this.downloadOffset == 0) {
+      prefix = availableBytes;
+    }
+    if (prefix != null) {
+      var next = prefix < 0 ? 0 : prefix;
+      if (this.totalBytes > 0) next = math.min(next, this.totalBytes);
+      if (next > 0) {
+        _addRange(this.downloadOffset, this.downloadOffset + next);
+      }
     }
     _notify();
+  }
+
+  void markRange(int offset, int length) {
+    if (length <= 0 || offset < 0) return;
+    _addRange(offset, offset + length);
+    _notify();
+  }
+
+  void _addRange(int start, int end) {
+    if (end <= start) return;
+    final s = math.max(0, start);
+    var e = end;
+    if (totalBytes > 0) e = math.min(e, totalBytes);
+    if (e <= s) return;
+    final next = <_ByteRange>[];
+    var mergedStart = s;
+    var mergedEnd = e;
+    for (final range in _ranges) {
+      if (range.end < mergedStart || range.start > mergedEnd) {
+        next.add(range);
+      } else {
+        mergedStart = math.min(mergedStart, range.start);
+        mergedEnd = math.max(mergedEnd, range.end);
+      }
+    }
+    next.add(_ByteRange(mergedStart, mergedEnd));
+    next.sort((a, b) => a.start.compareTo(b.start));
+    _ranges
+      ..clear()
+      ..addAll(next);
+  }
+
+  void _clampRanges() {
+    if (totalBytes <= 0) return;
+    final next = <_ByteRange>[];
+    for (final range in _ranges) {
+      if (range.start >= totalBytes) continue;
+      next.add(_ByteRange(range.start, math.min(range.end, totalBytes)));
+    }
+    _ranges
+      ..clear()
+      ..addAll(next);
+  }
+
+  int? _availableEndAt(int position) {
+    for (final range in _ranges) {
+      if (range.start <= position && position < range.end) return range.end;
+    }
+    return null;
   }
 
   void fail([String? message]) {
@@ -259,51 +356,75 @@ class _StreamEntry {
 
     final targetEnd = totalBytes > 0 ? end : -1;
     var position = start;
+    var lastRequestedOffset = -1;
+    var lastRequestTime = DateTime.fromMillisecondsSinceEpoch(0);
     RandomAccessFile? raf;
     try {
       while (true) {
         if (failed) break;
         if (targetEnd >= 0 && position > targetEnd) break;
 
-        var available = availableBytes;
         var fileLength = 0;
         if (path.isNotEmpty) {
           final file = File(path);
           if (await file.exists()) {
             if (raf == null) raf = await file.open(mode: FileMode.read);
             fileLength = await raf.length();
-            if (completed && fileLength > available) available = fileLength;
-            if (available > fileLength) available = fileLength;
           }
         }
-        if (raf != null && position < available) {
-          final remaining = targetEnd >= 0
-              ? targetEnd - position + 1
-              : available - position;
-          final want = math.min(
-            math.min(remaining, available - position),
-            256 * 1024,
-          );
-          if (want > 0) {
-            await raf.setPosition(position);
-            final bytes = await raf.read(want);
-            if (bytes.isEmpty) {
-              await Future<void>.delayed(const Duration(milliseconds: 30));
+        int? rangeEnd;
+        if (completed) {
+          rangeEnd = totalBytes > 0 ? totalBytes : fileLength;
+        } else {
+          rangeEnd = _availableEndAt(position);
+        }
+        if (raf != null && rangeEnd != null && position < rangeEnd) {
+          if (fileLength > 0) rangeEnd = math.min(rangeEnd, fileLength);
+          if (position < rangeEnd) {
+            final remaining = targetEnd >= 0
+                ? targetEnd - position + 1
+                : rangeEnd - position;
+            final want = math.min(
+              math.min(remaining, rangeEnd - position),
+              256 * 1024,
+            );
+            if (want > 0) {
+              await raf.setPosition(position);
+              final bytes = await raf.read(want);
+              if (bytes.isEmpty) {
+                await Future<void>.delayed(
+                  const Duration(milliseconds: 30),
+                );
+                continue;
+              }
+              response.add(bytes);
+              await response.flush();
+              position += bytes.length;
               continue;
             }
-            response.add(bytes);
-            await response.flush();
-            position += bytes.length;
-            continue;
           }
         }
         if (completed) {
-          if (targetEnd < 0) break;
-          final expectedLength = targetEnd + 1;
-          if (fileLength >= expectedLength) break;
           if (targetEnd >= 0 && position > targetEnd) break;
+          if (fileLength > position) {
+            continue;
+          }
+          if (targetEnd < 0) break;
+          break;
         }
-        await _waitChange(const Duration(seconds: 1));
+        final now = DateTime.now();
+        if (lastRequestedOffset != position ||
+            now.difference(lastRequestTime) > const Duration(seconds: 2)) {
+          lastRequestedOffset = position;
+          lastRequestTime = now;
+          try {
+            await VideoStreamServer.instance.onRequestOffset?.call(
+              fileId,
+              position,
+            );
+          } catch (_) {}
+        }
+        await _waitChange(const Duration(milliseconds: 400));
       }
     } finally {
       await raf?.close();
