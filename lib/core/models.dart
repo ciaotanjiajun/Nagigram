@@ -348,6 +348,12 @@ class TgMessage {
     this.pending = false,
     this.failed = false,
     this.replyToMessageId = 0,
+    this.replyQuoteText = '',
+    this.replyPreviewText = '',
+    this.replyOriginUserId = 0,
+    this.replyOriginChatId = 0,
+    this.replyOriginHiddenName = '',
+    this.replyOriginSignature = '',
     this.editDate = 0,
     this.isPinned = false,
     this.mediaAlbumId = 0,
@@ -367,6 +373,39 @@ class TgMessage {
 
   /// 回复的目标消息 id；0 表示不是回复消息。
   int replyToMessageId;
+
+  /// TDLib `reply_to.quote` 中用户主动引用的原消息片段。
+  String replyQuoteText;
+
+  /// TDLib `reply_to.content` 随消息下发的原消息内容预览；老版本未提供时为空。
+  String replyPreviewText;
+
+  /// 回复目标发送者的用户 id，来自 `reply_to.origin`；不在当前已加载消息里时也能显示作者。
+  int replyOriginUserId;
+
+  /// 回复目标发送者的会话 id，来自 `reply_to.origin` 的会话或频道来源。
+  int replyOriginChatId;
+
+  /// `messageOriginHiddenUser` 携带的隐藏发送者名称。
+  String replyOriginHiddenName;
+
+  /// 会话或频道来源的署名。
+  String replyOriginSignature;
+
+  /// 回复引用优先使用的 TDLib 内嵌原消息预览。
+  String get embeddedReplyPreview {
+    final quote = replyQuoteText.trim();
+    if (quote.isNotEmpty) return quote;
+    return replyPreviewText.trim();
+  }
+
+  /// 回复引用的最终展示文字：优先 TDLib 内嵌原消息，其次当前已加载的消息。
+  String replyPreviewFor(TgMessage? loadedReply) {
+    final embedded = embeddedReplyPreview;
+    if (embedded.isNotEmpty) return embedded;
+    if (loadedReply != null) return loadedReply.actionPreview;
+    return '原消息';
+  }
 
   /// 最后编辑时间（Unix 秒）；0 表示未编辑。
   int editDate;
@@ -892,11 +931,50 @@ class TgMessage {
     }
 
     var replyToMessageId = 0;
+    var replyQuoteText = '';
+    var replyPreviewText = '';
+    var replyOriginUserId = 0;
+    var replyOriginChatId = 0;
+    var replyOriginHiddenName = '';
+    var replyOriginSignature = '';
     final replyTo = raw['reply_to'];
     if (replyTo is Map && replyTo['@type'] == 'messageReplyToMessage') {
       replyToMessageId = (replyTo['message_id'] is num)
           ? (replyTo['message_id'] as num).toInt()
           : 0;
+      final quote = replyTo['quote'];
+      if (quote is Map) {
+        replyQuoteText = parseFormattedText(quote['text']).text.trim();
+      }
+      final replyContent = replyTo['content'];
+      if (replyContent is Map) {
+        replyPreviewText = messageTextFromContent(
+          Map<String, dynamic>.from(replyContent),
+        ).trim();
+      }
+      final origin = replyTo['origin'];
+      if (origin is Map) {
+        final originType = origin['@type'] as String? ?? '';
+        if (originType == 'messageOriginUser' ||
+            originType == 'messageOriginChat' ||
+            originType == 'messageOriginChannel') {
+          if (originType == 'messageOriginUser') {
+            replyOriginUserId = (origin['sender_user_id'] is num)
+                ? (origin['sender_user_id'] as num).toInt()
+                : 0;
+          } else {
+            final id = originType == 'messageOriginChat'
+                ? origin['sender_chat_id']
+                : origin['chat_id'];
+            replyOriginChatId = (id is num) ? id.toInt() : 0;
+          }
+          replyOriginSignature =
+              ((origin['author_signature'] as String?) ?? '').trim();
+        } else if (originType == 'messageOriginHiddenUser') {
+          replyOriginHiddenName =
+              ((origin['sender_name'] as String?) ?? '').trim();
+        }
+      }
     }
 
     return TgMessage(
@@ -955,6 +1033,12 @@ class TgMessage {
           raw['sending_state'] is Map &&
           (raw['sending_state'] as Map)['@type'] == 'messageSendingStateFailed',
       replyToMessageId: replyToMessageId,
+      replyQuoteText: replyQuoteText,
+      replyPreviewText: replyPreviewText,
+      replyOriginUserId: replyOriginUserId,
+      replyOriginChatId: replyOriginChatId,
+      replyOriginHiddenName: replyOriginHiddenName,
+      replyOriginSignature: replyOriginSignature,
       editDate: (raw['edit_date'] is num)
           ? (raw['edit_date'] as num).toInt()
           : 0,

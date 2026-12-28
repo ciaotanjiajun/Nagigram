@@ -2345,6 +2345,25 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 回复目标不在当前已加载消息列表中时，从 `reply_to.origin` 还原原始发送者名称。
+  String replyOriginNameOf(TgMessage m) {
+    final signature = m.replyOriginSignature.trim();
+    if (signature.isNotEmpty) return signature;
+    final hidden = m.replyOriginHiddenName.trim();
+    if (hidden.isNotEmpty) return hidden;
+    if (m.replyOriginUserId > 0) {
+      final info = users[m.replyOriginUserId];
+      if (info != null && info.name.isNotEmpty) return info.name;
+      final cached = userNames[m.replyOriginUserId];
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
+    if (m.replyOriginChatId > 0) {
+      final title = chats[m.replyOriginChatId]?.title.trim() ?? '';
+      if (title.isNotEmpty) return title;
+    }
+    return '';
+  }
+
   String senderNameOf(TgMessage m) {
     final signature = m.authorSignature.trim();
     if (signature.isNotEmpty) return signature;

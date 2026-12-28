@@ -798,9 +798,11 @@ class _ChatViewState extends State<ChatView> {
         }
       }
     }
-    final repliedName = replied == null
-        ? ''
-        : widget.account.senderNameOf(replied);
+    final repliedName = replied != null
+        ? widget.account.senderNameOf(replied)
+        : (m.replyToMessageId > 0
+              ? widget.account.replyOriginNameOf(m)
+              : '');
     final bubble = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPressStart: (details) {
@@ -822,7 +824,7 @@ class _ChatViewState extends State<ChatView> {
         senderName: showSender ? widget.account.senderNameOf(m) : '',
         senderAvatarPath: showSender ? widget.account.senderAvatarOf(m) : '',
         replyPreview: m.replyToMessageId > 0
-            ? (replied?.actionPreview ?? '原消息')
+            ? m.replyPreviewFor(replied)
             : '',
         replyAuthor: repliedName,
         onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
