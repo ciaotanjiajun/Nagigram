@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/app_state.dart';
 import 'core/system_accent.dart';
@@ -86,6 +87,13 @@ class _TelegramAppState extends State<TelegramApp> {
     if (state == null) {
       return MaterialApp(
         debugShowCheckedModeBanner: false,
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
         theme: buildAppTheme(Brightness.light),
         home: Scaffold(
           body: Center(
@@ -142,6 +150,13 @@ class _TelegramAppState extends State<TelegramApp> {
           debugShowCheckedModeBanner: false,
           navigatorKey: _navigatorKey,
           title: 'Nagigram',
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
           theme: buildAppTheme(Brightness.light, seedColor: seed),
           darkTheme: buildAppTheme(Brightness.dark, seedColor: seed),
           themeMode: themeMode,

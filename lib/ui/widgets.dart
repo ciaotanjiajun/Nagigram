@@ -141,8 +141,11 @@ class SectionCard extends StatelessWidget {
   }
 }
 
-/// 统一导航栏滑块：单条胶囊轨道 + 随选中项滑动的指示块，文字颜色与滑块同一动画进度。
-class SlidingTabBar extends StatelessWidget {
+/// 基于官方 Material [TabBar] 的分段页签。
+///
+/// 外观仍保持单条胶囊轨道与主题色指示块，但指示器滑动、点击反馈和
+/// 无障碍语义全部交给官方组件，不再自绘滑块。
+class SlidingTabBar extends StatefulWidget {
   const SlidingTabBar({
     super.key,
     required this.tabs,
@@ -161,18 +164,69 @@ class SlidingTabBar extends StatelessWidget {
   final Color? thumbColor;
 
   @override
+  State<SlidingTabBar> createState() => _SlidingTabBarState();
+}
+
+class _SlidingTabBarState extends State<SlidingTabBar>
+    with SingleTickerProviderStateMixin {
+  TabController? _controller;
+
+  int get _safeIndex => widget.tabs.isEmpty
+      ? 0
+      : widget.index.clamp(0, widget.tabs.length - 1);
+
+  @override
+  void initState() {
+    super.initState();
+    _createController();
+  }
+
+  void _createController() {
+    final n = widget.tabs.length;
+    if (n == 0) {
+      _controller = null;
+      return;
+    }
+    _controller = TabController(
+      length: n,
+      vsync: this,
+      initialIndex: _safeIndex,
+      animationDuration: const Duration(milliseconds: 220),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant SlidingTabBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tabs.length != oldWidget.tabs.length) {
+      _controller?.dispose();
+      _createController();
+      return;
+    }
+    final controller = _controller;
+    if (controller != null && controller.index != _safeIndex) {
+      controller.animateTo(_safeIndex);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final n = tabs.length;
-    if (n == 0) return const SizedBox.shrink();
-    final safeIndex = index.clamp(0, n - 1);
+    if (widget.tabs.isEmpty) return const SizedBox.shrink();
+    final radius = 14.0;
     const pad = 4.0;
-    const radius = 14.0;
+    final tabHeight = widget.height - pad * 2;
     return Container(
-      height: height,
+      height: widget.height,
       decoration: BoxDecoration(
         color:
-            trackColor ??
+            widget.trackColor ??
             scheme.surfaceContainerHighest.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(
@@ -182,79 +236,44 @@ class SlidingTabBar extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.all(pad),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // 在边框与内边距扣除后的同一块轨道里等分，滑块与文字中心逐段重合。
-            final width = constraints.maxWidth.isFinite
-                ? constraints.maxWidth
-                : 320.0;
-            final seg = width / n;
-            return Stack(
-              children: [
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  left: safeIndex * seg,
-                  top: 0,
-                  bottom: 0,
-                  width: seg,
-                  child: DecoratedBox(
-                    key: const ValueKey('sliding-tab-thumb'),
-                    decoration: BoxDecoration(
-                      color: thumbColor ?? scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(radius - pad),
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < n; i++)
-                        Expanded(
-                          child: Semantics(
-                            button: true,
-                            selected: i == safeIndex,
-                            label: tabs[i],
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  if (i != safeIndex) {
-                                    unawaited(TouchFeedback.selection());
-                                    onChanged(i);
-                                  }
-                                },
-                                child: Center(
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: const Duration(milliseconds: 180),
-                                    curve: Curves.easeOut,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: i == safeIndex
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: i == safeIndex
-                                          ? scheme.onPrimaryContainer
-                                          : scheme.onSurfaceVariant,
-                                    ),
-                                    child: Text(
-                                      tabs[i],
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            );
+        child: TabBar(
+          controller: _controller,
+          isScrollable: false,
+          dividerColor: Colors.transparent,
+          dividerHeight: 0,
+          indicatorSize: TabBarIndicatorSize.tab,
+          indicator: BoxDecoration(
+            color: widget.thumbColor ?? scheme.primaryContainer,
+            borderRadius: BorderRadius.circular(radius - pad),
+          ),
+          labelColor: scheme.onPrimaryContainer,
+          unselectedLabelColor: scheme.onSurfaceVariant,
+          labelStyle: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w700,
+          ),
+          unselectedLabelStyle: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+          ),
+          splashBorderRadius: BorderRadius.circular(radius - pad),
+          onTap: (i) {
+            if (i != _safeIndex) {
+              unawaited(TouchFeedback.selection());
+              widget.onChanged(i);
+            }
           },
+          tabs: [
+            for (final label in widget.tabs)
+              Tab(
+                height: tabHeight,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
         ),
       ),
     );

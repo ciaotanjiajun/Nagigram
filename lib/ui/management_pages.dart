@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/fcm_bridge.dart';
 import '../core/models.dart';
+import '../core/storage_stats.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
 import 'settings_widgets.dart';
@@ -485,16 +486,6 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
     _scanNow();
   }
 
-  int _fileLen(String path, Set<String> seenLen) {
-    if (path.isEmpty || !seenLen.add(path)) return 0;
-    try {
-      final f = File(path);
-      return f.existsSync() ? f.lengthSync() : 0;
-    } catch (_) {
-      return 0;
-    }
-  }
-
   Future<_StorageScan> _performScan() async {
     final root = widget.state.dataDir;
     var total = 0;
@@ -510,42 +501,23 @@ class _StorageManagerPageState extends State<StorageManagerPage> {
           try {
             final len = await entity.length();
             total += len;
-            final rel = entity.path.startsWith(root)
-                ? entity.path.substring(root.length).replaceAll('\\', '/')
-                : entity.path.replaceAll('\\', '/');
-            final cut = rel.indexOf('/');
-            final name = cut >= 0 ? rel.substring(0, cut) : rel;
-            final key = name.isEmpty ? '其它文件' : name;
+            final key = topLevelDirName(root, entity.path);
             dirSizes[key] = (dirSizes[key] ?? 0) + len;
           } catch (_) {}
         }
       }
     } catch (_) {}
-    var videoBytes = 0;
-    var docBytes = 0;
-    var voiceBytes = 0;
-    var audioBytes = 0;
-    var imageBytes = 0;
-    final seen = <String>{};
-    for (final m in widget.account.allCachedMessages) {
-      videoBytes += _fileLen(m.videoPath, seen);
-      docBytes += _fileLen(m.docPath, seen);
-      voiceBytes += _fileLen(m.voicePath, seen);
-      audioBytes += _fileLen(m.audioPath, seen);
-      imageBytes += _fileLen(m.photoPath, seen);
-      imageBytes += _fileLen(m.videoThumbPath, seen);
-      imageBytes += _fileLen(m.stickerPath, seen);
-    }
+    final media = await widget.account.loadMediaStorageStats();
     final dirs = dirSizes.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
     return _StorageScan(
       totalBytes: total,
       topDirs: dirs.take(8).toList(),
-      videoBytes: videoBytes,
-      docBytes: docBytes,
-      voiceBytes: voiceBytes,
-      audioBytes: audioBytes,
-      imageBytes: imageBytes,
+      videoBytes: media.videoBytes,
+      docBytes: media.docBytes,
+      voiceBytes: media.voiceBytes,
+      audioBytes: media.audioBytes,
+      imageBytes: media.imageBytes,
     );
   }
 

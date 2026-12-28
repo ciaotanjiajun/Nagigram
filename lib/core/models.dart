@@ -1052,9 +1052,101 @@ String messageTextFromContent(Map<String, dynamic>? content) {
       return (content['emoji'] as String?) ?? '[表情]';
     case 'messageDice':
       return '[骰子]';
+    case 'messageChatJoinByLink':
+      return '通过链接加入群组';
+    case 'messageChatJoinByRequest':
+      return '通过申请加入群组';
+    case 'messageChatAddMembers':
+      return '有成员加入群组';
+    case 'messageChatDeleteMember':
+      return '有成员离开群组';
+    case 'messageBasicGroupChatCreate':
+    case 'messageSupergroupChatCreate':
+      final groupTitle = ((content['title'] as String?) ?? '').trim();
+      return groupTitle.isEmpty ? '创建了群组' : '创建群组「$groupTitle」';
+    case 'messageChatChangeTitle':
+      final changedTitle = ((content['title'] as String?) ?? '').trim();
+      return changedTitle.isEmpty ? '修改了群组名称' : '群组名称改为「$changedTitle」';
+    case 'messageChatChangePhoto':
+      return '修改了群组头像';
+    case 'messageChatDeletePhoto':
+      return '删除了群组头像';
+    case 'messageChatOwnerLeft':
+      return '群主退出了群组';
+    case 'messageChatOwnerChanged':
+      return '群主已变更';
+    case 'messageChatHasProtectedContentToggled':
+      return content['has_protected_content'] == true
+          ? '开启了聊天内容保护'
+          : '关闭了聊天内容保护';
+    case 'messageChatHasProtectedContentDisableRequested':
+      return '请求关闭聊天内容保护';
+    case 'messageScreenshotTaken':
+      return '截取了屏幕截图';
+    case 'messageChatSetMessageAutoDeleteTime':
+      final ttl = content['auto_delete_time'];
+      return ttl is num && ttl > 0 ? '开启了自动删除消息' : '关闭了自动删除消息';
+    case 'messageChatUpgradeTo':
+      return '群组已升级为超级群组';
+    case 'messageChatUpgradeFrom':
+      return '群组由普通群升级而来';
+    case 'messageChatSetTheme':
+      return '修改了聊天主题';
+    case 'messageChatSetBackground':
+      return '修改了聊天背景';
+    case 'messageChatBoost':
+      return '提升了群组等级';
+    case 'messageForumTopicCreated':
+      final topicName = ((content['name'] as String?) ?? '').trim();
+      return topicName.isEmpty ? '创建了话题' : '创建话题「$topicName」';
+    case 'messageForumTopicEdited':
+      final editedTopicName = ((content['name'] as String?) ?? '').trim();
+      return editedTopicName.isEmpty
+          ? '编辑了话题'
+          : '话题改名为「$editedTopicName」';
+    case 'messageForumTopicIsClosedToggled':
+      return content['is_closed'] == true ? '关闭了话题' : '重新打开了话题';
+    case 'messageForumTopicIsHiddenToggled':
+      return content['is_hidden'] == true ? '隐藏了话题' : '显示了话题';
+    case 'messageVideoChatScheduled':
+      return '预约了视频聊天';
+    case 'messageVideoChatStarted':
+      return '开始了视频聊天';
+    case 'messageVideoChatEnded':
+      return '结束了视频聊天';
+    case 'messageInviteVideoChatParticipants':
+      return '邀请了成员加入视频聊天';
+    case 'messageGroupCall':
+      return '发起了群组通话';
+    case 'messageExpiredPhoto':
+      return '[图片已过期]';
+    case 'messageExpiredVideo':
+      return '[视频已过期]';
+    case 'messageExpiredVideoNote':
+      return '[视频消息已过期]';
+    case 'messageExpiredVoiceNote':
+      return '[语音已过期]';
+    case 'messagePaidMedia':
+      return '[付费媒体]';
+    case 'messageStory':
+      return '[动态]';
+    case 'messageChecklist':
+      return '[清单]';
+    case 'messageCustomServiceAction':
+      final customText = ((content['text'] as String?) ?? '').trim();
+      return customText.isEmpty ? '[系统消息]' : customText;
+    case 'messageGame':
+      return '[游戏]';
+    case 'messageInvoice':
+      final invoiceTitle = ((content['title'] as String?) ?? '').trim();
+      return invoiceTitle.isEmpty ? '[账单]' : '[账单] $invoiceTitle';
+    case 'messageWidget':
+      return '[小组件]';
+    case 'messageStakeDice':
+      return '[骰子]';
     default:
       if (type.startsWith('message') && type.length > 7) {
-        return '[${type.substring(7)}]';
+        return '[系统消息]';
       }
       return '[消息]';
   }

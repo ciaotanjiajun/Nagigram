@@ -22,7 +22,28 @@ void main() {
 
     test('messageSticker / unknown', () {
       expect(messageTextFromContent({'@type': 'messageSticker'}), '[贴纸]');
-      expect(messageTextFromContent({'@type': 'messageCustomThing'}), '[CustomThing]');
+      expect(messageTextFromContent({'@type': 'messageCustomThing'}), '[系统消息]');
+    });
+
+    test('service messages use Chinese text', () {
+      expect(
+        messageTextFromContent({
+          '@type': 'messageChatChangeTitle',
+          'title': '摸鱼群',
+        }),
+        '群组名称改为「摸鱼群」',
+      );
+      expect(
+        messageTextFromContent({'@type': 'messageChatJoinByLink'}),
+        '通过链接加入群组',
+      );
+      expect(
+        messageTextFromContent({
+          '@type': 'messageChatAddMembers',
+          'member_user_ids': [1, 2],
+        }),
+        '有成员加入群组',
+      );
     });
   });
 

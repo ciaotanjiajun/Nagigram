@@ -10,6 +10,7 @@ import 'local_file_picker.dart';
 import 'message_search.dart';
 import 'models.dart';
 import 'rust_core.dart';
+import 'storage_stats.dart';
 import 'telegram_link.dart';
 import 'video_stream_server.dart';
 
@@ -3768,19 +3769,60 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  /// 删除某条消息已下载到本地的媒体文件并清空运行期路径，返回释放的字节数。
-  Future<int> deleteLocalMedia(TgMessage m, String kind) async {
-    final path = localPathOf(m, kind);
-    var freed = 0;
-    if (path.isNotEmpty) {
-      final f = File(path);
+  /// 读取已下载媒体的真实分类占用。
+  ///
+  /// 真实账号走 TDLib `getStorageStatistics`，不依赖消息是否已加载到内存；
+  /// 演示模式或接口失败时再回退到当前已加载消息的本地文件大小。
+  Future<MediaStorageStats> loadMediaStorageStats() async {
+    if (!demo && handle > 0) {
       try {
-        if (await f.exists()) {
-          freed = await f.length();
-          await f.delete();
-        }
+        final raw = await invokeChecked(
+          'getStorageStatistics',
+          {'chat_limit': 100},
+          const Duration(seconds: 30),
+        );
+        return mediaStorageStatsFromTd(raw);
       } catch (_) {}
     }
+    return _mediaStorageStatsFromLoadedMessages();
+  }
+
+  MediaStorageStats _mediaStorageStatsFromLoadedMessages() {
+    var video = 0;
+    var doc = 0;
+    var voice = 0;
+    var audio = 0;
+    var image = 0;
+    final seen = <String>{};
+    int len(String path) {
+      if (path.isEmpty || !seen.add(path)) return 0;
+      try {
+        final f = File(path);
+        return f.existsSync() ? f.lengthSync() : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    for (final m in allCachedMessages) {
+      video += len(m.videoPath);
+      doc += len(m.docPath);
+      voice += len(m.voicePath);
+      audio += len(m.audioPath);
+      image += len(m.photoPath);
+      image += len(m.videoThumbPath);
+      image += len(m.stickerPath);
+    }
+    return MediaStorageStats(
+      videoBytes: video,
+      docBytes: doc,
+      voiceBytes: voice,
+      audioBytes: audio,
+      imageBytes: image,
+    );
+  }
+
+  void _clearLocalMediaState(TgMessage m, String kind) {
     switch (kind) {
       case 'video':
         m.videoPath = '';
@@ -3805,17 +3847,85 @@ class TdAccount extends ChangeNotifier {
         m.audioError = null;
         break;
     }
+  }
+
+  /// 删除某条消息已下载到本地的媒体文件并清空运行期路径，返回释放的字节数。
+  Future<int> deleteLocalMedia(TgMessage m, String kind) async {
+    final path = localPathOf(m, kind);
+    var freed = 0;
+    if (path.isNotEmpty) {
+      final f = File(path);
+      try {
+        if (await f.exists()) {
+          freed = await f.length();
+          await f.delete();
+        }
+      } catch (_) {}
+    }
+    _clearLocalMediaState(m, kind);
     notifyListeners();
     return freed;
   }
 
   /// 清空所有已下载的视频、文件、语音、音频缓存，返回释放的字节数。
+  ///
+  /// 真实账号调用 TDLib `optimizeStorage` 清理全部未加载会话的磁盘缓存；
+  /// 只有接口失败或演示模式才回退为逐条删除已加载消息的本地文件。
   Future<int> clearAllLocalMedia({
     bool videos = true,
     bool documents = true,
     bool voices = true,
     bool audios = true,
   }) async {
+    if (!demo && handle > 0) {
+      final fileTypes = <Map<String, String>>[
+        if (videos) ...const [
+          {'@type': 'fileTypeVideo'},
+          {'@type': 'fileTypeVideoNote'},
+          {'@type': 'fileTypeAnimation'},
+        ],
+        if (documents) const {'@type': 'fileTypeDocument'},
+        if (voices) const {'@type': 'fileTypeVoiceNote'},
+        if (audios) const {'@type': 'fileTypeAudio'},
+      ];
+      if (fileTypes.isNotEmpty) {
+        try {
+          final res = await invokeChecked(
+            'optimizeStorage',
+            {
+              'size': 0,
+              'ttl': 0,
+              'count': 0,
+              'immunity_delay': 0,
+              'file_types': fileTypes,
+              'chat_ids': <int>[],
+              'exclude_chat_ids': <int>[],
+              'return_deleted_file_statistics': true,
+              'chat_limit': 100,
+            },
+            const Duration(seconds: 90),
+          );
+          final freed =
+              res['size'] is num ? (res['size'] as num).toInt() : 0;
+          for (final m in allCachedMessages) {
+            if (videos && (m.isVideo || m.videoPath.isNotEmpty)) {
+              _clearLocalMediaState(m, 'video');
+            }
+            if (documents && (m.isDocument || m.docPath.isNotEmpty)) {
+              _clearLocalMediaState(m, 'doc');
+            }
+            if (voices && (m.isVoice || m.voicePath.isNotEmpty)) {
+              _clearLocalMediaState(m, 'voice');
+            }
+            if (audios && (m.isAudio || m.audioPath.isNotEmpty)) {
+              _clearLocalMediaState(m, 'audio');
+            }
+          }
+          notifyListeners();
+          return freed;
+        } catch (_) {}
+      }
+    }
     var freed = 0;
     for (final m in allCachedMessages) {
       if (videos && (m.isVideo || m.videoPath.isNotEmpty)) {

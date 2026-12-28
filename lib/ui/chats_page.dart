@@ -529,6 +529,7 @@ class _ChatsPageState extends State<ChatsPage> {
       color: scheme.surfaceContainerHigh,
       surfaceTintColor: Colors.transparent,
       elevation: 8,
+      popUpAnimationStyle: AnimationStyle.noAnimation,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       constraints: const BoxConstraints(
         minWidth: menuWidth,
