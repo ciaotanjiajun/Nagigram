@@ -21,6 +21,8 @@ class _LoginPageState extends State<LoginPage> {
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _emailCodeCtrl;
+  late final TextEditingController _firstCtrl;
+  late final TextEditingController _lastCtrl;
 
   bool _busy = false;
   String? _formError;
@@ -40,6 +42,8 @@ class _LoginPageState extends State<LoginPage> {
     _passwordCtrl = TextEditingController();
     _emailCtrl = TextEditingController();
     _emailCodeCtrl = TextEditingController();
+    _firstCtrl = TextEditingController();
+    _lastCtrl = TextEditingController();
   }
 
   @override
@@ -49,6 +53,8 @@ class _LoginPageState extends State<LoginPage> {
     _passwordCtrl.dispose();
     _emailCtrl.dispose();
     _emailCodeCtrl.dispose();
+    _firstCtrl.dispose();
+    _lastCtrl.dispose();
     super.dispose();
   }
 
@@ -61,6 +67,7 @@ class _LoginPageState extends State<LoginPage> {
     }
     if (acc.authState == 'wait_code') return 'code';
     if (acc.authState == 'wait_password') return 'password';
+    if (acc.authState == 'wait_registration') return 'registration';
     if (acc.qrMode) return _phoneChosen ? 'phone' : 'qr';
     switch (acc.authState) {
       case 'wait_phone':
@@ -72,7 +79,6 @@ class _LoginPageState extends State<LoginPage> {
       case 'closing':
         return 'closed';
       case 'wait_other':
-      case 'wait_registration':
         return 'unsupported';
       default:
         return 'loading';
@@ -157,6 +163,17 @@ class _LoginPageState extends State<LoginPage> {
     final acc = widget.state.account;
     if (acc == null) return;
     await _run(() => acc.checkEmailCode(code));
+  }
+
+  Future<void> _submitRegistration() async {
+    final first = _firstCtrl.text.trim();
+    if (first.isEmpty) {
+      setState(() => _formError = '请输入名字');
+      return;
+    }
+    final acc = widget.state.account;
+    if (acc == null) return;
+    await _run(() => acc.registerUser(first, _lastCtrl.text.trim()));
   }
 
   Future<void> _switchToQr() async {
@@ -429,6 +446,46 @@ class _LoginPageState extends State<LoginPage> {
           ),
         ];
 
+      case 'registration':
+        return [
+          title('注册 Telegram 账号'),
+          desc('该手机号尚未注册 Telegram。填写姓名即可完成注册，稍后可在设置中修改资料。'),
+          TextField(
+            controller: _firstCtrl,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              labelText: '名字',
+              hintText: '请输入名字',
+              prefixIcon: Icon(Icons.badge_outlined),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _lastCtrl,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: '姓氏 · 可选',
+              hintText: '请输入姓氏',
+              prefixIcon: Icon(Icons.badge_outlined),
+            ),
+            onSubmitted: (_) => _submitRegistration(),
+          ),
+          if (errText != null) errorBox(errText),
+          const SizedBox(height: 20),
+          busyButton('完成注册', _submitRegistration),
+          const SizedBox(height: 6),
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () {
+                    _phoneChosen = true;
+                    state.restartAccount();
+                  },
+            child: const Text('返回手机号登录'),
+          ),
+        ];
+
       case 'email_code':
         final pattern = acc?.emailPattern ?? '';
         final length = acc?.emailCodeLength ?? 0;
@@ -555,9 +612,7 @@ class _LoginPageState extends State<LoginPage> {
         ];
 
       case 'unsupported':
-        final text = acc?.authState == 'wait_registration'
-            ? '该手机号尚未注册 Telegram，当前 MVP 不提供注册流程。'
-            : '该账号需要在已登录设备上确认登录，当前 MVP 暂不支持其他设备确认。';
+        const text = '该账号需要在已登录设备上确认登录，当前暂不支持其他设备确认。';
         return [
           title('需要额外验证'),
           desc(text),
@@ -577,7 +632,7 @@ class _LoginPageState extends State<LoginPage> {
           else
             title('正在连接 Telegram…'),
           if (acc?.authState == 'error') ...[
-            desc('Rust 核心或 TDLib 未能启动。'),
+            desc('本地核心未能启动，请重试。'),
             if (errText != null) errorBox(errText),
             const SizedBox(height: 20),
             busyButton('重试', () => state.restartAccount()),
@@ -591,7 +646,7 @@ class _LoginPageState extends State<LoginPage> {
             const SizedBox(height: 12),
             Center(
               child: Text(
-                '正在启动 TDLib 并读取本地会话…',
+                '正在启动本地核心并读取会话…',
                 style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
               ),
             ),

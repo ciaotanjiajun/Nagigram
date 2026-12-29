@@ -315,7 +315,7 @@ class TdAccount extends ChangeNotifier {
     final rc = _core.accountSend(handle, jsonEncode(payload));
     if (rc != 0) {
       _pending.remove(extra);
-      return Future.error(TgApiException(rc, 'TDLib 请求发送失败 · 错误码 $rc'));
+      return Future.error(TgApiException(rc, '本地核心请求发送失败 · 错误码 $rc'));
     }
     return completer.future.timeout(
       timeout ?? const Duration(seconds: 30),
@@ -369,7 +369,7 @@ class TdAccount extends ChangeNotifier {
     if (raw.contains('API_ID_PUBLISHED_FLOOD')) {
       return '当前内置线路繁忙，请稍后重试或更新到最新版本';
     }
-    return raw.isEmpty ? 'TDLib 错误 · $code' : raw;
+    return raw.isEmpty ? '本地核心错误 · $code' : raw;
   }
 
   void _handleUpdate(String type, Map<String, dynamic> d) {
@@ -855,8 +855,16 @@ class TdAccount extends ChangeNotifier {
     });
   }
 
-  Future<void> checkCode(String code) async {
-    await invokeChecked('checkAuthenticationCode', {'code': code});
+  Future<void> checkCode(String code) async {
+    await invokeChecked('checkAuthenticationCode', {'code': code});
+  }
+  Future<void> registerUser(String firstName, String lastName) async {
+    final f = firstName.trim();
+    if (f.isEmpty) throw Exception('请输入名字');
+    await invokeChecked('registerUser', {
+      'first_name': f,
+      'last_name': lastName.trim(),
+    }, const Duration(seconds: 30));
   }
 
   Future<void> resendCode() async {
@@ -5267,7 +5275,7 @@ class TdAccount extends ChangeNotifier {
           chatId: 1,
           isOutgoing: true,
           date: now - 3500,
-          text: '刚刚把骨架搭好，正在接 TDLib。',
+          text: '刚刚把骨架搭好，正在接入自研协议层。',
         ),
         TgMessage(
           id: 103,
@@ -5433,7 +5441,7 @@ class TdAccount extends ChangeNotifier {
           chatId: 2,
           isOutgoing: false,
           date: now - 7200,
-          text: '欢迎加入 Flutter 中文社区，本周六有线上分享：TDLib 从 0 到 1。',
+          text: '欢迎加入 Flutter 中文社区，本周六有线上分享：自研 MTProto 协议从 0 到 1。',
         ),
         TgMessage(
           id: 202,

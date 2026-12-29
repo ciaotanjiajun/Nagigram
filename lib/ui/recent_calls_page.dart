@@ -233,7 +233,7 @@ class _RecentCallsPageState extends State<RecentCallsPage> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '通过 TDLib 通话协议同步语音与视频通话记录',
+                            '通过自研 MTProto 通话协议同步语音与视频通话记录',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: scheme.onPrimaryContainer.withValues(

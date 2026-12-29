@@ -356,7 +356,7 @@ class DirectConnectController extends ChangeNotifier {
     _results = [];
     _steps = [
       DirectStep('获取 MTProxy 节点列表')..state = 'run',
-      DirectStep('TDLib testProxy 实测连通性'),
+      DirectStep('本地核心 testProxy 实测连通性'),
       DirectStep('应用到账号'),
     ];
     _steps[0].detail = '正在获取…';

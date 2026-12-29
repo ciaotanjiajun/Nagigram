@@ -770,7 +770,8 @@ impl NativeAccount {
             "getUserPrivacySettingRules" => self.get_privacy_rules(req),
             "setUserPrivacySettingRules" => self.set_privacy_rules(req),
             "searchMessages" => self.search_messages(req),
-            "registerDevice" => Ok(empty_ok()),
+            "registerDevice" => self.register_device(req),
+            "unregisterDevice" => self.unregister_device(req),
             "setDefaultMessageAutoDeleteTime" => self.set_default_auto_delete(req),
             "setProfilePhoto" => self.set_profile_photo(req),
             "addFileToDownloads" => Ok(empty_ok()),
@@ -782,6 +783,8 @@ impl NativeAccount {
             "viewMessages" => self.view_messages(req),
             "getCallbackQueryAnswer" => self.get_callback_answer(req),
             "getActiveSessions" => self.get_active_sessions(),
+            "confirmQrCodeAuthentication" => self.confirm_qr_code(req),
+            "registerUser" => self.register_user(req),
             "getProxies" => self.get_proxies(),
             "addProxy" => self.add_proxy(req),
             "enableProxy" => self.enable_proxy(req),
@@ -938,6 +941,78 @@ impl NativeAccount {
         ]);
         let _ = self.call_auth_with_migrate(&call)?;
         Ok(empty_ok())
+    }
+
+    fn register_user(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let first = req.text_of("first_name").trim().to_string();
+        let last = req.text_of("last_name").trim().to_string();
+        if first.is_empty() {
+            return Err(RpcError::new(400, "请输入名字"));
+        }
+        let phone = self.phone.clone();
+        if phone.is_empty() || self.phone_code_hash.is_empty() {
+            return Err(RpcError::new(400, "缺少手机号或验证码会话，请重新获取验证码"));
+        }
+        self.ensure_fresh_client()?;
+        let call = obj("auth.signUp", vec![
+            ("phone_number", string(phone)),
+            ("phone_code_hash", string(self.phone_code_hash.clone())),
+            ("first_name", string(first)),
+            ("last_name", string(last)),
+        ]);
+        let res = self.call_auth_with_migrate(&call)?;
+        match schema().ctor_name(res.ctor).unwrap_or("") {
+            "auth.authorization" => {
+                self.finish_auth(&res)?;
+                Ok(empty_ok())
+            }
+            "auth.authorizationSignUpRequired" => Err(RpcError::new(400, "该手机号仍需注册确认")),
+            other => Err(RpcError::new(400, format!("注册返回异常：{other}"))),
+        }
+    }
+
+    fn confirm_qr_code(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let link = req.text_of("link");
+        let token = Self::qr_token_from_link(&link)
+            .ok_or_else(|| RpcError::new(400, "无法从链接中解析登录令牌"))?;
+        if token.is_empty() {
+            return Err(RpcError::new(400, "登录令牌为空"));
+        }
+        self.ensure_fresh_client()?;
+        let call = obj("auth.acceptLoginToken", vec![("token", bytes(token))]);
+        let res = self.client.as_mut().unwrap().call(&call)?;
+        match schema().ctor_name(res.ctor).unwrap_or("") {
+            "auth.authorization" => Ok(empty_ok()),
+            "auth.authorizationSignUpRequired" => Err(RpcError::new(400, "该登录令牌尚未注册 Telegram 账号")),
+            other => Err(RpcError::new(400, format!("确认登录令牌返回异常：{other}"))),
+        }
+    }
+
+    fn qr_token_from_link(link: &str) -> Option<Vec<u8>> {
+        let (_, query) = link.split_once('?')?;
+        let query = query.split('#').next().unwrap_or(query);
+        for kv in query.split('&') {
+            if let Some(raw) = kv.strip_prefix("token=") {
+                let mut out = Vec::with_capacity(raw.len());
+                let bytes = raw.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'%' && i + 2 < bytes.len() {
+                        let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+                        if let Ok(v) = u8::from_str_radix(hex, 16) {
+                            out.push(v);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+                let decoded = base64_decode(&String::from_utf8_lossy(&out));
+                if !decoded.is_empty() { return Some(decoded); }
+            }
+        }
+        None
     }
 
     fn request_qr(&mut self, _req: &Json) -> Result<Json, RpcError> {
@@ -1434,6 +1509,50 @@ impl NativeAccount {
             ("show_alert", res.get_bool("alert").into()),
             ("url", res.get_str("url").into()),
         ]))
+    }
+
+    fn build_push_token_call(&self, dev: &Json) -> Result<TlObject, RpcError> {
+        let typ = dev.text_of("@type");
+        let token = dev.text_of("token");
+        if token.is_empty() {
+            return Err(RpcError::new(400, "缺少推送 Token"));
+        }
+        let token_type = match typ.as_str() {
+            "deviceTokenFirebaseCloudMessaging" => 2,
+            "deviceTokenApplePush" | "deviceTokenApplePushVoIP" => 1,
+            _ => 2,
+        };
+        if self.client.is_none() {
+            return Err(RpcError::new(400, "尚未连接 Telegram"));
+        }
+        Ok(obj("account.registerDevice", vec![
+            ("token_type", int(token_type)),
+            ("token", string(token)),
+            ("app_sandbox", bool_val(false)),
+            ("secret", bytes(Vec::new())),
+            ("other_uids", vec(Vec::<TlValue>::new())),
+        ]))
+    }
+
+    fn register_device(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let dev = req.get("device_token").ok_or_else(|| RpcError::new(400, "缺少 device_token"))?;
+        let call = self.build_push_token_call(dev)?;
+        self.call(call)?;
+        Ok(empty_ok())
+    }
+
+    fn unregister_device(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let dev = req.get("device_token").ok_or_else(|| RpcError::new(400, "缺少 device_token"))?;
+        let token = dev.text_of("token");
+        let typ = dev.text_of("@type");
+        let token_type = if typ.starts_with("deviceTokenApplePush") { 1 } else { 2 };
+        let call = obj("account.unregisterDevice", vec![
+            ("token_type", int(token_type)),
+            ("token", string(token)),
+            ("other_uids", vec(Vec::<TlValue>::new())),
+        ]);
+        self.call(call)?;
+        Ok(empty_ok())
     }
 
     fn get_active_sessions(&mut self) -> Result<Json, RpcError> {
