@@ -1,4 +1,4 @@
-// Rust 核心自检：加载 telegram_core.dll + tdjson.dll，跑通配置、广告词、账号生命周期。
+// Rust 核心自检：加载 telegram_core 动态库，跑通配置、广告词、账号生命周期。
 // 运行：cd src && dart run tool/core_selftest.dart
 import 'dart:io';
 

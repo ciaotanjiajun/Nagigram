@@ -114,8 +114,8 @@ class _TelegramAppState extends State<TelegramApp> {
                   const SizedBox(height: 8),
                   Text(
                     Platform.isWindows
-                        ? '请确认 telegram_core.dll 与 tdjson.dll 等依赖位于程序目录。'
-                        : '请确认 libtelegram_core.so 与 libtdjson.so 等依赖位于程序 lib 目录。',
+                        ? '请确认 telegram_core.dll 位于程序目录。'
+                        : '请确认 libtelegram_core.so 位于程序 lib 目录。',
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontSize: 12.5, color: Colors.black54),
                   ),

@@ -820,7 +820,7 @@ impl NativeAccount {
             "searchCallMessages" => self.search_call_messages(req),
             "searchPublicMessagesByTag" => self.search_public_tag(req),
             "getInactiveSessionTtl" => self.get_active_sessions(),
-            _ => Err(RpcError::new(404, &format!("当前 TDLib 兼容层尚未实现方法：{typ}"))),
+            _ => Err(RpcError::new(404, &format!("当前自研协议层尚未实现方法：{typ}"))),
         }
     }
 

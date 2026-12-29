@@ -2,7 +2,7 @@
 name = "telegram_core"
 version = "0.1.0"
 edition = "2021"
-description = "Rust core for the Rust + Flutter third-party Telegram client (tdjson host + adblock + config)"
+description = "Rust core for the Rust + Flutter third-party Telegram client (native MTProto + config)"
 
 [lib]
 crate-type = ["cdylib"]

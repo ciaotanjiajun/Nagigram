@@ -1,9 +1,9 @@
 //! telegram_core — Rust 核心（零第三方 crate 依赖）
 //!
 //! 职责：
-//! 1. 动态加载 tdjson.dll（TDLib 1.8.72），托管账号生命周期：
-//!    `tg_account_create` 建 TDLib client + 收事件线程 → `tg_poll_events` 批量交给 Dart；
-//!    Dart 用 `tg_account_send` 发送任意 TDLib JSON 请求（`@extra` 关联响应）。
+//! 1. 内置自研 Rust MTProto 2.0 协议层并托管账号生命周期：
+//!    `tg_account_create` 建账号会话 + 收事件线程 → `tg_poll_events` 批量交给 Dart；
+//!    Dart 用 `tg_account_send` 发送 JSON 请求（`@extra` 关联响应）。
 //! 2. 本地配置持久化（%LOCALAPPDATA%\Telegram\config.kv，键值 + 百分号转义）。
 //! 3. 广告词过滤（`tg_adblock_check`：大小写不敏感子串匹配）。
 //! 4. 轻量日志（logs\app.log）。

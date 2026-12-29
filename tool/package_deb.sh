@@ -27,15 +27,16 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE/opt/nagigram" "$STAGE/usr/bin" "$STAGE/usr/shar
 # 1) 用当前源码图标覆盖 bundle 资源，禁止复用旧缓存图标
 mkdir -p "$BUNDLE/data/flutter_assets/assets"
 cp -f assets/app_icon.png "$BUNDLE/data/flutter_assets/assets/app_icon.png"
-# 2) 原生库：Rust 核心 + TDLib（1.8.72）
+# 2) 原生库：仅自研 Rust MTProto 核心，不再打包 TDLib
 mkdir -p "$BUNDLE/lib"
 if [ -f rust/target/x86_64-unknown-linux-gnu/release/libtelegram_core.so ]; then
   cp -f rust/target/x86_64-unknown-linux-gnu/release/libtelegram_core.so "$BUNDLE/lib/libtelegram_core.so"
 fi
-if [ -f "$BUNDLE/lib/libtelegram_core.so" ] && [ -f "$BUNDLE/lib/libtdjson.so" ]; then :; else
-  echo "缺少原生库：请先把 libtelegram_core.so 与 libtdjson.so 放到 $BUNDLE/lib/" >&2; exit 1
+rm -f "$BUNDLE/lib/libtdjson.so"
+if [ -f "$BUNDLE/lib/libtelegram_core.so" ]; then :; else
+  echo "缺少原生库：请先把 libtelegram_core.so 放到 $BUNDLE/lib/" >&2; exit 1
 fi
-chmod 755 "$BUNDLE/nagigram" "$BUNDLE/lib/libtelegram_core.so" "$BUNDLE/lib/libtdjson.so"
+chmod 755 "$BUNDLE/nagigram" "$BUNDLE/lib/libtelegram_core.so"
 
 cp -a "$BUNDLE/." "$STAGE/opt/nagigram/"
 ln -s /opt/nagigram/nagigram "$STAGE/usr/bin/nagigram"
@@ -149,14 +150,14 @@ for p in targets:
     if top2 != [BG, FG]:
         raise SystemExit(f'{p} 主导颜色不是 #EADDFF + #625B71：top2={top2}')
     print(f'ICON CHECK PASS {p}: size={im.size} bg={bg}/{total} plane={fg}/{total}')
-for need in ['opt/nagigram/nagigram', 'opt/nagigram/lib/libtelegram_core.so', 'opt/nagigram/lib/libtdjson.so',
+for need in ['opt/nagigram/nagigram', 'opt/nagigram/lib/libtelegram_core.so',
              'opt/nagigram/data/flutter_assets/assets/app_icon.png']:
     fp = os.path.join(root, need)
     if not os.path.isfile(fp):
         raise SystemExit(f'缺少文件：{need}')
 if not os.path.islink(os.path.join(root, 'usr/bin/nagigram')):
     raise SystemExit('缺少 /usr/bin/nagigram 符号链接')
-for need in ['opt/nagigram/nagigram', 'opt/nagigram/lib/libtelegram_core.so', 'opt/nagigram/lib/libtdjson.so']:
+for need in ['opt/nagigram/nagigram', 'opt/nagigram/lib/libtelegram_core.so']:
     fp = os.path.join(root, need)
     if not os.access(fp, os.X_OK):
         raise SystemExit(f'缺少可执行权限：{need}')
