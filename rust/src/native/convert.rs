@@ -370,7 +370,7 @@ fn reply_markup_td(rm: &TlObject) -> Option<Json> {
     ]))
 }
 
-fn doc_filename(doc: &TlObject) -> String {
+pub fn doc_filename(doc: &TlObject) -> String {
     if let Some(attrs) = doc.get_vec("attributes") {
         for a in attrs {
             if let TlValue::Object(o) = a {
