@@ -178,6 +178,10 @@ impl EncryptedSession {
         key_id_of(&self.auth_key)
     }
 
+    pub fn key_bytes(&self) -> [u8; 256] {
+        self.auth_key
+    }
+
     pub fn next_msg_id(&mut self) -> i64 {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

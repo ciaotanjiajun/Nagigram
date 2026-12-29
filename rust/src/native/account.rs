@@ -1,0 +1,1480 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::json::{parse_json, Json};
+use crate::mtproto::rpc::{
+    input_channel, input_peer_channel, input_peer_chat, input_peer_empty, input_peer_user, input_user, input_user_self,
+    ClientIdentity, MtClient, RpcError, SavedAuth,
+};
+use crate::mtproto::schema::{bool_val, bytes, int, long, obj, object, schema, string, vec, TlObject, TlValue};
+use crate::native::convert::*;
+
+const LIST_MAIN: i32 = 0;
+const LIST_ARCHIVE: i32 = 1;
+
+#[derive(Clone)]
+pub struct UserRec {
+    pub id: i64,
+    pub access_hash: i64,
+    pub raw: TlObject,
+}
+
+#[derive(Clone)]
+pub struct ChatRec {
+    pub id: i64,
+    pub kind: i32, // 0 private, 1 basic group, 2 supergroup/channel
+    pub inner_id: i64,
+    pub access_hash: i64,
+    pub title: String,
+    pub raw: TlObject,
+    pub pinned: bool,
+    pub unread: i32,
+    pub marked_unread: bool,
+    pub archived: bool,
+    pub order: i64,
+    pub last_message: Option<Json>,
+    pub last_date: i32,
+    pub last_message_id: i32,
+    pub is_channel: bool,
+    pub muted_until: i32,
+}
+
+pub struct QrState {
+    pub token: Vec<u8>,
+    pub expires: i32,
+}
+
+pub struct NativeAccount {
+    pub handle: i64,
+    pub api_id: i32,
+    pub api_hash: String,
+    pub account_dir: PathBuf,
+    pub identity: ClientIdentity,
+    pub client: Option<MtClient>,
+    pub auth_state: String,
+    pub phone: String,
+    pub phone_code_hash: String,
+    pub code_info: Option<Json>,
+    pub qr: Option<QrState>,
+    pub me_id: i64,
+    pub users: HashMap<i64, UserRec>,
+    pub chats: HashMap<i64, ChatRec>,
+    pub pending_me: Option<TlObject>,
+}
+
+fn now_secs() -> i32 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i32).unwrap_or(0)
+}
+
+fn random_i64() -> i64 {
+    let mut n = [0u8; 8];
+    let _ = fs::File::open("/dev/urandom").and_then(|mut f| {
+        use std::io::Read;
+        f.read_exact(&mut n)
+    });
+    i64::from_le_bytes(n)
+}
+
+fn emit(h: i64, v: Json) {
+    crate::enqueue_event(h, v);
+}
+
+impl NativeAccount {
+    pub fn new(handle: i64, api_id: i32, api_hash: String, data_dir: &str, account_key: &str, identity: ClientIdentity) -> Self {
+        let account_dir = PathBuf::from(data_dir).join("accounts").join(account_key);
+        let _ = fs::create_dir_all(&account_dir);
+        Self {
+            handle,
+            api_id,
+            api_hash,
+            account_dir,
+            identity,
+            client: None,
+            auth_state: String::new(),
+            phone: String::new(),
+            phone_code_hash: String::new(),
+            code_info: None,
+            qr: None,
+            me_id: 0,
+            users: HashMap::new(),
+            chats: HashMap::new(),
+            pending_me: None,
+        }
+    }
+
+    fn auth_path(&self) -> PathBuf {
+        self.account_dir.join("mtproto_auth.bin")
+    }
+
+    fn emit_auth(&mut self, state: &str) {
+        self.auth_state = state.to_string();
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateAuthorizationState".into()),
+            ("authorization_state", Json::obj(vec![("@type", state.into())])),
+        ]));
+    }
+
+    fn emit_conn(&self, state: &str) {
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateConnectionState".into()),
+            ("state", Json::obj(vec![("@type", state.into())])),
+        ]));
+    }
+
+    fn current_saved(&self) -> Option<SavedAuth> {
+        let c = self.client.as_ref()?;
+        Some(SavedAuth {
+            dc_id: c.dc_id,
+            auth_key: self.client.as_ref()?.session.key_bytes(),
+            first_salt: c.session.salt,
+            time_offset: c.session.time_offset,
+        })
+    }
+
+    fn save_session(&self) {
+        if let Some(saved) = self.current_saved() {
+            let _ = saved.save(&self.auth_path());
+        }
+    }
+
+    fn emit_error_update(&self, code: i32, msg: &str) {
+        emit(self.handle, Json::obj(vec![
+            ("@type", "error".into()),
+            ("code", code.into()),
+            ("message", msg.into()),
+        ]));
+    }
+
+    pub fn start(&mut self) {
+        self.emit_conn("connectionStateConnecting");
+        if let Some(saved) = SavedAuth::load(&self.auth_path()) {
+            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, Duration::from_secs(12)) {
+                Ok(client) => {
+                    self.client = Some(client);
+                    self.emit_conn("connectionStateReady");
+                    // 验证 auth key 是否仍有效
+                    let req = obj("users.getUsers", vec![
+                        ("id", vec(vec![object(input_user_self())])),
+                    ]);
+                    let res = self.client.as_mut().unwrap().call_typed(&req, "Vector<User>");
+                    match res {
+                        Ok(TlValue::Vector(items)) => {
+                            if let Some(TlValue::Object(u)) = items.first() {
+                                self.me_id = u.get_i64("id");
+                                self.pending_me = Some(u.clone());
+                                self.emit_auth("authorizationStateReady");
+                                return;
+                            }
+                        }
+                        Err(e) if e.code == 401 || e.code == 420 => {
+                            let _ = fs::remove_file(self.auth_path());
+                            self.client = None;
+                            self.emit_auth("authorizationStateWaitPhoneNumber");
+                            return;
+                        }
+                        Err(e) => {
+                            self.emit_error_update(e.code, &e.message);
+                            self.emit_conn("connectionStateConnecting");
+                            return;
+                        }
+                        _ => {}
+                    }
+                    self.emit_auth("authorizationStateWaitPhoneNumber");
+                }
+                Err(e) => {
+                    self.emit_error_update(-1, &format!("连接 Telegram 失败：{e}"));
+                    self.emit_conn("connectionStateConnecting");
+                }
+            }
+        } else {
+            self.emit_auth("authorizationStateWaitPhoneNumber");
+        }
+    }
+
+    fn ensure_fresh_client(&mut self) -> Result<(), RpcError> {
+        if self.client.is_some() {
+            return Ok(());
+        }
+        match MtClient::connect(2, self.api_id, self.identity.clone(), Duration::from_secs(15)) {
+            Ok((client, _)) => {
+                self.client = Some(client);
+                self.emit_conn("connectionStateReady");
+                Ok(())
+            }
+            Err(e) => Err(RpcError::new(-1, format!("连接 Telegram 失败：{e}"))),
+        }
+    }
+
+    pub fn poll_updates(&mut self) {
+        if self.client.is_none() { return; }
+        let poll_res = self.client.as_mut().unwrap().poll_once(Duration::from_millis(1));
+        if let Err(e) = poll_res {
+            self.emit_error_update(e.code, &e.message);
+        }
+        let updates = match self.client.as_mut() {
+            Some(c) => c.take_pending_updates(),
+            None => Vec::new(),
+        };
+        for raw in updates {
+            self.process_update_bytes(&raw);
+        }
+    }
+
+    fn process_update_bytes(&mut self, raw: &[u8]) {
+        let Ok(u) = crate::mtproto::schema::deserialize_object(raw) else { return };
+        self.process_tl_update(&u);
+    }
+
+    pub fn process_tl_update(&mut self, u: &TlObject) {
+        let name = schema().ctor_name(u.ctor).unwrap_or("");
+        match name {
+            "updateNewMessage" | "updateNewChannelMessage" | "updateEditMessage" | "updateEditChannelMessage" => {
+                if let Some(m) = u.get_obj("message") {
+                    self.ingest_tl_message(m, true);
+                    let jm = message_to_td(m, self.me_id);
+                    let cid = jm.text_of("chat_id").parse::<i64>().unwrap_or(0);
+                    let typ = if name.starts_with("updateEdit") { "updateMessageContent" } else { "updateNewMessage" };
+                    if typ == "updateMessageContent" {
+                        emit(self.handle, Json::obj(vec![
+                            ("@type", "updateMessageContent".into()),
+                            ("chat_id", cid.into()),
+                            ("message_id", jm.get("id").cloned().unwrap_or(Json::Null)),
+                            ("new_content", jm.get("content").cloned().unwrap_or(Json::Null)),
+                        ]));
+                    } else {
+                        emit(self.handle, Json::obj(vec![
+                            ("@type", "updateNewMessage".into()),
+                            ("message", jm),
+                        ]));
+                    }
+                }
+            }
+            "updateMessageID" => {
+                let id = u.get_i32("id");
+                let rid = u.get_i64("random_id");
+                emit(self.handle, Json::obj(vec![
+                    ("@type", "updateMessageSendSucceeded".into()),
+                    ("message", Json::obj(vec![
+                        ("@type", "message".into()),
+                        ("id", id.into()),
+                        ("chat_id", 0.into()),
+                        ("content", Json::obj(vec![("@type", "messageText".into()), ("text", Json::obj(vec![("@type", "formattedText".into()), ("text", "".into()), ("entities", Json::Arr(vec![]))]))])),
+                        ("date", now_secs().into()),
+                    ])),
+                    ("old_message_id", (rid as i32).into()),
+                ]));
+            }
+            "updateDeleteMessages" | "updateDeleteChannelMessages" => {
+                let ids: Vec<Json> = u.get_vec("messages").map(|v| v.iter().filter_map(|x| match x { TlValue::Int(i) => Some((*i).into()), _ => None }).collect()).unwrap_or_default();
+                let cid = if name == "updateDeleteChannelMessages" { -1_000_000_000_000i64 - u.get_i64("channel_id") } else { 0 };
+                emit(self.handle, Json::obj(vec![
+                    ("@type", "updateDeleteMessages".into()),
+                    ("chat_id", cid.into()),
+                    ("message_ids", Json::Arr(ids)),
+                    ("is_permanent", true.into()),
+                    ("from_cache", false.into()),
+                ]));
+            }
+            "updateReadHistoryInbox" | "updateReadHistoryOutbox" | "updateReadChannelInbox" | "updateReadChannelOutbox" => {
+                let cid = if name.contains("Channel") { -1_000_000_000_000i64 - u.get_i64("channel_id") } else { u.get_obj("peer").map(peer_chat_id).unwrap_or(0) };
+                let max_id = u.get_i32("max_id");
+                let inbox = name.contains("Inbox");
+                emit(self.handle, Json::obj(vec![
+                    ("@type", if inbox { "updateChatReadInbox".into() } else { "updateChatReadOutbox".into() }),
+                    ("chat_id", cid.into()),
+                    (if inbox { "last_read_inbox_message_id" } else { "last_read_outbox_message_id" }, max_id.into()),
+                    ("unread_count", 0.into()),
+                ]));
+            }
+            "updateUser" => {
+                if let Some(user) = u.get_obj("user") {
+                    if let Some(td) = self.ingest_user(user) {
+                        emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                    }
+                }
+            }
+            "updateChannelTooLong" | "updateNewChannel" => {}
+            "updateChannel" => {
+                if let Some(ch) = u.get_obj("channel") {
+                    self.ingest_channel(ch, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ingest_user(&mut self, user: &TlObject) -> Option<Json> {
+        let id = user.get_i64("id");
+        if id == 0 { return None; }
+        let access = user.get_i64("access_hash");
+        let td = user_to_td(user, self.me_id);
+        if id == self.me_id {
+            self.pending_me = Some(user.clone());
+        }
+        self.users.insert(id, UserRec { id, access_hash: access, raw: user.clone() });
+        Some(td)
+    }
+
+    fn ingest_channel(&mut self, ch: &TlObject, pos: Option<(i32, bool)>) -> Option<ChatRec> {
+        let cid = ch.get_i64("id");
+        let chat_id = -1_000_000_000_000i64 - cid;
+        let is_channel = ch.get_bool("broadcast");
+        let title = ch.get_str("title");
+        let access = ch.get_i64("access_hash");
+        let old = self.chats.get(&chat_id).cloned();
+        let rec = ChatRec {
+            id: chat_id,
+            kind: 2,
+            inner_id: cid,
+            access_hash: access,
+            title,
+            raw: ch.clone(),
+            pinned: pos.map(|p| p.1).unwrap_or(old.as_ref().map(|c| c.pinned).unwrap_or(false)),
+            unread: old.as_ref().map(|c| c.unread).unwrap_or(0),
+            marked_unread: old.as_ref().map(|c| c.marked_unread).unwrap_or(false),
+            archived: old.as_ref().map(|c| c.archived).unwrap_or(false),
+            order: pos.map(|p| p.0 as i64).unwrap_or(old.as_ref().map(|c| c.order).unwrap_or(0)),
+            last_message: old.as_ref().and_then(|c| c.last_message.clone()),
+            last_date: old.as_ref().map(|c| c.last_date).unwrap_or(0),
+            last_message_id: old.as_ref().map(|c| c.last_message_id).unwrap_or(0),
+            is_channel,
+            muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
+        };
+        self.chats.insert(chat_id, rec.clone());
+        Some(rec)
+    }
+
+    fn ingest_basic_chat(&mut self, ch: &TlObject) -> Option<ChatRec> {
+        let id = ch.get_i64("id");
+        let chat_id = -id;
+        let title = ch.get_str("title");
+        let old = self.chats.get(&chat_id).cloned();
+        let rec = ChatRec {
+            id: chat_id,
+            kind: 1,
+            inner_id: id,
+            access_hash: 0,
+            title,
+            raw: ch.clone(),
+            pinned: old.as_ref().map(|c| c.pinned).unwrap_or(false),
+            unread: old.as_ref().map(|c| c.unread).unwrap_or(0),
+            marked_unread: old.as_ref().map(|c| c.marked_unread).unwrap_or(false),
+            archived: old.as_ref().map(|c| c.archived).unwrap_or(false),
+            order: old.as_ref().map(|c| c.order).unwrap_or(0),
+            last_message: old.as_ref().and_then(|c| c.last_message.clone()),
+            last_date: old.as_ref().map(|c| c.last_date).unwrap_or(0),
+            last_message_id: old.as_ref().map(|c| c.last_message_id).unwrap_or(0),
+            is_channel: false,
+            muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
+        };
+        self.chats.insert(chat_id, rec.clone());
+        Some(rec)
+    }
+
+    fn ingest_tl_message(&mut self, m: &TlObject, emit_chat_update: bool) -> Json {
+        let jm = message_to_td(m, self.me_id);
+        let chat_id = jm.get("chat_id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let msg_id = m.get_i32("id");
+        let date = m.get_i32("date");
+        if let Some(rec) = self.chats.get_mut(&chat_id) {
+            if msg_id >= rec.last_message_id {
+                rec.last_message_id = msg_id;
+                rec.last_date = date;
+                rec.last_message = Some(jm.clone());
+                if emit_chat_update {
+                    emit(self.handle, Json::obj(vec![
+                        ("@type", "updateChatLastMessage".into()),
+                        ("chat_id", chat_id.into()),
+                        ("last_message", jm.clone()),
+                        ("positions", Json::Arr(vec![chat_position(LIST_MAIN, rec.order, rec.pinned)])),
+                    ]));
+                }
+            }
+        }
+        jm
+    }
+
+    fn chat_json(&self, rec: &ChatRec) -> Json {
+        let photo = match rec.kind {
+            2 => photo_profile_td(rec.raw.get_obj("photo")),
+            1 => photo_profile_td(rec.raw.get_obj("photo")),
+            _ => Json::Null,
+        };
+        let typ = match rec.kind {
+            2 => Json::obj(vec![
+                ("@type", "chatTypeSupergroup".into()),
+                ("supergroup_id", rec.inner_id.into()),
+                ("is_channel", rec.is_channel.into()),
+            ]),
+            1 => Json::obj(vec![
+                ("@type", "chatTypeBasicGroup".into()),
+                ("basic_group_id", rec.inner_id.into()),
+            ]),
+            _ => Json::obj(vec![
+                ("@type", "chatTypePrivate".into()),
+                ("user_id", rec.id.into()),
+            ]),
+        };
+        let mut positions = vec![chat_position(LIST_MAIN, if rec.archived { 0 } else { rec.order }, rec.pinned)];
+        if rec.archived {
+            positions.push(chat_position(LIST_ARCHIVE, rec.order, rec.pinned));
+        }
+        let mute_for = if rec.muted_until > 0 { (rec.muted_until - now_secs()).max(0) } else { 0 };
+        Json::obj(vec![
+            ("@type", "chat".into()),
+            ("id", rec.id.into()),
+            ("title", rec.title.clone().into()),
+            ("type", typ),
+            ("photo", photo),
+            ("positions", Json::Arr(positions)),
+            ("last_message", rec.last_message.clone().unwrap_or(Json::Null)),
+            ("unread_count", rec.unread.into()),
+            ("unread_mention_count", 0.into()),
+            ("unread_reaction_count", 0.into()),
+            ("last_read_inbox_message_id", rec.last_message_id.into()),
+            ("last_read_outbox_message_id", rec.last_message_id.into()),
+            ("unread_emoji_reactions", Json::Arr(vec![])),
+            ("notification_settings", Json::obj(vec![
+                ("@type", "chatNotificationSettings".into()),
+                ("use_default_mute_for", false.into()),
+                ("mute_for", mute_for.into()),
+                ("use_default_sound", false.into()),
+                ("sound_id", 0.into()),
+                ("use_default_show_preview", false.into()),
+                ("show_preview", true.into()),
+                ("use_default_disable_pinned_message_notifications", true.into()),
+                ("disable_pinned_message_notifications", false.into()),
+                ("use_default_disable_mention_notifications", true.into()),
+                ("disable_mention_notifications", false.into()),
+            ])),
+            ("is_marked_as_unread", rec.marked_unread.into()),
+            ("is_pinned", rec.pinned.into()),
+            ("has_scheduled_messages", false.into()),
+            ("can_be_deleted_only_for_self", true.into()),
+            ("can_be_deleted_for_all_users", Json::from(rec.kind != 0)),
+            ("can_be_reported", true.into()),
+            ("default_disable_notification", false.into()),
+            ("message_sender_id", Json::Null),
+            ("block_list", Json::Null),
+            ("has_protected_content", false.into()),
+            ("is_translatable", true.into()),
+            ("view_as_topics", false.into()),
+            ("has_aggressive_anti_spam_enabled", false.into()),
+            ("has_hidden_members", false.into()),
+            ("available_reactions", Json::Null),
+            ("background_custom_emoji_id", "0".into()),
+            ("profile_accent_color_id", (-1i64).into()),
+            ("profile_background_custom_emoji_id", "0".into()),
+            ("accent_color_id", (-1i64).into()),
+        ])
+    }
+
+    fn send_chat_update(&self, rec: &ChatRec) {
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateNewChat".into()),
+            ("chat", self.chat_json(rec)),
+        ]));
+    }
+
+    fn peer_for_chat(&self, chat_id: i64) -> Option<TlObject> {
+        if chat_id > 0 {
+            let rec = self.users.get(&chat_id)?;
+            return Some(input_peer_user(rec.id, rec.access_hash));
+        }
+        let rec = self.chats.get(&chat_id)?;
+        if rec.kind == 2 {
+            Some(input_peer_channel(rec.inner_id, rec.access_hash))
+        } else {
+            Some(input_peer_chat(rec.inner_id))
+        }
+    }
+
+    fn tl_input_peer(&self, chat_id: i64) -> Option<TlObject> {
+        self.peer_for_chat(chat_id)
+    }
+
+    fn handle_common_result(&mut self, res: &TlObject) {
+        if let Some(users) = res.get_vec("users") {
+            for v in users {
+                if let TlValue::Object(u) = v {
+                    if let Some(td) = self.ingest_user(u) {
+                        emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                    }
+                }
+            }
+        }
+        if let Some(chats) = res.get_vec("chats") {
+            for v in chats {
+                if let TlValue::Object(c) = v {
+                    let cname = schema().ctor_name(c.ctor).unwrap_or("");
+                    let rec = match cname {
+                        "channel" | "channelForbidden" => self.ingest_channel(c, None),
+                        "chat" | "chatForbidden" => self.ingest_basic_chat(c),
+                        _ => None,
+                    };
+                    if let Some(r) = rec {
+                        self.send_chat_update(&r);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn chat_position(list: i32, order: i64, pinned: bool) -> Json {
+    Json::obj(vec![
+        ("@type", "chatPosition".into()),
+        ("list", Json::obj(vec![("@type", if list == LIST_ARCHIVE { "chatListArchive" } else { "chatListMain" }.into())])),
+        ("order", order.max(0).into()),
+        ("is_pinned", pinned.into()),
+        ("source", Json::Null),
+    ])
+}
+
+impl NativeAccount {
+    pub fn run_worker_with_stop(mut self, rx: Receiver<String>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.start();
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) { break; }
+            self.poll_updates();
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(line) => {
+                    let resp = self.handle_line(&line);
+                    self.emit_response(resp);
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn emit_response(&self, v: Json) {
+        emit(self.handle, v);
+    }
+
+    fn handle_line(&mut self, line: &str) -> Json {
+        let req = match parse_json(line) {
+            Ok(j) => j,
+            Err(e) => return err_json(None, 400, &format!("请求格式错误：{e}")),
+        };
+        let extra = req.get("@extra").cloned();
+        let typ = req.text_of("@type");
+        let result = self.dispatch(&typ, &req);
+        let mut out = match result {
+            Ok(v) => v,
+            Err(e) => err_json(extra.clone(), e.code, &e.message),
+        };
+        if let Some(ex) = extra {
+            out.set("@extra", ex);
+        }
+        out
+    }
+
+    fn dispatch(&mut self, typ: &str, req: &Json) -> Result<Json, RpcError> {
+        match typ {
+            "setAuthenticationPhoneNumber" => self.auth_send_code(req),
+            "checkAuthenticationCode" => self.auth_check_code(req),
+            "resendAuthenticationCode" => self.auth_resend_code(req),
+            "getMe" => self.get_me(),
+            "loadChats" => self.load_chats(req),
+            "getChat" => self.get_chat(req),
+            "createPrivateChat" => self.create_private_chat(req),
+            "getUser" => self.get_user(req),
+            "getUserFullInfo" => self.get_user(req),
+            "getContacts" => self.get_contacts(),
+            "getChatHistory" => self.get_chat_history(req),
+            "sendMessage" => self.send_message(req),
+            "viewMessages" => self.view_messages(req),
+            "getCallbackQueryAnswer" => self.get_callback_answer(req),
+            "getActiveSessions" => self.get_active_sessions(),
+            "setInactiveSessionTtl" => self.set_inactive_session_ttl(req),
+            "terminateSession" => self.terminate_session(req),
+            "terminateAllOtherSessions" => self.terminate_all_other_sessions(),
+            "logOut" => self.log_out(),
+            "setName" => self.set_name(req),
+            "setBio" => self.set_bio(req),
+            "editMessageText" => self.edit_message_text(req),
+            "deleteMessages" => self.delete_messages(req),
+            "pinChatMessage" => self.pin_message(req, true),
+            "unpinChatMessage" => self.pin_message(req, false),
+            "getDefaultMessageAutoDeleteTime" => Ok(Json::obj(vec![("@type", "messageAutoDeleteTime".into()), ("time", 0.into())])),
+            "toggleChatIsMarkedAsUnread" => self.toggle_unread(req),
+            "toggleChatIsPinned" => self.toggle_pin_chat(req),
+            "leaveChat" => self.leave_chat(req),
+            "checkChatInviteLink" => self.check_invite(req),
+            "joinChatByInviteLink" => self.join_invite(req),
+            "createChatInviteLink" => self.create_invite(req),
+            "addChatMember" => self.add_chat_member(req),
+            "deleteChatHistory" => self.delete_chat_history(req),
+            "forwardMessages" => self.forward_messages(req),
+            "searchChatMessages" => self.search_chat_messages(req),
+            "getSupergroupMembers" => self.get_supergroup_members(req),
+            "getBasicGroupFullInfo" | "getSupergroupFullInfo" => self.get_group_full_info(req),
+            "searchPublicChat" => self.search_public_chat(req),
+            "requestQrCodeAuthentication" => self.request_qr(req),
+            "setChatTitle" => self.set_chat_title(req),
+            "setChatDescription" => self.set_chat_description(req),
+            "setChatNotificationSettings" => self.set_chat_mute(req),
+            "optimizeStorage" | "getStorageStatistics" => Ok(self.storage_stats()),
+            "searchCallMessages" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
+            "searchMessages" | "searchPublicMessagesByTag" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
+            "getInactiveSessionTtl" => self.get_active_sessions(),
+            _ => Err(RpcError::new(404, &format!("当前 TDLib 兼容层尚未实现方法：{typ}"))),
+        }
+    }
+
+    fn auth_send_code(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let phone = req.text_of("phone_number");
+        self.phone = phone.clone();
+        self.ensure_fresh_client()?;
+        let settings = obj("codeSettings", vec![]);
+        let call = obj("auth.sendCode", vec![
+            ("phone_number", string(phone)),
+            ("api_id", int(self.api_id)),
+            ("api_hash", string(self.api_hash.clone())),
+            ("settings", object(settings)),
+        ]);
+        let res = self.client.as_mut().unwrap().call(&call)?;
+        let name = schema().ctor_name(res.ctor).unwrap_or("");
+        match name {
+            "auth.sentCode" => {
+                let typ = res.get_obj("type");
+                let mut info = Json::obj(vec![("@type", "authenticationCodeInfo".into()), ("phone_number", res.get_str("phone_number").into())]);
+                if let Some(t) = typ {
+                    match schema().ctor_name(t.ctor).unwrap_or("") {
+                        "auth.sentCodeTypeApp" => {
+                            info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeTelegramMessage".into()), ("length", t.get_i32("length").into())]));
+                        }
+                        "auth.sentCodeTypeCall" => {
+                            let length = t.get_i32("length");
+                            info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeCall".into()), ("length", length.into())]));
+                        }
+                        "auth.sentCodeTypeFlashCall" => {
+                            let pat = t.get_str("pattern");
+                            info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeFlashCall".into()), ("pattern", pat.into())]));
+                        }
+                        "auth.sentCodeTypeSms" | "auth.sentCodeTypeFragmentSms" => {
+                            let length = t.get_i32("length");
+                            info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeSms".into()), ("length", length.into())]));
+                        }
+                        "auth.sentCodeTypeEmailCode" => {
+                            let pat = t.get_str("email_pattern");
+                            info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeEmail".into()), ("pattern", Json::obj(vec![("@type", "emailAddressAuthenticationCodeInfo".into()), ("email_address_pattern", pat.into()), ("length", t.get_i32("length").into())]))]));
+                        }
+                        _ => {}
+                    }
+                }
+                // sentCode 的 phone_code_hash 是 TL 顶层字段
+                self.phone_code_hash = res.get_str("phone_code_hash");
+                self.code_info = Some(info.clone());
+                self.emit_auth("authorizationStateWaitCode");
+                Ok(Json::obj(vec![("@type", "authenticationCodeInfo".into()), ("phone_number", res.get_str("phone_number").into()), ("type", info.get("type").cloned().unwrap_or(Json::Null)), ("next_type", Json::Null), ("timeout", 60.into())]))
+            }
+            "auth.sentCodeSuccess" => {
+                if let Some(auth) = res.get_obj("authorization") {
+                    self.finish_auth(auth)?;
+                }
+                Ok(empty_ok())
+            }
+            _ => Err(RpcError::new(-1, "未知的 sendCode 响应")),
+        }
+    }
+
+    fn auth_check_code(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let code = req.text_of("code");
+        let phone = req.text_of("phone_number");
+        let phone = if phone.is_empty() { self.phone.clone() } else { phone };
+        self.ensure_fresh_client()?;
+        let call = obj("auth.signIn", vec![
+            ("phone_number", string(phone)),
+            ("phone_code_hash", string(self.phone_code_hash.clone())),
+            ("phone_code", string(code)),
+        ]);
+        let res = match self.client.as_mut().unwrap().call(&call) {
+            Ok(r) => r,
+            Err(e) => return Err(e),
+        };
+        match schema().ctor_name(res.ctor).unwrap_or("") {
+            "auth.authorization" => {
+                if let Some(auth) = res.get_obj("authorization") {
+                    self.finish_auth(auth)?;
+                }
+                Ok(empty_ok())
+            }
+            "auth.authorizationSignUpRequired" => {
+                self.emit_auth("authorizationStateWaitPassword");
+                Ok(empty_ok())
+            }
+            _ => Err(RpcError::new(-1, "未知的 signIn 响应")),
+        }
+    }
+
+    fn finish_auth(&mut self, auth: &TlObject) -> Result<(), RpcError> {
+        if let Some(user) = auth.get_obj("user") {
+            self.me_id = user.get_i64("id");
+            self.pending_me = Some(user.clone());
+        }
+        self.save_session();
+        self.emit_conn("connectionStateReady");
+        self.emit_auth("authorizationStateReady");
+        Ok(())
+    }
+
+    fn auth_resend_code(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let phone = req.text_of("phone_number");
+        let phone = if phone.is_empty() { self.phone.clone() } else { phone };
+        self.ensure_fresh_client()?;
+        let call = obj("auth.resendCode", vec![
+            ("phone_number", string(phone)),
+            ("phone_code_hash", string(self.phone_code_hash.clone())),
+        ]);
+        let _ = self.client.as_mut().unwrap().call(&call)?;
+        Ok(empty_ok())
+    }
+
+    fn request_qr(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        self.ensure_fresh_client()?;
+        let call = obj("auth.exportLoginToken", vec![
+            ("api_id", int(self.api_id)),
+            ("api_hash", string(self.api_hash.clone())),
+            ("except_ids", vec(vec![])),
+        ]);
+        let res = self.client.as_mut().unwrap().call(&call)?;
+        match schema().ctor_name(res.ctor).unwrap_or("") {
+            "auth.loginToken" => {
+                let token = base64_encode(&res.get_bytes("token"));
+                self.qr = Some(QrState { token: res.get_bytes("token"), expires: res.get_i32("expires") });
+                self.emit_auth("authorizationStateWaitOtherDeviceConfirmation");
+                Ok(Json::obj(vec![("@type", "loginUrlInfoOpen".into()), ("url", format!("tg://login?token={token}").into()), ("is_qr_code", true.into())]))
+            }
+            _ => Ok(empty_ok()),
+        }
+    }
+}
+
+pub fn err_json(extra: Option<Json>, code: i32, message: &str) -> Json {
+    let mut v = Json::obj(vec![
+        ("@type", "error".into()),
+        ("code", code.into()),
+        ("message", message.into()),
+    ]);
+    if let Some(e) = extra {
+        v.set("@extra", e);
+    }
+    v
+}
+
+fn j_i64(v: &Json, key: &str) -> i64 {
+    v.get(key).and_then(|x| x.as_i64()).unwrap_or(0)
+}
+fn j_i32(v: &Json, key: &str) -> i32 {
+    j_i64(v, key) as i32
+}
+fn j_arr<'a>(v: &'a Json, key: &str) -> &'a [Json] {
+    v.get(key).and_then(|x| x.as_arr()).unwrap_or(&[])
+}
+
+impl NativeAccount {
+    fn call(&mut self, request: TlObject) -> Result<TlObject, RpcError> {
+        let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
+        let r = c.call(&request)?;
+        Ok(r)
+    }
+
+    fn get_me(&mut self) -> Result<Json, RpcError> {
+        if let Some(u) = self.pending_me.clone() {
+            if self.me_id == 0 { self.me_id = u.get_i64("id"); }
+            let td = user_to_td(&u, self.me_id);
+            self.users.insert(self.me_id, UserRec { id: self.me_id, access_hash: u.get_i64("access_hash"), raw: u });
+            return Ok(td);
+        }
+        let req = obj("users.getUsers", vec![("id", vec(vec![object(input_user_self())]))]);
+        let res = {
+            let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
+            c.call_typed(&req, "Vector<User")?
+        };
+        if let TlValue::Vector(items) = res {
+            if let Some(TlValue::Object(u)) = items.first() {
+                self.me_id = u.get_i64("id");
+                let td = user_to_td(u, self.me_id);
+                self.users.insert(self.me_id, UserRec { id: self.me_id, access_hash: u.get_i64("access_hash"), raw: u.clone() });
+                self.pending_me = Some(u.clone());
+                return Ok(td);
+            }
+        }
+        Err(RpcError::new(404, "未找到当前用户"))
+    }
+
+    pub fn load_chats(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(100).clamp(1, 200) as i32;
+        let call = obj("messages.getDialogs", vec![
+            ("offset_date", int(0)),
+            ("offset_id", int(0)),
+            ("offset_peer", object(input_peer_empty())),
+            ("limit", int(limit)),
+            ("hash", long(0)),
+        ]);
+        let res = self.call(call)?;
+        if ctor_is(&res, "messages.dialogsNotModified") {
+            return Ok(empty_ok());
+        }
+        // 先收集用户与聊天对象
+        let mut user_tl: HashMap<i64, TlObject> = HashMap::new();
+        for v in res.get_vec("users").unwrap_or(&[]) {
+            if let TlValue::Object(u) = v {
+                user_tl.insert(u.get_i64("id"), u.clone());
+            }
+        }
+        let mut chat_tl: HashMap<i64, TlObject> = HashMap::new();
+        for v in res.get_vec("chats").unwrap_or(&[]) {
+            if let TlValue::Object(c) = v {
+                let cname = schema().ctor_name(c.ctor).unwrap_or("");
+                let kind = match cname { "channel" | "channelForbidden" => 2, "chat" | "chatForbidden" => 1, _ => continue };
+                let cid = c.get_i64("id");
+                chat_tl.insert(if kind == 2 { -1_000_000_000_000i64 - cid } else { -cid }, c.clone());
+            }
+        }
+        let mut msg_tl: HashMap<i32, TlObject> = HashMap::new();
+        for v in res.get_vec("messages").unwrap_or(&[]) {
+            if let TlValue::Object(m) = v {
+                msg_tl.insert(m.get_i32("id"), m.clone());
+            }
+        }
+        let mut changed: Vec<ChatRec> = Vec::new();
+        for dv in res.get_vec("dialogs").unwrap_or(&[]) {
+            let TlValue::Object(d) = dv else { continue };
+            let Some(peer) = d.get_obj("peer") else { continue };
+            let chat_id = peer_chat_id(peer);
+            let folder = d.get_i32("folder_id");
+            let archived = if d.has("folder_id") { folder > 0 } else { false };
+            let pinned = d.get_bool("pinned");
+            let unread = d.get_i32("unread_count");
+            let marked = d.get_bool("unread_mark");
+            let top_id = d.get_i32("top_message");
+            let m = msg_tl.get(&top_id);
+            let last_date = m.map(|x| x.get_i32("date")).unwrap_or(0);
+            let last_json = m.map(|x| message_to_td(x, self.me_id));
+            if chat_id > 0 {
+                if let Some(u) = user_tl.get(&chat_id) {
+                    self.ingest_user(u);
+                    if let Some(td) = self.users.get(&chat_id).map(|r| user_to_td(&r.raw, self.me_id)) {
+                        emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                    }
+                    let old = self.chats.get(&chat_id).cloned();
+                    let rec = ChatRec {
+                        id: chat_id,
+                        kind: 0,
+                        inner_id: chat_id,
+                        access_hash: self.users.get(&chat_id).map(|u| u.access_hash).unwrap_or(0),
+                        title: format!("{} {}", u.get_str("first_name"), u.get_str("last_name")).trim().to_string(),
+                        raw: u.clone(),
+                        pinned,
+                        unread,
+                        marked_unread: marked,
+                        archived,
+                        order: last_date as i64,
+                        last_message: last_json,
+                        last_date,
+                        last_message_id: top_id,
+                        is_channel: false,
+                        muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
+                    };
+                    self.chats.insert(chat_id, rec.clone());
+                    changed.push(rec);
+                }
+            } else if let Some(c) = chat_tl.get(&chat_id).cloned() {
+                let cname = schema().ctor_name(c.ctor).unwrap_or("");
+                let mut rec = if cname == "channel" || cname == "channelForbidden" {
+                    self.ingest_channel(&c, Some((last_date, pinned)))
+                } else {
+                    self.ingest_basic_chat(&c)
+                };
+                if let Some(r) = rec.as_mut() {
+                    r.pinned = pinned;
+                    r.unread = unread;
+                    r.marked_unread = marked;
+                    r.archived = archived;
+                    r.order = last_date as i64;
+                    r.last_date = last_date;
+                    r.last_message_id = top_id;
+                    r.last_message = last_json;
+                    self.chats.insert(r.id, r.clone());
+                    changed.push(r.clone());
+                }
+            }
+        }
+        for rec in changed {
+            self.send_chat_update(&rec);
+        }
+        self.handle_common_result(&res);
+        Ok(empty_ok())
+    }
+
+    fn get_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let id = j_i64(req, "chat_id");
+        if let Some(rec) = self.chats.get(&id).cloned() {
+            return Ok(self.chat_json(&rec));
+        }
+        if id > 0 {
+            if let Some(u) = self.fetch_user(id, 0)? {
+                return Ok(self.chat_json(&self.chat_from_user(&u, false, 0, false)));
+            }
+        }
+        Err(RpcError::new(404, "会话不存在，请先加载会话列表"))
+    }
+
+    fn chat_from_user(&self, u: &TlObject, pinned: bool, unread: i32, marked: bool) -> ChatRec {
+        let id = u.get_i64("id");
+        ChatRec {
+            id,
+            kind: 0,
+            inner_id: id,
+            access_hash: u.get_i64("access_hash"),
+            title: format!("{} {}", u.get_str("first_name"), u.get_str("last_name")).trim().to_string(),
+            raw: u.clone(),
+            pinned,
+            unread,
+            marked_unread: marked,
+            archived: false,
+            order: 0,
+            last_message: None,
+            last_date: 0,
+            last_message_id: 0,
+            is_channel: false,
+            muted_until: 0,
+        }
+    }
+
+    fn fetch_user(&mut self, user_id: i64, hint_hash: i64) -> Result<Option<TlObject>, RpcError> {
+        let hash = self.users.get(&user_id).map(|u| u.access_hash).unwrap_or(hint_hash);
+        let req = obj("users.getUsers", vec![
+            ("id", vec(vec![object(input_user(user_id, hash))])),
+        ]);
+        let res = {
+            let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
+            c.call_typed(&req, "Vector<User")?
+        };
+        if let TlValue::Vector(items) = res {
+            if let Some(TlValue::Object(u)) = items.first() {
+                let td = self.ingest_user(u).unwrap_or(Json::Null);
+                emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                return Ok(Some(u.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn create_private_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        if let Some(u) = self.users.get(&user_id).cloned() {
+            let rec = self.chats.get(&user_id).cloned().unwrap_or_else(|| self.chat_from_user(&u.raw, false, 0, false));
+            self.chats.insert(user_id, rec.clone());
+            self.send_chat_update(&rec);
+            return Ok(self.chat_json(&rec));
+        }
+        let Some(u) = self.fetch_user(user_id, 0)? else { return Err(RpcError::new(404, "用户不存在")) };
+        let rec = self.chat_from_user(&u, false, 0, false);
+        self.chats.insert(user_id, rec.clone());
+        self.send_chat_update(&rec);
+        Ok(self.chat_json(&rec))
+    }
+
+    fn get_user(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        if let Some(u) = self.users.get(&user_id).cloned() {
+            return Ok(user_to_td(&u.raw, self.me_id));
+        }
+        if let Some(u) = self.fetch_user(user_id, 0)? {
+            return Ok(user_to_td(&u, self.me_id));
+        }
+        Err(RpcError::new(404, "用户不存在"))
+    }
+
+    fn get_contacts(&mut self) -> Result<Json, RpcError> {
+        let req = obj("contacts.getContacts", vec![("hash", long(0))]);
+        let res = self.call(req)?;
+        let mut users = Vec::new();
+        for v in res.get_vec("users").unwrap_or(&[]) {
+            if let TlValue::Object(u) = v {
+                let td = self.ingest_user(u).unwrap_or(Json::Null);
+                users.push(td);
+            }
+        }
+        for u in self.users.values() {
+            if u.raw.get_bool("contact") || u.id == self.me_id { continue; }
+        }
+        Ok(Json::obj(vec![
+            ("@type", "users".into()),
+            ("total_count", users.len().into()),
+            ("user_ids", Json::Arr(vec![])),
+            ("users", Json::Arr(users)),
+        ]))
+    }
+
+    fn get_chat_history(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 100) as i32;
+        let from_msg = j_i64(req, "from_message_id") as i32;
+        let offset = req.get("offset").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let req_tl = obj("messages.getHistory", vec![
+            ("peer", object(peer)),
+            ("offset_id", int(if from_msg > 0 { from_msg } else { i32::MAX })),
+            ("offset_date", int(0)),
+            ("add_offset", int(offset)),
+            ("limit", int(limit)),
+            ("max_id", int(0)),
+            ("min_id", int(0)),
+            ("hash", long(0)),
+        ]);
+        let res = self.call(req_tl)?;
+        self.handle_common_result(&res);
+        let mut out = Vec::new();
+        for v in res.get_vec("messages").unwrap_or(&[]) {
+            if let TlValue::Object(m) = v {
+                let name = schema().ctor_name(m.ctor).unwrap_or("");
+                if name == "message" || name == "messageService" {
+                    out.push(message_to_td(m, self.me_id));
+                }
+            }
+        }
+        let total = res.get_i32("count");
+        Ok(Json::obj(vec![
+            ("@type", "messages".into()),
+            ("total_count", (if total > 0 { total } else { out.len() as i32 }).into()),
+            ("messages", Json::Arr(out)),
+        ]))
+    }
+}
+
+fn tl_entities_from_td(list: Option<&[Json]>) -> Vec<TlValue> {
+    let mut out = Vec::new();
+    let Some(list) = list else { return out };
+    for e in list {
+        let offset = j_i32(e, "offset");
+        let length = j_i32(e, "length");
+        let typ = e.get("type");
+        let Some(typ) = typ else { continue };
+        let tname = typ.text_of("@type");
+        let mut fields: Vec<(&str, TlValue)> = vec![("offset", int(offset)), ("length", int(length))];
+        let ctor_name = match tname.as_str() {
+            "textEntityTypeBold" => "messageEntityBold",
+            "textEntityTypeItalic" => "messageEntityItalic",
+            "textEntityTypeUnderline" => "messageEntityUnderline",
+            "textEntityTypeStrikethrough" => "messageEntityStrike",
+            "textEntityTypeSpoiler" => "messageEntitySpoiler",
+            "textEntityTypeCode" => "messageEntityCode",
+            "textEntityTypePre" => { fields.push(("language", string(typ.text_of("language")))); "messageEntityPre" }
+            "textEntityTypePreCode" => { fields.push(("language", string(typ.text_of("language")))); "messageEntityPre" }
+            "textEntityTypeUrl" => "messageEntityUrl",
+            "textEntityTypeEmailAddress" => "messageEntityEmail",
+            "textEntityTypeMention" => "messageEntityMention",
+            "textEntityTypeHashtag" => "messageEntityHashtag",
+            "textEntityTypeCashtag" => "messageEntityCashtag",
+            "textEntityTypeBotCommand" => "messageEntityBotCommand",
+            "textEntityTypePhoneNumber" => "messageEntityPhone",
+            "textEntityTypeTextUrl" | "textEntityTypeUrlAuth" => { fields.push(("url", string(typ.text_of("url")))); "messageEntityTextUrl" }
+            "textEntityTypeMentionName" => { fields.push(("user_id", long(typ.get("user_id").and_then(|v| v.as_i64()).unwrap_or(0)))); "messageEntityMentionName" }
+            "textEntityTypeBlockQuote" => "messageEntityBlockquote",
+            _ => continue,
+        };
+        out.push(object(obj(ctor_name, fields)));
+    }
+    out
+}
+
+impl NativeAccount {
+    fn send_message(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let content = req.get("content").ok_or_else(|| RpcError::new(400, "缺少消息内容"))?;
+        let ctype = content.text_of("@type");
+        let text = match ctype.as_str() {
+            "inputMessageText" => {
+                let ft = content.get("text");
+                ft.map(|x| x.text_of("text")).unwrap_or_default()
+            }
+            _ => return Err(RpcError::new(400, "当前自研协议层暂未实现该消息类型的发送")),
+        };
+        let entities = content.get("text").and_then(|x| x.get("entities")).and_then(|x| x.as_arr());
+        let ents = tl_entities_from_td(entities);
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("peer", object(peer.clone())),
+            ("message", string(text.clone())),
+            ("random_id", long(random_i64())),
+        ];
+        if !ents.is_empty() {
+            fields.push(("entities", vec(ents)));
+        }
+        if let Some(reply) = req.get("reply_to") {
+            let rname = reply.text_of("@type");
+            if rname == "inputMessageReplyToMessage" || rname == "messageReplyToMessage" {
+                let mid = j_i32(reply, "message_id");
+                if mid > 0 {
+                    let r = obj("inputReplyToMessage", vec![("reply_to_msg_id", int(mid))]);
+                    fields.push(("reply_to", object(r)));
+                }
+            }
+        }
+        let mut request = obj("messages.sendMessage", fields);
+        if chat_id < -1_000_000_000_000 {
+            let rec = self.chats.get(&chat_id).unwrap().clone();
+            for (k, v) in request.fields.iter_mut() {
+                if k == "peer" {
+                    *v = object(input_peer_channel(rec.inner_id, rec.access_hash));
+                }
+            }
+        }
+        let res = self.call(request)?;
+        let mut sent: Option<TlObject> = None;
+        if let Some(updates) = res.get_vec("updates") {
+            for u in updates {
+                if let TlValue::Object(uo) = u {
+                    match schema().ctor_name(uo.ctor).unwrap_or("") {
+                        "updateNewMessage" | "updateNewChannelMessage" | "updateEditMessage" => {
+                            if let Some(m) = uo.get_obj("message") { sent = Some(m.clone()); }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(m) = sent {
+            return Ok(self.ingest_tl_message(&m, true));
+        }
+        // 没有携带消息体时，返回本地合成消息
+        let id = res.get_i32("id");
+        if id > 0 {
+            let rec = self.chats.get(&chat_id).cloned();
+            let date = now_secs();
+            let from = Json::obj(vec![("@type", "messageSenderUser".into()), ("user_id", self.me_id.into())]);
+            let msg = Json::obj(vec![
+                ("@type", "message".into()),
+                ("id", id.into()),
+                ("chat_id", chat_id.into()),
+                ("sender_id", from),
+                ("date", date.into()),
+                ("is_outgoing", true.into()),
+                ("content", Json::obj(vec![
+                    ("@type", "messageText".into()),
+                    ("text", Json::obj(vec![("@type", "formattedText".into()), ("text", text.into()), ("entities", Json::Arr(vec![]))])),
+                ])),
+            ]);
+            if let Some(r) = rec {
+                let mut r = r;
+                r.last_message = Some(msg.clone());
+                r.last_message_id = id;
+                r.last_date = date;
+                self.chats.insert(chat_id, r.clone());
+                emit(self.handle, Json::obj(vec![("@type", "updateChatLastMessage".into()), ("chat_id", chat_id.into()), ("last_message", msg.clone()), ("positions", Json::Arr(vec![chat_position(0, date as i64, r.pinned)]))]));
+            }
+            return Ok(msg);
+        }
+        Err(RpcError::new(-1, "发送成功但未取到新消息 id"))
+    }
+
+    fn view_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let max_id = req.get("message_ids").and_then(|v| v.as_arr()).and_then(|a| a.iter().filter_map(|x| x.as_i64()).max()).unwrap_or(0) as i32;
+        if max_id <= 0 { return Ok(empty_ok()); }
+        let req_tl = if chat_id < -1_000_000_000_000 {
+            let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+            obj("channels.readHistory", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash))), ("max_id", int(max_id))])
+        } else {
+            let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+            obj("messages.readHistory", vec![("peer", object(peer)), ("max_id", int(max_id))])
+        };
+        let _ = self.call(req_tl);
+        Ok(empty_ok())
+    }
+
+    fn get_callback_answer(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let msg_id = j_i32(req, "message_id");
+        let payload = req.get("payload");
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let mut fields: Vec<(&str, TlValue)> = vec![("peer", object(peer)), ("msg_id", int(msg_id))];
+        if let Some(p) = payload {
+            let pname = p.text_of("@type");
+            if pname == "callbackQueryPayloadGame" {
+                fields.push(("game", bool_val(true)));
+            } else {
+                let data = base64_decode(&p.text_of("data"));
+                fields.push(("data", bytes(data)));
+                if pname == "callbackQueryPayloadDataWithPassword" {
+                    fields.push(("password", string(p.text_of("password"))));
+                }
+            }
+        }
+        let call = obj("messages.getBotCallbackAnswer", fields);
+        let res = self.call(call)?;
+        Ok(Json::obj(vec![
+            ("@type", "callbackQueryAnswer".into()),
+            ("text", res.get_str("message").into()),
+            ("show_alert", res.get_bool("alert").into()),
+            ("url", res.get_str("url").into()),
+        ]))
+    }
+
+    fn get_active_sessions(&mut self) -> Result<Json, RpcError> {
+        let call = obj("account.getAuthorizations", vec![]);
+        let res = self.call(call)?;
+        let mut sessions = Vec::new();
+        let mut current_hash: i64 = 0;
+        for v in res.get_vec("authorizations").unwrap_or(&[]) {
+            if let TlValue::Object(a) = v {
+                let is_current = a.get_bool("current");
+                let hash = a.get_i64("hash");
+                if is_current { current_hash = hash; }
+                let ip = a.get_str("ip");
+                let country = a.get_str("country");
+                let region = a.get_str("region");
+                let location = [country, region].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                let _ = &current_hash;
+                sessions.push(Json::obj(vec![
+                    ("@type", "session".into()),
+                    ("id", hash.into()),
+                    ("is_current", is_current.into()),
+                    ("device_model", a.get_str("device_model").into()),
+                    ("platform", a.get_str("platform").into()),
+                    ("system_version", a.get_str("system_version").into()),
+                    ("application_name", a.get_str("app_name").into()),
+                    ("application_version", a.get_str("app_version").into()),
+                    ("location", if location.is_empty() { ip.clone() } else { location }.into()),
+                    ("ip_address", ip.into()),
+                    ("last_active_date", a.get_i32("date_active").into()),
+                    ("date_created", a.get_i32("date_created").into()),
+                ]));
+            }
+        }
+        let ttl = if res.has("authorization_ttl_days") { res.get_i32("authorization_ttl_days") } else { 180 };
+        Ok(Json::obj(vec![
+            ("@type", "sessions".into()),
+            ("sessions", Json::Arr(sessions)),
+            ("inactive_session_ttl_days", ttl.into()),
+        ]))
+    }
+
+    fn set_inactive_session_ttl(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let days = req.get("inactive_session_ttl_days").and_then(|v| v.as_i64()).unwrap_or(180) as i32;
+        let call = obj("account.setAuthorizationTTL", vec![("authorization_ttl_days", int(days))]);
+        self.call(call)?;
+        Ok(empty_ok())
+    }
+
+    fn terminate_session(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let hash = j_i64(req, "session_id");
+        if hash != 0 {
+            let call = obj("account.resetAuthorization", vec![("hash", long(hash))]);
+            self.call(call)?;
+        }
+        Ok(empty_ok())
+    }
+
+    fn terminate_all_other_sessions(&mut self) -> Result<Json, RpcError> {
+        let call = obj("account.getAuthorizations", vec![]);
+        let res = self.call(call)?;
+        let mut hashes = Vec::new();
+        for v in res.get_vec("authorizations").unwrap_or(&[]) {
+            if let TlValue::Object(a) = v {
+                if !a.get_bool("current") { hashes.push(a.get_i64("hash")); }
+            }
+        }
+        for h in hashes {
+            let c = obj("account.resetAuthorization", vec![("hash", long(h))]);
+            let _ = self.call(c);
+        }
+        Ok(empty_ok())
+    }
+
+    fn log_out(&mut self) -> Result<Json, RpcError> {
+        if self.client.is_some() && self.me_id != 0 {
+            let _ = self.call(obj("auth.logOut", vec![]));
+        }
+        let _ = fs::remove_file(self.auth_path());
+        self.client = None;
+        self.me_id = 0;
+        self.pending_me = None;
+        self.users.clear();
+        self.chats.clear();
+        self.emit_conn("connectionStateConnecting");
+        self.emit_auth("authorizationStateWaitPhoneNumber");
+        Ok(empty_ok())
+    }
+}
+
+impl NativeAccount {
+    fn set_name(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let first = req.text_of("first_name");
+        let last = req.text_of("last_name");
+        let call = obj("account.updateProfile", vec![("first_name", string(first)), ("last_name", string(last))]);
+        let u = self.call(call)?;
+        self.ingest_user(&u);
+        if let Some(td) = self.users.get(&self.me_id).map(|r| user_to_td(&r.raw, self.me_id)) {
+            emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+        }
+        Ok(empty_ok())
+    }
+
+    fn set_bio(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let bio = req.text_of("bio");
+        let call = obj("account.updateProfile", vec![("about", string(bio))]);
+        let _ = self.call(call)?;
+        Ok(empty_ok())
+    }
+
+    fn edit_message_text(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let msg_id = j_i32(req, "message_id");
+        let content = req.get("content").ok_or_else(|| RpcError::new(400, "缺少消息内容"))?;
+        let ft = content.get("text");
+        let text = ft.map(|x| x.text_of("text")).unwrap_or_default();
+        let ents = tl_entities_from_td(ft.and_then(|x| x.get("entities")).and_then(|x| x.as_arr()));
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let mut fields: Vec<(&str, TlValue)> = vec![("peer", object(peer.clone())), ("id", int(msg_id)), ("message", string(text))];
+        if !ents.is_empty() { fields.push(("entities", vec(ents))); }
+        let res = if chat_id < -1_000_000_000_000 {
+            let rec = self.chats.get(&chat_id).unwrap().clone();
+            obj("messages.editMessage", vec![
+                ("channel", object(input_channel(rec.inner_id, rec.access_hash))),
+                ("id", int(msg_id)),
+                ("message", string(fields.iter().find(|(k, _)| *k == "message").and_then(|(_, v)| match v { TlValue::Str(s) => Some(s.clone()), _ => None }).unwrap_or_default())),
+            ])
+        } else {
+            obj("messages.editMessage", fields)
+        };
+        let res = self.call(res)?;
+        Ok(Json::obj(vec![("@type", "message".into()), ("id", msg_id.into()), ("chat_id", chat_id.into()), ("content", content.clone())]))
+    }
+
+    fn delete_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let mut ids: Vec<TlValue> = j_arr(req, "message_ids").iter().filter_map(|x| x.as_i64()).map(|i| int(i as i32)).collect();
+        if ids.is_empty() { return Ok(empty_ok()); }
+        let call = if chat_id < -1_000_000_000_000 {
+            let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+            obj("channels.deleteMessages", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash))), ("id", vec(ids))]) 
+        } else {
+            obj("messages.deleteMessages", vec![("revoke", bool_val(req.get("revoke").and_then(|v| v.as_bool()).unwrap_or(true))), ("id", vec(ids))])
+        };
+        let res = self.call(call)?;
+        emit(self.handle, Json::obj(vec![("@type", "updateDeleteMessages".into()), ("chat_id", chat_id.into()), ("message_ids", req.get("message_ids").cloned().unwrap_or(Json::Arr(vec![]))), ("is_permanent", true.into()), ("from_cache", false.into())]));
+        Ok(empty_ok())
+    }
+
+    fn pin_message(&mut self, req: &Json, pin: bool) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let msg_id = j_i32(req, "message_id");
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let call = obj(if pin { "messages.updatePinnedMessage" } else { "messages.unpinAllMessages" }, if pin {
+            vec![("peer", object(peer)), ("id", int(msg_id))]
+        } else {
+            vec![("peer", object(peer))]
+        });
+        let _ = self.call(call)?;
+        Ok(empty_ok())
+    }
+
+    fn toggle_unread(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let flag = req.get("is_marked_as_unread").and_then(|v| v.as_bool()).unwrap_or(false);
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let dialog_peer = object(obj("inputDialogPeer", vec![("peer", object(peer))]));
+        let call = obj("messages.markDialogUnread", vec![("unread", bool_val(flag)), ("peer", dialog_peer)]);
+        let _ = self.call(call);
+        Ok(empty_ok())
+    }
+
+    fn toggle_pin_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let pinned = req.get("is_pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let call = obj("messages.toggleDialogPin", vec![("pinned", bool_val(pinned)), ("peer", object(obj("inputDialogPeer", vec![("peer", object(peer))])))]);
+        let _ = self.call(call)?;
+        if let Some(r) = self.chats.get_mut(&chat_id) { r.pinned = pinned; }
+        Ok(empty_ok())
+    }
+
+    fn leave_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let call = if rec.kind == 2 {
+            obj("channels.leaveChannel", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash)))])
+        } else {
+            obj("messages.deleteChatUser", vec![("chat_id", long(rec.inner_id)), ("user_id", object(input_user_self()))])
+        };
+        let _ = self.call(call)?;
+        self.chats.remove(&chat_id);
+        Ok(empty_ok())
+    }
+
+    fn delete_chat_history(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let call = obj("messages.deleteHistory", vec![("peer", object(peer)), ("max_id", int(0))]);
+        let _ = self.call(call)?;
+        if let Some(r) = self.chats.get_mut(&chat_id) { r.last_message = None; r.last_message_id = 0; }
+        Ok(empty_ok())
+    }
+
+    fn forward_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let from_chat = j_i64(req, "chat_id");
+        let to_chat = j_i64(req, "to_chat_id");
+        let from_peer = self.peer_for_chat(from_chat).ok_or_else(|| RpcError::new(404, "源会话不存在"))?;
+        let to_peer = self.peer_for_chat(to_chat).ok_or_else(|| RpcError::new(404, "目标会话不存在"))?;
+        let ids: Vec<TlValue> = j_arr(req, "message_ids").iter().filter_map(|x| x.as_i64()).map(|i| int(i as i32)).collect();
+        let call = obj("messages.forwardMessages", vec![
+            ("from_peer", object(from_peer)),
+            ("id", vec(ids)),
+            ("random_id", vec(vec![long(random_i64()), long(random_i64()), long(random_i64())])),
+            ("to_peer", object(to_peer)),
+        ]);
+        let _ = self.call(call);
+        Ok(Json::obj(vec![("@type", "messages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![]))]))
+    }
+
+    fn search_chat_messages(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())]))
+    }
+    fn get_supergroup_members(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Ok(Json::obj(vec![("@type", "chatMembers".into()), ("total_count", 0.into()), ("members", Json::Arr(vec![]))]))
+    }
+    fn get_group_full_info(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Ok(Json::obj(vec![("@type", "supergroupFullInfo".into()), ("description", "".into()), ("member_count", 0.into())]))
+    }
+    fn search_public_chat(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "公开频道搜索尚未迁移到自研协议层"))
+    }
+    fn check_invite(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "邀请链接检查尚未迁移到自研协议层"))
+    }
+    fn join_invite(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "通过邀请链接加入尚未迁移到自研协议层"))
+    }
+    fn create_invite(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "创建邀请链接尚未迁移到自研协议层"))
+    }
+    fn add_chat_member(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "添加群成员尚未迁移到自研协议层"))
+    }
+    fn set_chat_title(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "修改会话标题尚未迁移到自研协议层"))
+    }
+    fn set_chat_description(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Err(RpcError::new(404, "修改会话描述尚未迁移到自研协议层"))
+    }
+    fn set_chat_mute(&mut self, _req: &Json) -> Result<Json, RpcError> {
+        Ok(empty_ok())
+    }
+    fn storage_stats(&self) -> Json {
+        Json::obj(vec![
+            ("@type", "storageStatistics".into()),
+            ("size", 0.into()),
+            ("count", 0.into()),
+            ("by_chat", Json::Arr(vec![])),
+        ])
+    }
+}

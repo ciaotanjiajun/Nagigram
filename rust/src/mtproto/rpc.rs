@@ -1,0 +1,608 @@
+//! 自研 MTProto RPC 连接：加密会话、initConnection 包装、rpc_result 路由与服务消息处理。
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use super::auth::{
+    auth_create_key, auth_step1, auth_step2, auth_step3, AuthFinished,
+};
+use super::crypto::random_bytes;
+use super::mtp::{
+    pack_plain_message_now, unpack_plain_message, EncryptedSession,
+};
+use super::schema::{
+    deserialize_object, long, obj, serialize_tl, TlObject, TL_LAYER,
+};
+use super::tl::{TlReader, TlWriter};
+use super::transport::ObfuscatedIntermediate;
+
+const CTOR_RPC_RESULT: u32 = 0xf35c6d01;
+const CTOR_RPC_ERROR: u32 = 0x2144ca19;
+const CTOR_MSG_CONTAINER: u32 = 0x73f1f8dc;
+const CTOR_NEW_SESSION_CREATED: u32 = 0x9ec20908;
+const CTOR_BAD_SERVER_SALT: u32 = 0xedab447b;
+const CTOR_BAD_MSG_NOTIFICATION: u32 = 0xa7eff811;
+const CTOR_MSGS_ACK: u32 = 0x62d6b459;
+const CTOR_GZIP_PACKED: u32 = 0x3072cfa1;
+const CTOR_UPDATES_TOO_LONG: u32 = 0xe317af7e;
+const CTOR_UPDATE_SHORT: u32 = 0x78d02420;
+const CTOR_UPDATES: u32 = 0x74ae4240;
+const CTOR_UPDATES_COMBINED: u32 = 0x725b04c3;
+const CTOR_INVOKE_WITH_LAYER: u32 = 0xda9b0d0d;
+const CTOR_INIT_CONNECTION: u32 = 0xc1cd5ea9;
+
+#[derive(Debug, Clone)]
+pub struct RpcError {
+    pub code: i32,
+    pub message: String,
+}
+
+impl RpcError {
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ClientIdentity {
+    pub device_model: String,
+    pub system_version: String,
+    pub app_version: String,
+    pub system_lang_code: String,
+    pub lang_pack: String,
+    pub lang_code: String,
+}
+
+impl Default for ClientIdentity {
+    fn default() -> Self {
+        Self {
+            device_model: "Nagigram Desktop".into(),
+            system_version: "Desktop".into(),
+            app_version: "0.0.0".into(),
+            system_lang_code: "zh-hans".into(),
+            lang_pack: "android".into(),
+            lang_code: "zh".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SavedAuth {
+    pub dc_id: i32,
+    pub auth_key: [u8; 256],
+    pub first_salt: i64,
+    pub time_offset: i32,
+}
+
+impl SavedAuth {
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let mut out = Vec::with_capacity(4 + 4 + 4 + 8 + 4 + 256);
+        out.extend_from_slice(b"NGMT");
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&self.dc_id.to_le_bytes());
+        out.extend_from_slice(&self.first_salt.to_le_bytes());
+        out.extend_from_slice(&self.time_offset.to_le_bytes());
+        out.extend_from_slice(&self.auth_key);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(path, &out).map_err(|e| format!("保存授权密钥失败：{e}"))
+    }
+
+    pub fn load(path: &Path) -> Option<Self> {
+        let data = fs::read(path).ok()?;
+        if data.len() < 4 + 4 + 4 + 8 + 4 + 256 || &data[..4] != b"NGMT" {
+            return None;
+        }
+        let dc_id = i32::from_le_bytes(data[8..12].try_into().ok()?);
+        let first_salt = i64::from_le_bytes(data[12..20].try_into().ok()?);
+        let time_offset = i32::from_le_bytes(data[20..24].try_into().ok()?);
+        let mut auth_key = [0u8; 256];
+        auth_key.copy_from_slice(&data[24..280]);
+        Some(Self {
+            dc_id,
+            auth_key,
+            first_salt,
+            time_offset,
+        })
+    }
+}
+
+pub fn dc_addr(dc_id: i32) -> (&'static str, u16) {
+    match dc_id {
+        1 => ("149.154.175.50", 443),
+        2 => ("149.154.167.50", 443),
+        3 => ("149.154.175.100", 443),
+        4 => ("149.154.167.91", 443),
+        5 => ("91.108.56.130", 443),
+        _ => ("149.154.167.50", 443),
+    }
+}
+
+pub struct MtClient {
+    transport: ObfuscatedIntermediate,
+    pub session: EncryptedSession,
+    pub dc_id: i32,
+    pub api_id: i32,
+    pub identity: ClientIdentity,
+    initialized: bool,
+    pending_updates: VecDeque<Vec<u8>>,
+}
+
+impl MtClient {
+    /// 连接指定 DC 并完成 auth key 握手。
+    pub fn connect(
+        dc_id: i32,
+        api_id: i32,
+        identity: ClientIdentity,
+        timeout: Duration,
+    ) -> Result<(Self, SavedAuth), String> {
+        let (host, port) = dc_addr(dc_id);
+        let mut transport = ObfuscatedIntermediate::connect(
+            format!("{host}:{port}").as_str(),
+            timeout,
+        )
+        .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
+
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(&random_bytes(16));
+        let (req1, s1) = auth_step1(nonce);
+        transport
+            .send_payload(&pack_plain_message_now(&req1))
+            .map_err(|e| format!("发送 req_pq_multi 失败：{e}"))?;
+        let res_pq_body = recv_plain_body(&mut transport)?;
+
+        let mut new_nonce = [0u8; 32];
+        new_nonce.copy_from_slice(&random_bytes(32));
+        let mut rsa_random = [0u8; 224];
+        rsa_random.copy_from_slice(&random_bytes(224));
+        let (req2, s2) = auth_step2(&s1, &res_pq_body, new_nonce, &rsa_random)?;
+        transport
+            .send_payload(&pack_plain_message_now(&req2))
+            .map_err(|e| format!("发送 req_DH_params 失败：{e}"))?;
+        let server_dh_body = recv_plain_body(&mut transport)?;
+
+        let mut b = [0u8; 256];
+        b.copy_from_slice(&random_bytes(256));
+        let mut pad = [0u8; 16];
+        pad.copy_from_slice(&random_bytes(16));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i32)
+            .unwrap_or(0);
+        let (req3, s3) = auth_step3(&s2, &server_dh_body, &b, &pad, now)?;
+        transport
+            .send_payload(&pack_plain_message_now(&req3))
+            .map_err(|e| format!("发送 set_client_DH_params 失败：{e}"))?;
+        let dh_gen_body = recv_plain_body(&mut transport)?;
+        let done: AuthFinished = auth_create_key(&s3, &dh_gen_body)?;
+
+        let session_id = i64::from_le_bytes(random_bytes(8).try_into().unwrap());
+        let session = EncryptedSession::new(
+            done.auth_key,
+            done.first_salt,
+            session_id,
+            done.time_offset,
+        );
+        let saved = SavedAuth {
+            dc_id,
+            auth_key: done.auth_key,
+            first_salt: done.first_salt,
+            time_offset: done.time_offset,
+        };
+        let client = Self {
+            transport,
+            session,
+            dc_id,
+            api_id,
+            identity,
+            initialized: false,
+            pending_updates: VecDeque::new(),
+        };
+        Ok((client, saved))
+    }
+
+    /// 用已保存的 auth key 重连（跳过握手）。
+    pub fn reconnect(
+        dc_id: i32,
+        api_id: i32,
+        identity: ClientIdentity,
+        saved: &SavedAuth,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let (host, port) = dc_addr(dc_id);
+        let transport = ObfuscatedIntermediate::connect(
+            format!("{host}:{port}").as_str(),
+            timeout,
+        )
+        .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
+        let session_id = i64::from_le_bytes(random_bytes(8).try_into().unwrap());
+        let session = EncryptedSession::new(
+            saved.auth_key,
+            saved.first_salt,
+            session_id,
+            saved.time_offset,
+        );
+        Ok(Self {
+            transport,
+            session,
+            dc_id,
+            api_id,
+            identity,
+            initialized: false,
+            pending_updates: VecDeque::new(),
+        })
+    }
+
+    pub fn auth_key_id(&self) -> [u8; 8] {
+        self.session.key_id()
+    }
+
+    fn build_wrapped_call(&self, call_bytes: &[u8]) -> Vec<u8> {
+        if self.initialized {
+            return call_bytes.to_vec();
+        }
+        // initConnection#c1cd5ea9
+        let mut init = TlWriter::new();
+        init.write_u32(CTOR_INIT_CONNECTION);
+        init.write_i32(0); // flags（不带 proxy / params）
+        init.write_i32(self.api_id);
+        init.write_bytes(self.identity.device_model.as_bytes());
+        init.write_bytes(self.identity.system_version.as_bytes());
+        init.write_bytes(self.identity.app_version.as_bytes());
+        init.write_bytes(self.identity.system_lang_code.as_bytes());
+        init.write_bytes(self.identity.lang_pack.as_bytes());
+        init.write_bytes(self.identity.lang_code.as_bytes());
+        init.write_raw(call_bytes);
+        let init_bytes = init.into_bytes();
+
+        // invokeWithLayer#da9b0d0d layer:int query:!X
+        let mut w = TlWriter::new();
+        w.write_u32(CTOR_INVOKE_WITH_LAYER);
+        w.write_i32(TL_LAYER);
+        w.write_raw(&init_bytes);
+        w.into_bytes()
+    }
+
+    fn send_body(&mut self, body: &[u8], content_related: bool) -> Result<i64, RpcError> {
+        let (msg_id, packet) = self.session.encrypt_message(body, content_related);
+        self.transport
+            .send_payload(&packet)
+            .map_err(|e| RpcError::new(-1, format!("发送失败：{e}")))?;
+        Ok(msg_id)
+    }
+
+    fn send_ack(&mut self, msg_id: i64) {
+        let mut w = TlWriter::new();
+        w.write_u32(CTOR_MSGS_ACK);
+        w.write_u32(0x1cb5c415);
+        w.write_i32(1);
+        w.write_i64(msg_id);
+        let body = w.into_bytes();
+        let (_id, packet) = self.session.encrypt_message(&body, false);
+        let _ = self.transport.send_payload(&packet);
+    }
+
+    /// 发起 RPC 调用，返回原始结果字节（可能是 Object / Vector / Bool）。
+    pub fn call_raw(&mut self, request: &TlObject) -> Result<Vec<u8>, RpcError> {
+        let call_bytes = serialize_tl(request)
+            .map_err(|e| RpcError::new(-2, format!("TL 编码失败：{e}")))?;
+        let mut wrapped = self.build_wrapped_call(&call_bytes);
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let msg_id = self.send_body(&wrapped, true)?;
+            self.initialized = true;
+            match self.wait_response(msg_id) {
+                WaitOutcome::Result(bytes) => return Ok(bytes),
+                WaitOutcome::BadSalt(new_salt) => {
+                    self.session.salt = new_salt;
+                    if attempts >= 3 {
+                        return Err(RpcError::new(-3, "服务器盐值反复失效"));
+                    }
+                    continue;
+                }
+                WaitOutcome::Retry => {
+                    if attempts >= 3 {
+                        return Err(RpcError::new(-4, "服务器要求重发消息次数过多"));
+                    }
+                    wrapped = self.build_wrapped_call(&call_bytes);
+                    continue;
+                }
+                WaitOutcome::Error(e) => return Err(e),
+            }
+        }
+    }
+
+    /// 发起 RPC 调用并解析为对象结果。
+    pub fn call(&mut self, request: &TlObject) -> Result<TlObject, RpcError> {
+        let bytes = self.call_raw(request)?;
+        match deserialize_object(&bytes) {
+            Ok(o) => Ok(o),
+            Err(e) => Err(RpcError::new(-1, format!("解析响应失败：{e}"))),
+        }
+    }
+
+    /// 按指定 TL 类型解析响应（用于 Vector<User> 等根类型不是 Object 的接口）。
+    pub fn call_typed(&mut self, request: &TlObject, typ: &str) -> Result<super::schema::TlValue, RpcError> {
+        let bytes = self.call_raw(request)?;
+        super::schema::deserialize_typed(typ, &bytes)
+            .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}")))
+    }
+
+    /// 非阻塞地收一条服务端推送，处理服务消息并收集更新。返回是否有数据。
+    pub fn poll_once(&mut self, timeout: Duration) -> Result<bool, RpcError> {
+        let packet = match self.transport.recv_payload_timeout(Some(timeout)) {
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(false),
+            Err(e) => return Err(RpcError::new(-1, format!("轮询失败：{e}"))),
+        };
+        let msg = self
+            .session
+            .decrypt_server_message(&packet)
+            .map_err(|e| RpcError::new(-1, format!("解密失败：{e}")))?;
+        if msg.msg_id % 4 == 1 {
+            self.send_ack(msg.msg_id);
+        }
+        // 主动轮询时没有等待的请求，rpc_result 也作为更新暂存
+        let _ = self.handle_incoming(&msg.body, i64::MIN);
+        Ok(true)
+    }
+
+    fn wait_response(&mut self, want_msg_id: i64) -> WaitOutcome {
+        loop {
+            let packet = match self.transport.recv_payload() {
+                Ok(p) => p,
+                Err(e) => {
+                    return WaitOutcome::Error(RpcError::new(-1, format!("读取失败：{e}")))
+                }
+            };
+            let msg = match self.session.decrypt_server_message(&packet) {
+                Ok(m) => m,
+                Err(e) => {
+                    return WaitOutcome::Error(RpcError::new(-1, format!("解密失败：{e}")))
+                }
+            };
+            if msg.msg_id % 4 == 1 {
+                // 服务端响应/更新消息需要确认
+                self.send_ack(msg.msg_id);
+            }
+            match self.handle_incoming(&msg.body, want_msg_id) {
+                Incoming::Pending => continue,
+                Incoming::Result(bytes) => return WaitOutcome::Result(bytes),
+                Incoming::Error(e) => return WaitOutcome::Error(e),
+                Incoming::BadSalt(salt) => return WaitOutcome::BadSalt(salt),
+                Incoming::Retry => return WaitOutcome::Retry,
+            }
+        }
+    }
+
+    fn handle_incoming(&mut self, body: &[u8], want_msg_id: i64) -> Incoming {
+        let mut r = TlReader::new(body);
+        let ctor = match r.read_u32() {
+            Ok(v) => v,
+            Err(e) => return Incoming::Error(RpcError::new(-1, e)),
+        };
+        match ctor {
+            CTOR_RPC_RESULT => {
+                let req_msg_id = match r.read_i64() {
+                    Ok(v) => v,
+                    Err(e) => return Incoming::Error(RpcError::new(-1, e)),
+                };
+                let rest = r.remaining().to_vec();
+                if req_msg_id != want_msg_id {
+                    self.pending_updates.push_back(body.to_vec());
+                    return Incoming::Pending;
+                }
+                return decode_rpc_result(&rest);
+            }
+            CTOR_MSG_CONTAINER => {
+                let count = r.read_i32().unwrap_or(0);
+                for _ in 0..count.clamp(0, 10000) {
+                    let _inner_msg_id = r.read_i64().unwrap_or(0);
+                    let _seq = r.read_i32().unwrap_or(0);
+                    let len = r.read_i32().unwrap_or(0);
+                    if len <= 0 {
+                        break;
+                    }
+                    let inner = match r.read_exact(len as usize) {
+                        Ok(b) => b.to_vec(),
+                        Err(_) => break,
+                    };
+                    match self.handle_incoming(&inner, want_msg_id) {
+                        Incoming::Pending => continue,
+                        other => return other,
+                    }
+                }
+                Incoming::Pending
+            }
+            CTOR_NEW_SESSION_CREATED => {
+                let _first = r.read_i64();
+                let _unique = r.read_i64();
+                if let Ok(salt) = r.read_i64() {
+                    self.session.salt = salt;
+                }
+                Incoming::Pending
+            }
+            CTOR_BAD_SERVER_SALT => {
+                let _bad_msg_id = r.read_i64();
+                let _bad_seq = r.read_i32();
+                let _code = r.read_i32();
+                let new_salt = r.read_i64().unwrap_or(self.session.salt);
+                Incoming::BadSalt(new_salt)
+            }
+            CTOR_BAD_MSG_NOTIFICATION => {
+                let _bad_msg_id = r.read_i64();
+                let _bad_seq = r.read_i32();
+                let code = r.read_i32().unwrap_or(0);
+                match code {
+                    16 | 17 => Incoming::Retry, // msg_id 偏低/偏高，重新生成
+                    18 | 19 => {
+                        let _ = r.read_i32();
+                        Incoming::Retry
+                    }
+                    32 | 33 | 34 => Incoming::Error(RpcError::new(400, "SESSION_REVOKED")),
+                    48 => Incoming::Error(RpcError::new(400, "AUTH_KEY_REVOKED")),
+                    _ => Incoming::Error(RpcError::new(400, format!("BAD_MSG {code}"))),
+                }
+            }
+            CTOR_MSGS_ACK | 0x347773c5 /* pong */ | 0xae500895 /* future_salts */ => {
+                Incoming::Pending
+            }
+            CTOR_UPDATES_TOO_LONG | CTOR_UPDATE_SHORT | CTOR_UPDATES | CTOR_UPDATES_COMBINED => {
+                self.pending_updates.push_back(body.to_vec());
+                Incoming::Pending
+            }
+            _ => {
+                // 其他更新 / 推送（如 updateShortMessage 等）统一收集
+                self.pending_updates.push_back(body.to_vec());
+                if self.pending_updates.len() > 2000 {
+                    self.pending_updates.pop_front();
+                }
+                Incoming::Pending
+            }
+        }
+    }
+
+    pub fn take_pending_updates(&mut self) -> Vec<Vec<u8>> {
+        self.pending_updates.drain(..).collect()
+    }
+}
+
+enum Incoming {
+    Pending,
+    Result(Vec<u8>),
+    Error(RpcError),
+    BadSalt(i64),
+    Retry,
+}
+
+enum WaitOutcome {
+    Result(Vec<u8>),
+    Error(RpcError),
+    BadSalt(i64),
+    Retry,
+}
+
+fn decode_rpc_result(result: &[u8]) -> Incoming {
+    let mut r = TlReader::new(result);
+    let ctor = match r.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Incoming::Error(RpcError::new(-1, e)),
+    };
+    match ctor {
+        CTOR_RPC_ERROR => {
+            let code = r.read_i32().unwrap_or(400);
+            let text = r
+                .read_bytes()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_else(|_| "RPC_ERROR".into());
+            Incoming::Error(RpcError::new(code, text))
+        }
+        CTOR_GZIP_PACKED => Incoming::Error(RpcError::new(-1, "GZIP 响应暂未支持")),
+        _ => Incoming::Result(result.to_vec()),
+    }
+}
+
+fn recv_plain_body(transport: &mut ObfuscatedIntermediate) -> Result<Vec<u8>, String> {
+    for _ in 0..4 {
+        let payload = transport
+            .recv_payload()
+            .map_err(|e| format!("读取握手响应失败：{e}"))?;
+        if payload.is_empty() {
+            continue;
+        }
+        match unpack_plain_message(&payload) {
+            Ok(body) => return Ok(body),
+            Err(e) => {
+                // 握手阶段服务端可能先发回错误 / 容器，忽略后继续等
+                if payload.len() < 20 {
+                    return Err(e);
+                }
+                // 尝试把 payload 当作未加密消息，检查 auth_key_id
+                if payload[..8] != [0u8; 8] {
+                    return Err(e);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err("握手阶段没有收到有效响应".into())
+}
+
+// 便捷构造：InputPeer / InputUser 等
+pub fn input_peer_user(user_id: i64, access_hash: i64) -> TlObject {
+    obj(
+        "inputPeerUser",
+        vec![("user_id", long(user_id)), ("access_hash", long(access_hash))],
+    )
+}
+
+pub fn input_peer_chat(chat_id: i64) -> TlObject {
+    obj("inputPeerChat", vec![("chat_id", long(chat_id))])
+}
+
+pub fn input_peer_channel(channel_id: i64, access_hash: i64) -> TlObject {
+    obj(
+        "inputPeerChannel",
+        vec![
+            ("channel_id", long(channel_id)),
+            ("access_hash", long(access_hash)),
+        ],
+    )
+}
+
+pub fn input_peer_self() -> TlObject {
+    obj("inputPeerSelf", vec![])
+}
+
+pub fn input_peer_empty() -> TlObject {
+    obj("inputPeerEmpty", vec![])
+}
+
+pub fn input_user(user_id: i64, access_hash: i64) -> TlObject {
+    obj(
+        "inputUser",
+        vec![("user_id", long(user_id)), ("access_hash", long(access_hash))],
+    )
+}
+
+pub fn input_user_self() -> TlObject {
+    obj("inputUserSelf", vec![])
+}
+
+pub fn input_channel(channel_id: i64, access_hash: i64) -> TlObject {
+    obj(
+        "inputChannel",
+        vec![
+            ("channel_id", long(channel_id)),
+            ("access_hash", long(access_hash)),
+        ],
+    )
+}
+
+pub fn input_channel_from_chat(chat_id: i64, access_hash: i64) -> TlObject {
+    let channel_id = chat_id
+        .checked_neg()
+        .and_then(|v| v.checked_sub(1_000_000_000_000))
+        .unwrap_or(chat_id);
+    obj(
+        "inputChannel",
+        vec![
+            ("channel_id", long(channel_id)),
+            ("access_hash", long(access_hash)),
+        ],
+    )
+}
+

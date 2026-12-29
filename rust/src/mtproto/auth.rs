@@ -405,10 +405,10 @@ mod tests {
     #[ignore = "需要访问 Telegram 服务器的真实网络握手"]
     fn live_auth_key_handshake() {
         use super::super::mtp::{pack_plain_message_now, unpack_plain_message};
-        use super::super::transport::FullTransport;
+        use super::super::transport::ObfuscatedIntermediate;
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-        let mut transport = FullTransport::connect("149.154.167.50:443", Duration::from_secs(15)).unwrap();
+        let mut transport = ObfuscatedIntermediate::connect("149.154.167.50:443", Duration::from_secs(15)).unwrap();
         let rng = |n: usize| -> Vec<u8> {
             // 仅用于非密测试的伪随机，握手本身不需要保密
             let mut x = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;

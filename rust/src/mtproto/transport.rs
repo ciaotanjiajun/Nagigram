@@ -136,3 +136,158 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf43926);
     }
 }
+
+// ── Obfuscated Intermediate 传输（穿透运营商对明文 MTProto 的阻断） ──
+
+struct AesCtr {
+    aes: super::crypto::Aes256,
+    counter: [u8; 16],
+}
+
+impl AesCtr {
+    fn new(key: &[u8], iv: &[u8]) -> Self {
+        let mut k = [0u8; 32];
+        k.copy_from_slice(key);
+        let mut c = [0u8; 16];
+        c.copy_from_slice(iv);
+        Self {
+            aes: super::crypto::Aes256::new(&k),
+            counter: c,
+        }
+    }
+
+    fn apply(&mut self, data: &mut [u8]) {
+        let mut off = 0;
+        while off < data.len() {
+            let mut block = self.counter;
+            self.aes.encrypt_block(&mut block);
+            let n = (data.len() - off).min(16);
+            for i in 0..n {
+                data[off + i] ^= block[i];
+            }
+            off += n;
+            // 128 位大端计数器加一
+            for i in (0..16).rev() {
+                let (v, carry) = self.counter[i].overflowing_add(1);
+                self.counter[i] = v;
+                if !carry {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub struct ObfuscatedIntermediate {
+    stream: TcpStream,
+    tx: AesCtr,
+    rx: AesCtr,
+}
+
+impl ObfuscatedIntermediate {
+    pub fn connect<A: ToSocketAddrs>(addr: A, timeout: Duration) -> io::Result<Self> {
+        let stream = TcpStream::connect_timeout(
+            &addr.to_socket_addrs()?.next().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "无法解析地址")
+            })?,
+            timeout,
+        )?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        let mut init = [0u8; 64];
+        loop {
+            init.copy_from_slice(&super::crypto::random_bytes(64));
+            let first = u32::from_le_bytes([init[0], init[1], init[2], init[3]]);
+            let forbidden = matches!(
+                first,
+                0x44414548 | 0x54534f50 | 0x20544547 | 0x4954504f | 0xdddddddd | 0xeeeeeeee
+            ) || init[4..8] == [0, 0, 0, 0] || init[0] == 0xef;
+            if !forbidden {
+                break;
+            }
+        }
+        // Obfuscated Intermediate 标签
+        init[56..60].copy_from_slice(&0xeeeeeeeeu32.to_le_bytes());
+        let mut tx = AesCtr::new(&init[8..40], &init[40..56]);
+        let mut init_rev = init;
+        init_rev.reverse();
+        let rx = AesCtr::new(&init_rev[8..40], &init_rev[40..56]);
+        // 仅加密末尾 8 字节，同时把 tx 流推进 64 字节
+        let mut encrypted_head = init;
+        tx.apply(&mut encrypted_head);
+        let mut head = [0u8; 64];
+        head[..56].copy_from_slice(&init[..56]);
+        head[56..].copy_from_slice(&encrypted_head[56..]);
+
+        let mut s = Self { stream, tx, rx };
+        s.stream.write_all(&head)?;
+        s.stream.flush()?;
+        Ok(s)
+    }
+
+    pub fn send_payload(&mut self, payload: &[u8]) -> io::Result<()> {
+        if payload.len() % 4 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "MTProto payload 必须 4 字节对齐",
+            ));
+        }
+        let mut frame = Vec::with_capacity(4 + payload.len());
+        frame.extend_from_slice(&(payload.len() as i32).to_le_bytes());
+        frame.extend_from_slice(payload);
+        self.tx.apply(&mut frame);
+        self.stream.write_all(&frame)?;
+        self.stream.flush()?;
+        Ok(())
+    }
+
+    pub fn recv_payload(&mut self) -> io::Result<Vec<u8>> {
+        self.recv_payload_timeout(None)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "连接已关闭"))
+    }
+
+    /// 读取一条帧；超时返回 Ok(None)。部分帧读超时可能破坏流状态，调用方应关闭重连。
+    pub fn recv_payload_timeout(&mut self, timeout: Option<Duration>) -> io::Result<Option<Vec<u8>>> {
+        self.stream.set_read_timeout(timeout)?;
+        let mut len_buf = [0u8; 4];
+        match self.stream.read_exact(&mut len_buf) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+        self.rx.apply(&mut len_buf);
+        let len = i32::from_le_bytes(len_buf);
+        if len < 0 || len > 16 * 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Intermediate 帧长度非法：{len}"),
+            ));
+        }
+        let mut payload = vec![0u8; len as usize];
+        self.stream.read_exact(&mut payload)?;
+        self.rx.apply(&mut payload);
+        Ok(Some(payload))
+    }
+}
+
+#[cfg(test)]
+mod ctr_tests {
+    use super::*;
+
+    #[test]
+    fn aes_ctr_roundtrip() {
+        let key = [7u8; 32];
+        let iv = [9u8; 16];
+        let mut a = AesCtr::new(&key, &iv);
+        let mut b = AesCtr::new(&key, &iv);
+        let orig: Vec<u8> = (0..100).map(|i| i as u8).collect();
+        let mut data = orig.clone();
+        a.apply(&mut data);
+        assert_ne!(data, orig);
+        b.apply(&mut data);
+        assert_eq!(data, orig);
+    }
+}

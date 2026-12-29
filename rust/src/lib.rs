@@ -11,7 +11,9 @@
 //! 注意：导出函数全部用 `catch_unwind` 兜底，任何 panic 都转成错误码 / 空结果，
 //! 不把 unwind 跨过 FFI 边界。
 
+pub mod json;
 pub mod mtproto;
+pub mod native;
 
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr, CString};
@@ -20,6 +22,7 @@ use std::os::raw::c_char;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -82,19 +85,7 @@ extern "C" {
     fn dlerror() -> *const c_char;
 }
 
-#[cfg(target_os = "windows")]
-const TD_LIB_NAME: &str = "tdjson.dll";
-#[cfg(target_os = "linux")]
-const TD_LIB_NAME: &str = "libtdjson.so";
-#[cfg(target_os = "android")]
-const TD_LIB_NAME: &str = "libtdjson.so";
 
-#[cfg(target_os = "windows")]
-const TD_SUBDIR: &str = "windows-x64";
-#[cfg(target_os = "linux")]
-const TD_SUBDIR: &str = "linux-x64";
-#[cfg(target_os = "android")]
-const TD_SUBDIR: &str = "android-arm64";
 
 #[cfg(target_os = "android")]
 const DEVICE_MODEL: &str = "Nagigram Android";
@@ -148,18 +139,8 @@ pub extern "C" fn tg_set_client_identity(
     res.unwrap_or(-99)
 }
 
-#[derive(Clone, Copy)]
-struct TdFns {
-    create: unsafe extern "C" fn() -> *mut c_void,
-    send: unsafe extern "C" fn(*mut c_void, *const c_char),
-    receive: unsafe extern "C" fn(*mut c_void, f64) -> *const c_char,
-    destroy: unsafe extern "C" fn(*mut c_void),
-    set_log_verbosity: Option<unsafe extern "C" fn(i32)>,
-    set_log_file_path: Option<unsafe extern "C" fn(*const c_char)>,
-}
-
 struct Account {
-    client: usize,
+    tx: Option<Sender<String>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -167,7 +148,6 @@ struct Account {
 struct Core {
     data_dir: String,
     config: HashMap<String, String>,
-    td_fns: Option<TdFns>,
     accounts: HashMap<i64, Account>,
     next_handle: i64,
     last_error: String,
@@ -178,19 +158,11 @@ struct Core {
 
 static CORE: OnceLock<Mutex<Core>> = OnceLock::new();
 static EVENTS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
-/// 宿主指定的本地库目录（Android：jniLibs 解包后的 nativeLibraryDir）。
-static LIB_DIR: OnceLock<Mutex<String>> = OnceLock::new();
-
-fn lib_dir_mutex() -> &'static Mutex<String> {
-    LIB_DIR.get_or_init(|| Mutex::new(String::new()))
-}
-
 fn core_mutex() -> &'static Mutex<Core> {
     CORE.get_or_init(|| {
         Mutex::new(Core {
             data_dir: String::new(),
             config: HashMap::new(),
-            td_fns: None,
             accounts: HashMap::new(),
             next_handle: 1,
             last_error: String::new(),
@@ -202,6 +174,19 @@ fn core_mutex() -> &'static Mutex<Core> {
 
 fn events() -> &'static Mutex<Vec<String>> {
     EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 把一条业务事件封装成 `{"h":handle,"d":<TDLib JSON>}` 推入全局队列。
+pub fn enqueue_event(handle: i64, event: crate::json::Json) {
+    let d = event.to_json_string();
+    let envelope = format!("{{\"h\":{handle},\"d\":{d}}}");
+    if let Ok(mut q) = events().lock() {
+        q.push(envelope);
+        if q.len() > 30000 {
+            let drop_n = q.len() - 20000;
+            q.drain(0..drop_n);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -312,129 +297,6 @@ fn set_last_error(core: &mut Core, msg: &str) {
     core.last_error = msg.to_string();
 }
 
-fn sym<T>(h: Hmodule, name: &str) -> Result<T, String> {
-    let c = CString::new(name).map_err(|_| "bad symbol name".to_string())?;
-    let p = unsafe {
-        #[cfg(target_os = "windows")]
-        {
-            GetProcAddress(h, c.as_ptr() as *const u8)
-        }
-        #[cfg(unix)]
-        {
-            dlerror();
-            let p = dlsym(h, c.as_ptr());
-            if p.is_null() && !dlerror().is_null() {
-                return Err(format!("tdjson missing symbol: {name}"));
-            }
-            p
-        }
-    };
-    if p.is_null() {
-        return Err(format!("tdjson missing symbol: {name}"));
-    }
-    Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&p) })
-}
-
-fn load_tdlib(data_dir: &str) -> Result<TdFns, String> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(g) = lib_dir_mutex().lock() {
-        if !g.trim().is_empty() {
-            candidates.push(PathBuf::from(&*g).join(TD_LIB_NAME));
-        }
-    }
-    if let Ok(d) = std::env::var("TG_TDLIB_DIR") {
-        candidates.push(PathBuf::from(d).join(TD_LIB_NAME));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(TD_LIB_NAME));
-            candidates.push(dir.join("lib").join(TD_LIB_NAME));
-            candidates.push(dir.join("third_party").join("tdlib").join(TD_SUBDIR).join(TD_LIB_NAME));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(TD_LIB_NAME));
-        candidates.push(cwd.join("lib").join(TD_LIB_NAME));
-        candidates.push(cwd.join("third_party").join("tdlib").join(TD_SUBDIR).join(TD_LIB_NAME));
-    }
-    candidates.push(PathBuf::from(TD_LIB_NAME));
-
-    let mut module: Hmodule = ptr::null_mut();
-    let mut last_err = String::new();
-    for cand in &candidates {
-        if cand.is_absolute() && !cand.exists() {
-            continue;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(dir) = cand.parent() {
-                if !dir.as_os_str().is_empty() && dir.is_absolute() {
-                    let w = wide(&dir.to_string_lossy());
-                    unsafe { SetDllDirectoryW(w.as_ptr()) };
-                }
-            }
-            let w = wide(&cand.to_string_lossy());
-            let h = unsafe { LoadLibraryW(w.as_ptr()) };
-            if !h.is_null() {
-                module = h;
-                break;
-            }
-            last_err = format!("{} 加载失败", cand.display());
-        }
-        #[cfg(unix)]
-        {
-            if let Ok(c) = CString::new(cand.to_string_lossy().as_bytes()) {
-                // RTLD_NOW = 2，RTLD_LOCAL = 0（Linux / Android 一致）。
-                let h = unsafe { dlopen(c.as_ptr(), 2) };
-                if !h.is_null() {
-                    module = h;
-                    break;
-                }
-                let e = unsafe { dlerror() };
-                let detail = if e.is_null() {
-                    String::new()
-                } else {
-                    unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
-                };
-                last_err = format!("{} 加载失败 {detail}", cand.display());
-            }
-        }
-    }
-    if module.is_null() {
-        let hint = if cfg!(target_os = "windows") {
-            "请确认 tdjson.dll 与依赖 DLL 位于程序目录"
-        } else if cfg!(target_os = "android") {
-            "请确认 libtdjson.so 已打包进 APK 的 jniLibs"
-        } else {
-            "请确认 libtdjson.so 及其依赖位于程序 lib 目录"
-        };
-        return Err(format!("{TD_LIB_NAME} 未能加载（{last_err}）；{hint}"));
-    }
-
-    let fns = TdFns {
-        create: sym(module, "td_json_client_create")?,
-        send: sym(module, "td_json_client_send")?,
-        receive: sym(module, "td_json_client_receive")?,
-        destroy: sym(module, "td_json_client_destroy")?,
-        set_log_verbosity: sym(module, "td_set_log_verbosity_level").ok(),
-        set_log_file_path: sym(module, "td_set_log_file_path").ok(),
-    };
-
-    // 日志：只写文件，收敛到 warning 级，避免控制台噪声
-    if let Some(set_level) = fns.set_log_verbosity {
-        unsafe { set_level(2) };
-    }
-    if let Some(set_path) = fns.set_log_file_path {
-        if !data_dir.is_empty() {
-            let log_path = PathBuf::from(data_dir).join("logs").join("tdlib.log");
-            if let Ok(c) = CString::new(log_path.to_string_lossy().as_bytes()) {
-                unsafe { set_path(c.as_ptr()) };
-            }
-        }
-    }
-    Ok(fns)
-}
-
 fn append_log(data_dir: &str, line: &str) {
     if data_dir.is_empty() {
         return;
@@ -501,7 +363,6 @@ pub extern "C" fn tg_init(data_dir: *const c_char) -> i32 {
         }
         let _ = fs::create_dir_all(PathBuf::from(&dir).join("logs"));
         let config = load_config(&dir);
-        let td_res = load_tdlib(&dir);
         let mut core = match core_mutex().lock() {
             Ok(g) => g,
             Err(_) => return -3,
@@ -509,16 +370,7 @@ pub extern "C" fn tg_init(data_dir: *const c_char) -> i32 {
         core.data_dir = dir;
         core.config = config;
         refresh_rules(&mut core);
-        match td_res {
-            Ok(f) => {
-                core.td_fns = Some(f);
-                core.last_error.clear();
-            }
-            Err(e) => {
-                core.td_fns = None;
-                set_last_error(&mut core, &e);
-            }
-        }
+        core.last_error.clear();
         0
     });
     res.unwrap_or(-99)
@@ -526,34 +378,15 @@ pub extern "C" fn tg_init(data_dir: *const c_char) -> i32 {
 
 /// 指定本地库目录（Android：nativeLibraryDir；Windows/Linux 可不调用，默认查程序目录与 lib/）。
 #[no_mangle]
-pub extern "C" fn tg_set_lib_dir(dir: *const c_char) -> i32 {
-    let res = std::panic::catch_unwind(|| {
-        let d = unsafe { cstr_to_string(dir) }.unwrap_or_default();
-        if d.trim().is_empty() {
-            return -1;
-        }
-        let mut g = match lib_dir_mutex().lock() {
-            Ok(g) => g,
-            Err(_) => return -2,
-        };
-        *g = d;
-        0
-    });
-    res.unwrap_or(-99)
+pub extern "C" fn tg_set_lib_dir(_dir: *const c_char) -> i32 {
+    // 兼容旧宿主调用；自研协议层不依赖任何外部动态库。
+    0
 }
 
 #[no_mangle]
 pub extern "C" fn tg_tdlib_available() -> i32 {
-    match core_mutex().lock() {
-        Ok(g) => {
-            if g.td_fns.is_some() {
-                1
-            } else {
-                0
-            }
-        }
-        Err(_) => -1,
-    }
+    // 已切换为内置 Rust MTProto 2.0 协议层，不再加载 TDLib。
+    1
 }
 
 #[no_mangle]
@@ -679,98 +512,55 @@ pub extern "C" fn tg_account_create(
             set_last_error(&mut core, "core 未初始化");
             return -1;
         }
-        let fns = match core.td_fns {
-            Some(f) => f,
-            None => return -1,
-        };
         if api_id <= 0 || hash.is_empty() {
             set_last_error(&mut core, "缺少 api_id / api_hash");
             return -2;
         }
-        let db_dir = PathBuf::from(&core.data_dir).join("accounts").join(&key).join("td");
-        let files_dir = PathBuf::from(&core.data_dir).join("accounts").join(&key).join("files");
-        if fs::create_dir_all(&db_dir).is_err() || fs::create_dir_all(&files_dir).is_err() {
-            set_last_error(&mut core, "账号数据目录创建失败");
-            return -2;
-        }
-
-        let client = unsafe { (fns.create)() };
-        if client.is_null() {
-            set_last_error(&mut core, "TDLib client 创建失败");
-            return -2;
-        }
-
-        // TDLib 1.8.72 的 setTdlibParameters 使用扁平字段；旧版示例的 parameters 包装层会被忽略，
-        // 导致 api_id / api_hash 永远缺失并报 "Valid api_id must be provided"。
+        let data_dir = core.data_dir.clone();
         let (device_model, system_version, application_version) = client_identity();
-        let req = format!(
-            "{{\"@type\":\"setTdlibParameters\",\
-             \"database_directory\":\"{}\",\"files_directory\":\"{}\",\"database_encryption_key\":\"\",\
-             \"use_file_database\":true,\"use_chat_info_database\":true,\"use_message_database\":true,\
-             \"use_secret_chats\":true,\"api_id\":{},\"api_hash\":\"{}\",\
-             \"system_language_code\":\"zh-hans\",\"device_model\":\"{}\",\
-             \"system_version\":\"{}\",\"application_version\":\"{}\",\
-             \"enable_storage_optimizer\":true}}",
-            json_escape(&db_dir.to_string_lossy()),
-            json_escape(&files_dir.to_string_lossy()),
-            api_id,
-            json_escape(&hash),
-            json_escape(&device_model),
-            json_escape(&system_version),
-            json_escape(&application_version),
-        );
-        unsafe {
-            if let Ok(c) = CString::new(req) {
-                (fns.send)(client, c.as_ptr());
-            }
-        }
-
+        let identity = crate::mtproto::rpc::ClientIdentity {
+            device_model: device_model.clone(),
+            system_version: system_version.clone(),
+            app_version: application_version.clone(),
+            system_lang_code: "zh-hans".into(),
+            lang_pack: "android".into(),
+            lang_code: "zh".into(),
+        };
         let handle = core.next_handle;
         core.next_handle += 1;
+        let key_for_thread = key.clone();
+        let (tx, rx) = mpsc::channel::<String>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
-        let client_usize = client as usize;
-        let receive_fn = fns.receive;
         let spawn_res = std::thread::Builder::new()
-            .name(format!("td-account-{handle}"))
+            .name(format!("ngmt-account-{handle}"))
             .spawn(move || {
-                let cli = client_usize as *mut c_void;
-                loop {
-                    if stop_thread.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let p = unsafe { receive_fn(cli, 0.25) };
-                    if p.is_null() {
-                        continue;
-                    }
-                    let raw = unsafe { CStr::from_ptr(p) }.to_string_lossy();
-                    let envelope = format!("{{\"h\":{handle},\"d\":{raw}}}");
-                    if let Ok(mut q) = events().lock() {
-                        q.push(envelope);
-                        if q.len() > 30000 {
-                            let drop_n = q.len() - 20000;
-                            q.drain(0..drop_n);
-                        }
-                    }
-                }
+                let account = crate::native::account::NativeAccount::new(
+                    handle,
+                    api_id as i32,
+                    hash,
+                    &data_dir,
+                    &key_for_thread,
+                    identity,
+                );
+                account.run_worker_with_stop(rx, stop_thread);
             });
         let thread = match spawn_res {
             Ok(t) => t,
             Err(_) => {
-                unsafe { (fns.destroy)(client) };
-                set_last_error(&mut core, "TDLib 事件线程创建失败");
+                set_last_error(&mut core, "协议线程创建失败");
                 return -3;
             }
         };
         core.accounts.insert(
             handle,
             Account {
-                client: client as usize,
+                tx: Some(tx),
                 stop,
                 thread: Some(thread),
             },
         );
-        let log_line = format!("account_create handle={handle} key={key} api_id={api_id}");
+        let log_line = format!("account_create handle={handle} key={key} backend=mtproto-native");
         append_log(&core.data_dir, &log_line);
         handle
     });
@@ -788,19 +578,12 @@ pub extern "C" fn tg_account_send(handle: i64, request: *const c_char) -> i32 {
             Ok(g) => g,
             Err(_) => return -2,
         };
-        let fns = match core.td_fns {
-            Some(f) => f,
-            None => return -3,
-        };
         let acc = match core.accounts.get(&handle) {
             Some(a) => a,
             None => return -4,
         };
-        let c = match CString::new(req) {
-            Ok(c) => c,
-            Err(_) => return -5,
-        };
-        unsafe { (fns.send)(acc.client as *mut c_void, c.as_ptr()) };
+        let Some(tx) = acc.tx.as_ref() else { return -3 };
+        if tx.send(req).is_err() { return -6; }
         0
     });
     res.unwrap_or(-99)
@@ -813,21 +596,15 @@ pub extern "C" fn tg_account_destroy(handle: i64) -> i32 {
             Ok(g) => g,
             Err(_) => return -1,
         };
-        let fns = match core.td_fns {
-            Some(f) => f,
-            None => return -2,
-        };
         let mut acc = match core.accounts.remove(&handle) {
             Some(a) => a,
             None => return -3,
         };
         acc.stop.store(true, Ordering::Relaxed);
-        let close = CString::new("{\"@type\":\"close\"}").unwrap();
-        unsafe { (fns.send)(acc.client as *mut c_void, close.as_ptr()) };
+        acc.tx.take();
         if let Some(t) = acc.thread.take() {
             let _ = t.join();
         }
-        unsafe { (fns.destroy)(acc.client as *mut c_void) };
         append_log(&core.data_dir, &format!("account_destroy handle={handle}"));
         0
     });

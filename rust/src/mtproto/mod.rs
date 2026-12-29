@@ -3,5 +3,7 @@
 pub mod auth;
 pub mod crypto;
 pub mod mtp;
+pub mod rpc;
+pub mod schema;
 pub mod tl;
 pub mod transport;
