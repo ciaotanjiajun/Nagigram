@@ -129,6 +129,8 @@ class AppState extends ChangeNotifier {
       updateDir: dataDir,
       channel: state.config['update_channel'],
     );
+    state.updates.parallelDownload =
+        state.config['download_acceleration'] == 'true';
     state.updates.addListener(state._onUpdateChanged);
     core.startPolling(state._onCoreEvent);
     if (state.demo) {
@@ -569,6 +571,7 @@ class AppState extends ChangeNotifier {
 
   void setDownloadAcceleration(bool value) {
     setBoolSetting('download_acceleration', value);
+    updates.parallelDownload = value;
     for (final acc in accounts) {
       acc.accelerateDownloads = value;
     }

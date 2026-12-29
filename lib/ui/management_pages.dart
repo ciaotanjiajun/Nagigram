@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/fcm_bridge.dart';
+import '../core/media_player.dart';
+import '../core/message_playback.dart';
 import '../core/models.dart';
 import '../core/storage_stats.dart';
 import '../core/td_account.dart';
 import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
+import 'media_player_page.dart';
 import 'settings_widgets.dart';
 import 'touch_feedback.dart';
 
@@ -153,9 +156,27 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     if (path.isEmpty || !File(path).existsSync()) return;
     if (item.kind == 'video') {
       openVideoWithSystem(path);
-    } else {
-      openWithSystem(path);
+      return;
     }
+    if (item.kind == 'audio' || item.kind == 'voice') {
+      final track = item.kind == 'voice'
+          ? voicePlaybackTrack(
+              widget.account,
+              item.message,
+              extraSubtitle: '下载管理',
+            )
+          : audioPlaybackTrack(
+              widget.account,
+              item.message,
+              extraSubtitle: '下载管理',
+            );
+      unawaited(MediaPlayerController.instance.openQueue([track]));
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
+      );
+      return;
+    }
+    openWithSystem(path);
   }
 
   Future<void> _delete(_DownloadItem item) async {

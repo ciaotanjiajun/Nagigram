@@ -7,8 +7,10 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/link_text.dart';
 import '../core/local_file_picker.dart';
+import '../core/media_player.dart';
 import '../core/media_send.dart';
 import '../core/message_album.dart';
+import '../core/message_playback.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
@@ -19,6 +21,7 @@ import 'forward_picker.dart';
 import 'language_picker.dart';
 import 'link_preview_card.dart';
 import 'linkified_text.dart';
+import 'media_player_page.dart';
 import 'message_menu.dart';
 import 'photo_preview_page.dart';
 import 'touch_feedback.dart';
@@ -890,6 +893,7 @@ class _ChatViewState extends State<ChatView> {
           m.voiceError = null;
           widget.account.downloadVoice(m);
         },
+        onPlayVoice: () => _playVoiceMessage(m),
         onRecognizeSpeech: () {
           m.speechRecognitionError = '';
           widget.account.recognizeSpeech(m);
@@ -898,6 +902,7 @@ class _ChatViewState extends State<ChatView> {
           m.audioError = null;
           widget.account.downloadAudio(m);
         },
+        onPlayAudio: () => _playAudioMessage(m),
         onDownloadVideo: () => _playVideoMessage(m),
         onRetrySticker: () {
           m.stickerError = null;
@@ -906,6 +911,32 @@ class _ChatViewState extends State<ChatView> {
       ),
     );
     return _wrapSelection([m], bubble);
+  }
+
+  Future<void> _playAudioMessage(TgMessage m) async {
+    final chatTitle = widget.account.chats[widget.chatId]?.title ?? '';
+    final track = audioPlaybackTrack(
+      widget.account,
+      m,
+      extraSubtitle: chatTitle,
+    );
+    unawaited(MediaPlayerController.instance.openQueue([track]));
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
+    );
+  }
+
+  Future<void> _playVoiceMessage(TgMessage m) async {
+    final chatTitle = widget.account.chats[widget.chatId]?.title ?? '';
+    final track = voicePlaybackTrack(
+      widget.account,
+      m,
+      extraSubtitle: chatTitle,
+    );
+    unawaited(MediaPlayerController.instance.openQueue([track]));
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
+    );
   }
 
   Future<void> _playVideoMessage(TgMessage m) async {
@@ -2260,8 +2291,10 @@ class _MessageBubble extends StatelessWidget {
     required this.onRetryPhoto,
     required this.onDownloadDocument,
     required this.onDownloadVoice,
+    required this.onPlayVoice,
     required this.onRecognizeSpeech,
     required this.onDownloadAudio,
+    required this.onPlayAudio,
     required this.onDownloadVideo,
     required this.onRetrySticker,
   });
@@ -2284,8 +2317,10 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onRetryPhoto;
   final VoidCallback onDownloadDocument;
   final VoidCallback onDownloadVoice;
+  final VoidCallback onPlayVoice;
   final VoidCallback onRecognizeSpeech;
   final VoidCallback onDownloadAudio;
+  final VoidCallback onPlayAudio;
   final VoidCallback onDownloadVideo;
   final VoidCallback onRetrySticker;
 
@@ -2529,10 +2564,6 @@ class _MessageBubble extends StatelessWidget {
     );
   }
 
-  void _openExternal(String path) {
-    openWithSystem(path);
-  }
-
   Widget _stickerView(BuildContext context) {
     if (message.stickerPath.isNotEmpty) {
       final file = File(message.stickerPath);
@@ -2634,7 +2665,7 @@ class _MessageBubble extends StatelessWidget {
     } else if (message.voiceError != null) {
       status = '下载失败：${message.voiceError}';
     } else if (downloaded) {
-      status = size.isEmpty ? '已下载 · 用系统播放器打开' : '$size · 已下载 · 用系统播放器打开';
+      status = size.isEmpty ? '已下载 · 应用内播放' : '$size · 已下载 · 应用内播放';
     } else {
       status = size.isEmpty ? '点击下载后播放' : '$size · 点击下载后播放';
     }
@@ -2704,7 +2735,7 @@ class _MessageBubble extends StatelessWidget {
                 )
               else if (downloaded)
                 TextButton(
-                  onPressed: () => _openExternal(message.voicePath),
+                  onPressed: onPlayVoice,
                   style: TextButton.styleFrom(
                     minimumSize: const Size(0, 32),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2877,7 +2908,7 @@ class _MessageBubble extends StatelessWidget {
     } else if (message.audioError != null) {
       status = '下载失败：${message.audioError}';
     } else if (downloaded) {
-      status = meta.isEmpty ? '已下载 · 用系统播放器打开' : '$meta · 已下载 · 用系统播放器打开';
+      status = meta.isEmpty ? '已下载 · 应用内播放' : '$meta · 已下载 · 应用内播放';
     } else {
       status = meta.isEmpty ? '点击下载后播放' : '$meta · 点击下载后播放';
     }
@@ -2957,7 +2988,7 @@ class _MessageBubble extends StatelessWidget {
             )
           else if (downloaded)
             TextButton(
-              onPressed: () => _openExternal(message.audioPath),
+              onPressed: onPlayAudio,
               style: TextButton.styleFrom(
                 minimumSize: const Size(0, 32),
                 padding: const EdgeInsets.symmetric(horizontal: 8),

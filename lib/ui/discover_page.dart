@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/media_player.dart';
+import '../core/message_playback.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
-import 'chat_view.dart' show openWithSystem;
+import 'media_player_page.dart';
 import 'content_search_page.dart';
+import 'recent_calls_page.dart';
 import 'settings_widgets.dart';
 import 'timeline_page.dart';
 import 'video_page.dart';
@@ -95,6 +99,21 @@ class DiscoverPage extends StatelessWidget {
                     onTap: () =>
                         _open(context, _MusicPlaylistsPage(account: account)),
                   ),
+                  SettingsRow(
+                    icon: Icons.phone_in_talk_rounded,
+                    title: '最近通话',
+                    showChevron: true,
+                    onTap: () => _open(
+                      context,
+                      RecentCallsPage(
+                        account: account,
+                        onOpenChat: (id) {
+                          Navigator.of(context).pop();
+                          onOpenChat(id);
+                        },
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -170,6 +189,27 @@ class _MusicPlaylistsPageState extends State<_MusicPlaylistsPage> {
         _loading = false;
       });
     }
+  }
+
+  Future<void> _playFrom(int index) async {
+    if (index < 0 || index >= _items.length) return;
+    final m = _items[index];
+    final trackId = 'audio:${m.chatId}:${m.id}';
+    if (MediaPlayerController.instance.current?.id != trackId) {
+      final tracks = audioPlaybackQueue(
+        widget.account,
+        _items,
+        subtitleOf: (item) =>
+            widget.account.chats[item.chatId]?.title ?? '未知会话',
+      );
+      if (tracks.isEmpty) return;
+      unawaited(
+        MediaPlayerController.instance.openQueue(tracks, startIndex: index),
+      );
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
+    );
   }
 
   Future<void> _loadMore() async {
@@ -327,7 +367,7 @@ class _MusicPlaylistsPageState extends State<_MusicPlaylistsPage> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '跨会话汇总主列表里的音乐与音频消息',
+                            '点击即加入应用内队列，自动连续播放下一首',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: scheme.onPrimaryContainer.withValues(
@@ -337,6 +377,12 @@ class _MusicPlaylistsPageState extends State<_MusicPlaylistsPage> {
                           ),
                         ],
                       ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: () => _playFrom(0),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                      label: const Text('播放全部'),
                     ),
                   ],
                 ),
@@ -352,6 +398,7 @@ class _MusicPlaylistsPageState extends State<_MusicPlaylistsPage> {
                     chatTitle:
                         widget.account.chats[_items[i].chatId]?.title ?? '未知会话',
                     account: widget.account,
+                    onPlay: () => _playFrom(i),
                   ),
                 ),
               if (_hasMore)
@@ -379,61 +426,21 @@ class _MusicPlaylistsPageState extends State<_MusicPlaylistsPage> {
   }
 }
 
-class _MusicRow extends StatefulWidget {
+class _MusicRow extends StatelessWidget {
   const _MusicRow({
     super.key,
     required this.index,
     required this.message,
     required this.chatTitle,
     required this.account,
+    required this.onPlay,
   });
 
   final int index;
   final TgMessage message;
   final String chatTitle;
   final TdAccount account;
-
-  @override
-  State<_MusicRow> createState() => _MusicRowState();
-}
-
-class _MusicRowState extends State<_MusicRow> {
-  bool _busy = false;
-
-  Future<void> _play() async {
-    if (_busy) return;
-    final m = widget.message;
-    final local = m.audioPath;
-    if (local.isNotEmpty && File(local).existsSync()) {
-      openWithSystem(local);
-      return;
-    }
-    setState(() => _busy = true);
-    try {
-      await widget.account.downloadAudio(m);
-      if (!mounted) return;
-      final path = m.audioPath;
-      if (path.isNotEmpty && File(path).existsSync()) {
-        openWithSystem(path);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('音频加载失败：${m.audioError ?? '未完成'}')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '音频加载失败：${e.toString().replaceFirst('Exception: ', '')}',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  final VoidCallback onPlay;
 
   String _formatBytes(int bytes) {
     if (bytes <= 0) return '';
@@ -447,116 +454,147 @@ class _MusicRowState extends State<_MusicRow> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final m = widget.message;
-    final downloaded = m.audioPath.isNotEmpty && File(m.audioPath).existsSync();
+    final m = message;
     final performer = m.audioPerformer.trim();
     final meta = <String>[
       if (performer.isNotEmpty) performer,
-      widget.chatTitle,
+      chatTitle,
     ].join(' · ');
     final duration = m.audioDuration > 0 ? formatDuration(m.audioDuration) : '';
     final size = _formatBytes(m.audioSize);
-    final detail = [
-      if (duration.isNotEmpty) duration,
-      if (size.isNotEmpty) size,
-      if (downloaded) '已下载',
-    ].join(' · ');
-    return Material(
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: _busy ? null : _play,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 34,
-                child: Text(
-                  '${widget.index}'.padLeft(2, '0'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  downloaded
-                      ? Icons.graphic_eq_rounded
-                      : Icons.music_note_rounded,
-                  color: scheme.onPrimaryContainer,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      m.audioLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      meta.isEmpty
-                          ? detail
-                          : (detail.isEmpty ? meta : '$meta · $detail'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+    return AnimatedBuilder(
+      animation: MediaPlayerController.instance,
+      builder: (context, _) {
+        final controller = MediaPlayerController.instance;
+        final trackId = 'audio:${m.chatId}:${m.id}';
+        final active = controller.current?.id == trackId;
+        final busy = active && controller.loading;
+        final downloaded =
+            m.audioPath.isNotEmpty && File(m.audioPath).existsSync();
+        final detail = [
+          if (duration.isNotEmpty) duration,
+          if (size.isNotEmpty) size,
+          if (busy)
+            '正在加载'
+          else if (active && controller.playing)
+            '正在播放'
+          else if (active)
+            '已暂停'
+          else if (downloaded)
+            '已下载',
+        ].join(' · ');
+        return Material(
+          color: scheme.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(
+              color: active
+                  ? scheme.primary.withValues(alpha: 0.55)
+                  : scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onPlay,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 34,
+                    child: Text(
+                      '$index'.padLeft(2, '0'),
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                        color: active
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 4),
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      active
+                          ? Icons.graphic_eq_rounded
+                          : (downloaded
+                                ? Icons.graphic_eq_rounded
+                                : Icons.music_note_rounded),
+                      color: scheme.onPrimaryContainer,
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          m.audioLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: active ? scheme.primary : scheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          meta.isEmpty
+                              ? detail
+                              : (detail.isEmpty ? meta : '$meta · $detail'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: active
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (busy)
+                    const Padding(
+                      padding: EdgeInsets.all(11),
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2.2),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: active ? '打开播放器' : '播放并加入队列',
+                      onPressed: onPlay,
+                      icon: Icon(
+                        active
+                            ? (controller.playing
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded)
+                            : (downloaded
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.download_rounded),
+                        color: scheme.primary,
+                      ),
+                    ),
+                ],
               ),
-              const SizedBox(width: 8),
-              if (_busy || m.audioLoading)
-                const Padding(
-                  padding: EdgeInsets.all(11),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2.2),
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: downloaded ? '播放' : '下载并播放',
-                  onPressed: _play,
-                  icon: Icon(
-                    downloaded
-                        ? Icons.play_arrow_rounded
-                        : Icons.download_rounded,
-                    color: scheme.primary,
-                  ),
-                ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

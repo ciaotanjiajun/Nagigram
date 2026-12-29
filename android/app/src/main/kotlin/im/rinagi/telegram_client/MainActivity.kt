@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -35,6 +36,11 @@ class MainActivity : FlutterActivity() {
     private var voiceRecorder: MediaRecorder? = null
     private var voiceRecordFile: File? = null
     private var voiceRecordStartedAt: Long = 0L
+    private var audioPlayer: MediaPlayer? = null
+    private var audioPrepared: Boolean = false
+    private var audioCompleted: Boolean = false
+    private var audioError: String? = null
+    private var pendingAudioOpen: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -177,6 +183,58 @@ class MainActivity : FlutterActivity() {
                         } else {
                             installApk(path, result)
                         }
+                    }
+                    "audioOpen" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.success(false)
+                        } else {
+                            openAudio(path, result)
+                        }
+                    }
+                    "audioPlay" -> result.success(playAudio())
+                    "audioPause" -> {
+                        pauseAudio()
+                        result.success(true)
+                    }
+                    "audioSeek" -> {
+                        val ms = call.argument<Number>("position")?.toLong() ?: 0L
+                        seekAudio(ms)
+                        result.success(true)
+                    }
+                    "audioStop" -> {
+                        releaseAudio()
+                        result.success(true)
+                    }
+                    "audioState" -> {
+                        val player = audioPlayer
+                        var playing = false
+                        var position = 0L
+                        var duration = 0L
+                        if (player != null && audioPrepared) {
+                            try {
+                                playing = player.isPlaying
+                            } catch (_: Exception) {
+                                playing = false
+                            }
+                            try {
+                                position = player.currentPosition.toLong()
+                                duration = player.duration.toLong()
+                            } catch (_: Exception) {
+                                // 状态切换瞬间读取失败时保持 0。
+                            }
+                        }
+                        if (audioCompleted && duration > 0) position = duration
+                        result.success(
+                            mapOf(
+                                "prepared" to audioPrepared,
+                                "playing" to playing,
+                                "completed" to audioCompleted,
+                                "position" to position,
+                                "duration" to duration,
+                                "error" to audioError,
+                            )
+                        )
                     }
                     "startVoiceRecord" -> startVoiceRecord(result)
                     "stopVoiceRecord" -> stopVoiceRecord(result)
@@ -532,6 +590,124 @@ class MainActivity : FlutterActivity() {
         }.start()
     }
 
+    // 应用内音频播放：MediaPlayer 支持本地音频的播放 · 暂停 · 进度与自动完成回调。
+    private fun openAudio(path: String, result: MethodChannel.Result) {
+        releaseAudio()
+        val file = File(path)
+        if (!file.exists()) {
+            result.success(false)
+            return
+        }
+        audioPrepared = false
+        audioCompleted = false
+        audioError = null
+        pendingAudioOpen = result
+        val player = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            MediaPlayer()
+        } else {
+            @Suppress("DEPRECATION")
+            MediaPlayer()
+        }
+        audioPlayer = player
+        try {
+            player.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            player.setDataSource(path)
+            player.setOnPreparedListener {
+                if (audioPlayer !== player) return@setOnPreparedListener
+                audioPrepared = true
+                val cb = pendingAudioOpen
+                pendingAudioOpen = null
+                cb?.success(true)
+            }
+            player.setOnCompletionListener {
+                if (audioPlayer !== player) return@setOnCompletionListener
+                audioCompleted = true
+            }
+            player.setOnErrorListener { _, what, extra ->
+                if (audioPlayer === player) {
+                    audioError = "音频播放失败 · $what/$extra"
+                    audioPrepared = false
+                    val cb = pendingAudioOpen
+                    pendingAudioOpen = null
+                    cb?.success(false)
+                }
+                true
+            }
+            player.prepareAsync()
+        } catch (e: Exception) {
+            audioError = e.message ?: "无法打开音频文件"
+            audioPrepared = false
+            val cb = pendingAudioOpen
+            pendingAudioOpen = null
+            cb?.success(false)
+            releaseAudio()
+        }
+    }
+
+    private fun playAudio(): Boolean {
+        val player = audioPlayer
+        if (player == null || !audioPrepared) return false
+        return try {
+            if (!player.isPlaying) {
+                if (audioCompleted) {
+                    player.seekTo(0)
+                    audioCompleted = false
+                }
+                player.start()
+            }
+            true
+        } catch (e: Exception) {
+            audioError = e.message ?: "音频播放失败"
+            false
+        }
+    }
+
+    private fun pauseAudio() {
+        val player = audioPlayer
+        if (player == null || !audioPrepared) return
+        try {
+            if (player.isPlaying) player.pause()
+        } catch (_: Exception) {
+            // 状态切换异常时忽略。
+        }
+    }
+
+    private fun seekAudio(positionMs: Long) {
+        val player = audioPlayer
+        if (player == null || !audioPrepared) return
+        try {
+            val target = positionMs.coerceAtLeast(0L).toInt()
+            player.seekTo(target)
+            audioCompleted = false
+        } catch (_: Exception) {
+            // 忽略 seek 失败。
+        }
+    }
+
+    private fun releaseAudio() {
+        val player = audioPlayer
+        audioPlayer = null
+        audioPrepared = false
+        audioCompleted = false
+        pendingAudioOpen?.success(false)
+        pendingAudioOpen = null
+        try {
+            player?.stop()
+        } catch (_: Exception) {
+            // 尚未 prepare 时 stop 可能抛异常。
+        }
+        try {
+            player?.release()
+        } catch (_: Exception) {
+            // 忽略释放异常。
+        }
+    }
+
     // 录制语音消息：首次使用先申请麦克风权限，成功后在应用缓存目录生成 M4A 文件。
     private fun startVoiceRecord(result: MethodChannel.Result) {
         if (voiceRecorder != null) {
@@ -798,6 +974,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         cancelVoiceRecord()
+        releaseAudio()
         NagigramFcmBus.listener = null
         super.onDestroy()
     }

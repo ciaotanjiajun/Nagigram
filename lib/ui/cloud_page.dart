@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/link_text.dart';
+import '../core/media_player.dart';
+import '../core/message_playback.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/telegram_link.dart';
@@ -11,6 +14,7 @@ import 'chat_view.dart' show openVideoWithSystem, openWithSystem;
 import 'link_preview_card.dart';
 import 'hashtag_search_page.dart';
 import 'linkified_text.dart';
+import 'media_player_page.dart';
 import 'photo_preview_page.dart';
 import 'widgets.dart';
 
@@ -727,6 +731,17 @@ class _SavedRowState extends State<_SavedRow> {
     }
   }
 
+  Future<void> _playInAppPlayer({required bool voice}) async {
+    if (_busy) return;
+    final track = voice
+        ? voicePlaybackTrack(acc, m, extraSubtitle: '我的收藏')
+        : audioPlaybackTrack(acc, m, extraSubtitle: '我的收藏');
+    unawaited(MediaPlayerController.instance.openQueue([track]));
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
+    );
+  }
+
   Future<void> _openSticker() async {
     if (_busy) return;
     if (m.stickerPath.isNotEmpty && File(m.stickerPath).existsSync()) {
@@ -787,21 +802,11 @@ class _SavedRowState extends State<_SavedRow> {
       return;
     }
     if (m.isVoice) {
-      await _openMedia(
-        pathOf: () => m.voicePath,
-        download: () => acc.downloadVoice(m),
-        errorOf: () => m.voiceError,
-        fallbackError: '未完成',
-      );
+      await _playInAppPlayer(voice: true);
       return;
     }
     if (m.isAudio) {
-      await _openMedia(
-        pathOf: () => m.audioPath,
-        download: () => acc.downloadAudio(m),
-        errorOf: () => m.audioError,
-        fallbackError: '未完成',
-      );
+      await _playInAppPlayer(voice: false);
       return;
     }
     await _showTextDialog();

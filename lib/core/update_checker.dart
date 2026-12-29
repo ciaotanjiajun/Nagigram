@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 
 import 'app_version.dart';
 import 'link_text.dart';
+import 'parallel_download.dart';
 import 'sha256.dart';
 
 const String updateRepo = 'https://github.com/ciaotanjiajun/Nagigram';
@@ -297,6 +298,7 @@ class UpdateChecker extends ChangeNotifier {
   bool downloading = false;
   bool verifying = false;
   bool installing = false;
+  bool parallelDownload = false;
   double progress = 0;
   String? downloadError;
   File? downloadedFile;
@@ -503,17 +505,26 @@ class UpdateChecker extends ChangeNotifier {
     notifyListeners();
     try {
       if (part.existsSync()) part.deleteSync();
-      await _downloadTo(Uri.parse(asset.url), part, asset.size, (
-        received,
-        total,
-      ) {
+      void report(int received, int total) {
         if (total <= 0) return;
         final next = (received / total).clamp(0.0, 1.0).toDouble();
         if (next >= 1.0 || next - progress >= 0.005) {
           progress = next;
           notifyListeners();
         }
-      });
+      }
+
+      if (parallelDownload) {
+        await downloadHttpParallel(
+          Uri.parse(asset.url),
+          part,
+          expectedSize: asset.size,
+          headers: {'User-Agent': 'Nagigram/${AppVersion.display}'},
+          onProgress: report,
+        );
+      } else {
+        await _downloadTo(Uri.parse(asset.url), part, asset.size, report);
+      }
       downloading = false;
       verifying = true;
       notifyListeners();
@@ -539,6 +550,12 @@ class UpdateChecker extends ChangeNotifier {
       } catch (_) {}
       notifyListeners();
       if (e is UpdateException) rethrow;
+      if (e is ParallelDownloadException) {
+        if (e.message.startsWith('下载失败：HTTP')) {
+          throw UpdateException(e.message);
+        }
+        throw UpdateException('下载失败，请检查网络后重试');
+      }
       if (e is TimeoutException ||
           e is SocketException ||
           e is HandshakeException ||

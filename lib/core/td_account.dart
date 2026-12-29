@@ -17,6 +17,44 @@ import 'storage_stats.dart';
 import 'telegram_link.dart';
 import 'video_stream_server.dart';
 
+/// 演示模式回退音频：生成可真实播放的短 WAV 音调，避免占位文本导致播放器报错。
+String _writeDemoToneWav(String path, {int seconds = 3, double frequency = 440}) {
+  const sampleRate = 22050;
+  final sampleCount = sampleRate * seconds;
+  final dataSize = sampleCount * 2;
+  final data = ByteData(44 + dataSize);
+  void writeAscii(int offset, String text) {
+    for (var i = 0; i < text.length; i++) {
+      data.setUint8(offset + i, text.codeUnitAt(i));
+    }
+  }
+
+  writeAscii(0, 'RIFF');
+  data.setUint32(4, 36 + dataSize, Endian.little);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  data.setUint32(16, 16, Endian.little);
+  data.setUint16(20, 1, Endian.little);
+  data.setUint16(22, 1, Endian.little);
+  data.setUint32(24, sampleRate, Endian.little);
+  data.setUint32(28, sampleRate * 2, Endian.little);
+  data.setUint16(32, 2, Endian.little);
+  data.setUint16(34, 16, Endian.little);
+  writeAscii(36, 'data');
+  data.setUint32(40, dataSize, Endian.little);
+  for (var i = 0; i < sampleCount; i++) {
+    final t = i / sampleRate;
+    final fadeIn = math.min(1.0, i / (sampleRate * 0.05));
+    final fadeOut = math.min(1.0, (sampleCount - i) / (sampleRate * 0.08));
+    final amp = 0.22 * math.min(fadeIn, fadeOut);
+    final value = (math.sin(2 * math.pi * frequency * t) * amp * 32767).round();
+    data.setInt16(44 + i * 2, value, Endian.little);
+  }
+  final file = File(path);
+  file.writeAsBytesSync(data.buffer.asUint8List(), flush: true);
+  return file.path;
+}
+
 /// 群聊发言人资料缓存（头像与昵称来自 TDLib User）。
 class TgUserInfo {
   String name = '';
@@ -2539,8 +2577,8 @@ class TdAccount extends ChangeNotifier {
           )..createSync(recursive: true);
           final file = File(
             '${dir.path}${Platform.pathSeparator}demo_voice.wav',
-          )..writeAsStringSync('demo voice placeholder', flush: true);
-          m.voicePath = file.path;
+          );
+          m.voicePath = _writeDemoToneWav(file.path, seconds: 2, frequency: 520);
         }
         return;
       }
@@ -2615,8 +2653,8 @@ class TdAccount extends ChangeNotifier {
           )..createSync(recursive: true);
           final file = File(
             '${dir.path}${Platform.pathSeparator}demo_audio.wav',
-          )..writeAsStringSync('demo audio placeholder', flush: true);
-          m.audioPath = file.path;
+          );
+          m.audioPath = _writeDemoToneWav(file.path, seconds: 4, frequency: 392);
         }
         return;
       }
@@ -2651,6 +2689,23 @@ class TdAccount extends ChangeNotifier {
       m.audioLoading = false;
       notifyListeners();
     }
+  }
+
+  /// 下载加速：把后续要播放的音频提前加入 TDLib 下载列表，让多首媒体并行准备；
+  /// 单文件的真实并发受 TDLib `downloadFile` 取消旧 range 请求限制，因此这里做多任务预取与提高优先级。
+  void prefetchAudio(TgMessage m) {
+    if (!accelerateDownloads || demo) return;
+    if (!m.isAudio || m.audioFileId <= 0) return;
+    if (m.audioPath.isNotEmpty && File(m.audioPath).existsSync()) return;
+    if (m.id <= 0 || m.chatId <= 0) return;
+    unawaited(
+      invoke('addFileToDownloads', {
+        'file_id': m.audioFileId,
+        'chat_id': m.chatId,
+        'message_id': m.id,
+        'priority': 20,
+      }).catchError((_) => <String, dynamic>{}),
+    );
   }
 
   /// 准备视频播放地址：所有平台都启动 TDLib 后台下载，并通过本机 HTTP 流立即返回
@@ -3281,6 +3336,68 @@ class TdAccount extends ChangeNotifier {
       messages: out,
       nextOffset: next,
       hasMore: next.isNotEmpty && out.isNotEmpty,
+      total: total,
+    );
+  }
+
+  /// 最近通话：调用 TDLib `searchCallMessages`，解析 `messageCall` 通话记录。
+  /// `onlyMissed` 为 true 时只返回未接来电；`offset` 为 TDLib 下一页游标。
+  Future<MediaSlice> searchCallMessages({
+    String offset = '',
+    int limit = 40,
+    bool onlyMissed = false,
+  }) async {
+    if (demo) {
+      final all = <TgMessage>[];
+      final seen = <String>{};
+      for (final list in messages.values) {
+        for (final m in list) {
+          if (!m.isCall) continue;
+          if (onlyMissed && !m.callMissed) continue;
+          if (seen.add('${m.chatId}:${m.id}')) all.add(m);
+        }
+      }
+      all.sort((a, b) => b.date.compareTo(a.date));
+      final start = int.tryParse(offset) ?? 0;
+      if (start >= all.length) {
+        return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+      }
+      final end = (start + limit).clamp(0, all.length);
+      return MediaSlice(
+        messages: all.sublist(start, end),
+        nextOffset: end < all.length ? '$end' : '',
+        hasMore: end < all.length,
+        total: all.length,
+      );
+    }
+
+    final res = await invokeChecked('searchCallMessages', {
+      'offset': offset,
+      'limit': limit,
+      'only_missed': onlyMissed,
+    }, const Duration(seconds: 30));
+    final rawList = res['messages'];
+    final out = <TgMessage>[];
+    final seen = <String>{};
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final raw = Map<String, dynamic>.from(item);
+        final m = TgMessage.fromRaw(raw);
+        if (m.id == 0 || !m.isCall) continue;
+        if (!seen.add('${m.chatId}:${m.id}')) continue;
+        out.add(m);
+      }
+    }
+    final next = res['next_offset'];
+    final nextOffset = next is String ? next : '';
+    final total = res['total_count'] is num
+        ? (res['total_count'] as num).toInt()
+        : 0;
+    return MediaSlice(
+      messages: out,
+      nextOffset: nextOffset,
+      hasMore: nextOffset.isNotEmpty && out.isNotEmpty,
       total: total,
     );
   }
@@ -5197,6 +5314,42 @@ class TdAccount extends ChangeNotifier {
             firstName: 'Carol',
             lastName: 'Wang',
           ),
+        ),
+        TgMessage(
+          id: 113,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 4200,
+          text: '[通话] 未接来电',
+          isCall: true,
+          callUniqueId: 7001,
+          callDuration: 0,
+          callIsVideo: false,
+          callDiscardReason: 'callDiscardReasonMissed',
+        ),
+        TgMessage(
+          id: 114,
+          chatId: 1,
+          isOutgoing: true,
+          date: now - 3800,
+          text: '[通话] 已拨出',
+          isCall: true,
+          callUniqueId: 7002,
+          callDuration: 185,
+          callIsVideo: true,
+          callDiscardReason: 'callDiscardReasonHungUp',
+        ),
+        TgMessage(
+          id: 115,
+          chatId: 1,
+          isOutgoing: false,
+          date: now - 3400,
+          text: '[通话] 已接听',
+          isCall: true,
+          callUniqueId: 7003,
+          callDuration: 64,
+          callIsVideo: false,
+          callDiscardReason: 'callDiscardReasonHungUp',
         ),
       ],
     );

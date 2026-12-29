@@ -14,6 +14,7 @@ import 'adaptive_layout.dart';
 import 'chats_page.dart';
 import 'contacts_page.dart';
 import 'discover_page.dart';
+import 'media_player_page.dart';
 import 'settings_page.dart';
 import 'touch_feedback.dart';
 import 'update_dialog.dart';
@@ -474,7 +475,15 @@ class _HomePageState extends State<HomePage>
             if (narrow) {
               final chatOpen = _navIndex == 0 && _selectedChatId != null;
               return Scaffold(
-                body: SafeArea(bottom: chatOpen, child: pageView),
+                body: SafeArea(
+                  bottom: chatOpen,
+                  child: Column(
+                    children: [
+                      Expanded(child: pageView),
+                      if (!chatOpen) const MiniPlayerBar(),
+                    ],
+                  ),
+                ),
                 bottomNavigationBar: chatOpen
                     ? null
                     : NavigationBar(
@@ -575,7 +584,14 @@ class _HomePageState extends State<HomePage>
                     ),
                   ),
                   const VerticalDivider(width: 1),
-                  Expanded(child: pageView),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Expanded(child: pageView),
+                        const MiniPlayerBar(),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             );

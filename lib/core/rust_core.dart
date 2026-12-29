@@ -34,6 +34,9 @@ class RustCore {
   final DynamicLibrary _lib;
   static RustCore? _instance;
 
+  /// 仅用于演示模式与单元测试：不加载动态库，也不绑定任何原生符号。
+  RustCore.inert() : _lib = DynamicLibrary.process();
+
   late final int Function(Pointer<Uint8>) _init;
   late final Pointer<Uint8> Function() _version;
   late final Pointer<Uint8> Function(int) _alloc;

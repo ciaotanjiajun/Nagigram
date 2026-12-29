@@ -360,6 +360,11 @@ class TgMessage {
     this.editDate = 0,
     this.isPinned = false,
     this.mediaAlbumId = 0,
+    this.isCall = false,
+    this.callUniqueId = 0,
+    this.callDuration = 0,
+    this.callIsVideo = false,
+    this.callDiscardReason = '',
   });
 
   int id;
@@ -419,6 +424,37 @@ class TgMessage {
   /// 相册分组 id：Telegram 把同一组多图 / 多视频拆成多条 message，
   /// 共享同一个非 0 的 media_album_id；0 表示普通单条消息。
   int mediaAlbumId;
+
+  /// messageCall：通话记录，来自 TDLib `messageCall` 与 `callDiscardReason`。
+  bool isCall;
+  int callUniqueId;
+  int callDuration;
+  bool callIsVideo;
+  String callDiscardReason;
+
+  /// 未接来电：对方来电但未接通，或本次呼叫被丢弃为 missed。
+  bool get callMissed =>
+      isCall && callDiscardReason == 'callDiscardReasonMissed';
+
+  bool get callDeclined => isCall && callDiscardReason == 'callDiscardReasonDeclined';
+
+  String get callKindLabel => callIsVideo ? '视频通话' : '语音通话';
+
+  /// 最近通话列表里的状态文案。
+  String get callStatusLabel {
+    if (!isCall) return '';
+    if (callMissed) return '未接来电';
+    if (callDeclined) return isOutgoing ? '对方已拒接' : '已拒接';
+    if (callDuration > 0) return isOutgoing ? '已拨出' : '已接听';
+    if (callDiscardReason == 'callDiscardReasonDisconnected') return '通话中断';
+    if (callDiscardReason == 'callDiscardReasonHungUp') {
+      return isOutgoing ? '已取消' : '未接来电';
+    }
+    return isOutgoing ? '未接通' : '未接来电';
+  }
+
+  String get callSummary =>
+      isCall ? '$callStatusLabel · $callKindLabel' : '';
 
   bool get isEdited => editDate > 0;
 
@@ -563,7 +599,13 @@ class TgMessage {
 
   /// 可以送去翻译的文本（图片/文件/语音/视频消息用说明文字，避免把“[图片]”“[语音]”等占位也翻一遍；贴纸与联系人名片不翻译）
   String get translatableText =>
-      (isPhoto || isDocument || isVoice || isAudio || isVideo || isContact)
+      (isPhoto ||
+          isDocument ||
+          isVoice ||
+          isAudio ||
+          isVideo ||
+          isContact ||
+          isCall)
       ? caption
       : text;
 
@@ -577,12 +619,14 @@ class TgMessage {
       !isVideo &&
       !isSticker &&
       !isContact &&
+      !isCall &&
       text.trim().isNotEmpty;
 
   /// 消息菜单与回复引用里使用的简短预览。
   String get actionPreview {
     final body = translatableText.trim();
     if (body.isNotEmpty) return body;
+    if (isCall) return '[通话] $callStatusLabel';
     if (isContact) return contact!.copyText;
     if (isPhoto) return '[图片]';
     if (isVideo) return '[视频]';
@@ -695,6 +739,19 @@ class TgMessage {
               localPath.isNotEmpty) {
             audioPath = localPath;
           }
+        }
+      }
+    } else if (content['@type'] == 'messageCall') {
+      final call = content['call'];
+      if (call is Map) {
+        isCall = true;
+        callDuration = (call['duration'] is num)
+            ? (call['duration'] as num).toInt()
+            : 0;
+        callIsVideo = call['is_video'] == true;
+        final reason = call['discard_reason'];
+        if (reason is Map) {
+          callDiscardReason = (reason['@type'] as String?) ?? '';
         }
       }
     }
@@ -887,6 +944,32 @@ class TgMessage {
       if (audioFileId <= 0) isAudio = false;
     }
 
+    // ── 通话记录 messageCall ──
+    var isCall = type == 'messageCall';
+    var callUniqueId = 0;
+    var callDuration = 0;
+    var callIsVideo = false;
+    var callDiscardReason = '';
+    if (isCall && content != null) {
+      final call = content['call'];
+      if (call is Map) {
+        final rawUnique = call['unique_id'];
+        if (rawUnique is num) {
+          callUniqueId = rawUnique.toInt();
+        } else if (rawUnique is String) {
+          callUniqueId = int.tryParse(rawUnique) ?? 0;
+        }
+        callDuration = (call['duration'] is num)
+            ? (call['duration'] as num).toInt()
+            : 0;
+        callIsVideo = call['is_video'] == true;
+        final reason = call['discard_reason'];
+        if (reason is Map) {
+          callDiscardReason = (reason['@type'] as String?) ?? '';
+        }
+      }
+    }
+
     // ── 视频 messageVideo / 动图 messageAnimation ──
     // 动图本质也是 mp4 视频，统一按视频字段保存；收藏和网盘里才能下载并用系统播放器打开。
     final isAnimation = type == 'messageAnimation';
@@ -1073,6 +1156,11 @@ class TgMessage {
       mediaAlbumId: raw['media_album_id'] is num
           ? (raw['media_album_id'] as num).toInt()
           : int.tryParse('${raw['media_album_id'] ?? ''}') ?? 0,
+      isCall: isCall,
+      callUniqueId: callUniqueId,
+      callDuration: callDuration,
+      callIsVideo: callIsVideo,
+      callDiscardReason: callDiscardReason,
     );
   }
 }
