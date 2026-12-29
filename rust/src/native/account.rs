@@ -64,6 +64,9 @@ pub struct NativeAccount {
     pub chats: HashMap<i64, ChatRec>,
     pub pending_me: Option<TlObject>,
     pub files: HashMap<i64, FileLoc>,
+    pub password_algo: Option<TlObject>,
+    pub password_srp_id: i64,
+    pub password_srp_b: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -112,6 +115,9 @@ impl NativeAccount {
             chats: HashMap::new(),
             pending_me: None,
             files: HashMap::new(),
+            password_algo: None,
+            password_srp_id: 0,
+            password_srp_b: Vec::new(),
         }
     }
 
@@ -588,13 +594,14 @@ impl NativeAccount {
         match typ {
             "setAuthenticationPhoneNumber" => self.auth_send_code(req),
             "checkAuthenticationCode" => self.auth_check_code(req),
+            "checkAuthenticationPassword" => self.auth_check_password(req),
             "resendAuthenticationCode" => self.auth_resend_code(req),
             "getMe" => self.get_me(),
             "loadChats" => self.load_chats(req),
             "getChat" => self.get_chat(req),
             "createPrivateChat" => self.create_private_chat(req),
             "getUser" => self.get_user(req),
-            "getUserFullInfo" => self.get_user(req),
+            "getUserFullInfo" => self.get_user_full_info(req),
             "getBasicGroup" => self.get_basic_group(req),
             "getSupergroup" => self.get_supergroup(req),
             "getBasicGroupFullInfo" => self.get_basic_group_full_info(req),
@@ -609,7 +616,10 @@ impl NativeAccount {
             "setUserPrivacySettingRules" => self.set_privacy_rules(req),
             "searchMessages" => self.search_messages(req),
             "registerDevice" => Ok(empty_ok()),
-            "setDefaultMessageAutoDeleteTime" => Ok(empty_ok()),
+            "setDefaultMessageAutoDeleteTime" => self.set_default_auto_delete(req),
+            "setAuthenticationEmailAddress" => Err(RpcError::new(400, "邮箱验证登录尚未迁移到自研协议层")),
+            "checkAuthenticationEmailCode" => Err(RpcError::new(400, "邮箱验证登录尚未迁移到自研协议层")),
+            "setProfilePhoto" => self.set_profile_photo(req),
             "addFileToDownloads" => Ok(empty_ok()),
             "recognizeSpeech" => Err(RpcError::new(404, "语音转文字尚未迁移到自研协议层")),
             "getContacts" => self.get_contacts(),
@@ -629,7 +639,7 @@ impl NativeAccount {
             "deleteMessages" => self.delete_messages(req),
             "pinChatMessage" => self.pin_message(req, true),
             "unpinChatMessage" => self.pin_message(req, false),
-            "getDefaultMessageAutoDeleteTime" => Ok(Json::obj(vec![("@type", "messageAutoDeleteTime".into()), ("time", 0.into())])),
+            "getDefaultMessageAutoDeleteTime" => self.get_default_auto_delete(),
             "toggleChatIsMarkedAsUnread" => self.toggle_unread(req),
             "toggleChatIsPinned" => self.toggle_pin_chat(req),
             "leaveChat" => self.leave_chat(req),
@@ -639,8 +649,8 @@ impl NativeAccount {
             "addChatMember" => self.add_chat_member_impl(req),
             "deleteChatHistory" => self.delete_chat_history(req),
             "forwardMessages" => self.forward_messages_impl(req),
-            "searchChatMessages" => self.search_chat_messages(req),
-            "searchPublicChat" => self.search_public_chat(req),
+            "searchChatMessages" => self.search_messages(req),
+            "searchPublicChat" => self.search_public_chat_impl(req),
             "requestQrCodeAuthentication" => self.request_qr(req),
             "setChatTitle" => self.set_chat_title_impl(req),
             "setChatDescription" => self.set_chat_description_impl(req),
@@ -722,7 +732,13 @@ impl NativeAccount {
         ]);
         let res = match self.client.as_mut().unwrap().call(&call) {
             Ok(r) => r,
-            Err(e) => return Err(e),
+            Err(e) => {
+                if e.code == 401 && (e.message.contains("SESSION_PASSWORD_NEEDED") || e.message.contains("SESSION_PASSWORD")) {
+                    self.enter_password_state()?;
+                    return Ok(empty_ok());
+                }
+                return Err(e);
+            }
         };
         match schema().ctor_name(res.ctor).unwrap_or("") {
             "auth.authorization" => {
@@ -2476,5 +2492,143 @@ impl NativeAccount {
             }
             _ => Err(RpcError::new(400, format!("不支持的消息内容类型：{ctype}"))),
         }
+    }
+}
+
+impl NativeAccount {
+    fn enter_password_state(&mut self) -> Result<(), RpcError> {
+        let call = obj("account.getPassword", vec![]);
+        let res = self.call(call)?;
+        if !res.get_bool("has_password") {
+            return Err(RpcError::new(400, "账号需要密码验证，但 Telegram 未返回密码状态"));
+        }
+        let algo = res.get_obj("current_algo").cloned();
+        let b = res.get_bytes("srp_B");
+        let srp_id = res.get_i64("srp_id");
+        if algo.is_none() || b.is_empty() {
+            return Err(RpcError::new(400, "账号密码状态不完整，请稍后重试"));
+        }
+        self.password_algo = algo;
+        self.password_srp_b = b;
+        self.password_srp_id = srp_id;
+        self.emit_auth("authorizationStateWaitPassword");
+        Ok(())
+    }
+
+    fn auth_check_password(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let password = req.text_of("password");
+        let algo = self.password_algo.clone().ok_or_else(|| RpcError::new(400, "尚未进入密码验证阶段，请重新登录"))?;
+        let (a_pad, m1) = crate::mtproto::srp::calc_check_password(&algo, &password, &self.password_srp_b)
+            .map_err(|e| RpcError::new(400, e))?;
+        let check = obj("inputCheckPasswordSRP", vec![
+            ("srp_id", long(self.password_srp_id)),
+            ("A", bytes(a_pad)),
+            ("M1", bytes(m1)),
+        ]);
+        let call = obj("auth.checkPassword", vec![("password", object(check))]);
+        let res = match self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?.call(&call) {
+            Ok(r) => r,
+            Err(e) => return Err(e),
+        };
+        if let Some(auth) = res.get_obj("authorization") {
+            self.finish_auth(auth)?;
+            return Ok(empty_ok());
+        }
+        // 某些返回不包 authorization 层
+        if schema().ctor_name(res.ctor).unwrap_or("") == "auth.authorization" {
+            self.finish_auth(&res)?;
+            return Ok(empty_ok());
+        }
+        Err(RpcError::new(400, "密码验证失败"))
+    }
+}
+
+impl NativeAccount {
+    fn get_user_full_info(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let uid = j_i64(req, "user_id");
+        let input = if uid == 0 || uid == self.me_id {
+            input_user_self()
+        } else {
+            let hash = self.users.get(&uid).map(|u| u.access_hash).unwrap_or(0);
+            input_user(uid, hash)
+        };
+        let call = obj("users.getFullUser", vec![("id", object(input))]);
+        let res = self.call(call)?;
+        self.handle_common_result(&res);
+        let full = res.get_obj("full_user").cloned();
+        let bio = full.as_ref().map(|f| formatted_text(&f.get_str("about"), None)).unwrap_or(Json::Null);
+        Ok(Json::obj(vec![
+            ("@type", "userFullInfo".into()),
+            ("bio", bio),
+            ("can_be_called", true.into()),
+            ("supports_video_calls", true.into()),
+            ("has_private_forwards", false.into()),
+            ("has_restricted_voice_and_video_note_messages", false.into()),
+            ("has_pinned_messages", false.into()),
+            ("is_blocked", false.into()),
+            ("can_be_edited", false.into()),
+            ("can_change_info", false.into()),
+            ("can_change_phone_number", Json::Bool(uid == self.me_id)),
+            ("can_set_username", Json::Bool(uid == self.me_id)),
+            ("group_in_common_count", 0.into()),
+            ("personal_chat_id", 0.into()),
+            ("bot_info", Json::Null),
+        ]))
+    }
+
+    fn search_public_chat_impl(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let username = req.text_of("username").trim_start_matches('@').to_string();
+        if username.is_empty() { return Err(RpcError::new(400, "用户名不能为空")); }
+        let call = obj("contacts.resolveUsername", vec![("username", string(username))]);
+        let res = self.call(call)?;
+        self.handle_common_result(&res);
+        let peer = res.get_obj("peer");
+        let chat_id = peer.map(peer_chat_id).unwrap_or(0);
+        if chat_id > 0 {
+            if let Some(u) = res.get_vec("users").and_then(|v| v.iter().find_map(|x| match x { TlValue::Object(o) if o.get_i64("id") == chat_id => Some(o.clone()), _ => None })) {
+                self.ingest_user(&u);
+                let rec = self.chats.get(&chat_id).cloned().unwrap_or_else(|| self.chat_from_user(&u, false, 0, false));
+                self.chats.insert(chat_id, rec.clone());
+                self.send_chat_update(&rec);
+                return Ok(self.chat_json(&rec));
+            }
+        }
+        if let Some(rec) = self.chats.get(&chat_id).cloned() {
+            self.send_chat_update(&rec);
+            return Ok(self.chat_json(&rec));
+        }
+        Err(RpcError::new(404, "未找到该用户名"))
+    }
+
+    fn get_default_auto_delete(&mut self) -> Result<Json, RpcError> {
+        let call = obj("messages.getDefaultHistoryTTL", vec![]);
+        let res = self.call(call)?;
+        Ok(Json::obj(vec![
+            ("@type", "messageAutoDeleteTime".into()),
+            ("time", res.get_i32("period").into()),
+        ]))
+    }
+
+    fn set_default_auto_delete(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let period = req.get("message_auto_delete_time").map(|m| j_i32(m, "time")).unwrap_or(0);
+        let call = obj("messages.setDefaultHistoryTTL", vec![("period", int(period))]);
+        let _ = self.call(call);
+        Ok(empty_ok())
+    }
+
+    fn set_profile_photo(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let photo = req.get("photo").ok_or_else(|| RpcError::new(400, "缺少头像文件"))?;
+        let inner = photo.get("photo").unwrap_or(photo);
+        let path = Self::local_input_path(inner);
+        if path.is_empty() { return Err(RpcError::new(400, "当前仅支持上传本地静态头像")); }
+        let name = PathBuf::from(&path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "avatar.jpg".into());
+        let (_, input_file) = self.upload_local_file(&path, &name)?;
+        let call = obj("photos.uploadProfilePhoto", vec![("file", object(input_file))]);
+        let res = self.call(call)?;
+        self.handle_common_result(&res);
+        // 重新拉取自己，更新头像 file_id
+        self.pending_me = None;
+        let _ = self.get_me();
+        Ok(empty_ok())
     }
 }
