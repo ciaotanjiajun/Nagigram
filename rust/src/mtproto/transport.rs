@@ -178,14 +178,103 @@ impl AesCtr {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    Intermediate,
+    Padded,
+    Abridged,
+}
+
+/// 生成 obfuscated2 初始化头并返回推进过 64 字节的加/解密器。
+/// `secret` 存在时会按 MTProxy 规则把原始 key 与 secret 做 SHA-256；`dc_id`
+/// 会写入偏移 60..62（仅 MTProxy 需要）。
+fn build_obfuscated_init(
+    tag: u8,
+    dc_id: Option<i32>,
+    secret: Option<&[u8; 16]>,
+) -> ([u8; 64], AesCtr, AesCtr) {
+    let mut init = [0u8; 64];
+    loop {
+        init.copy_from_slice(&super::crypto::random_bytes(64));
+        let first = u32::from_le_bytes([init[0], init[1], init[2], init[3]]);
+        let second = u32::from_le_bytes([init[4], init[5], init[6], init[7]]);
+        let forbidden = matches!(
+            first,
+            0x44414548 | 0x54534f50 | 0x20544547 | 0x4954504f | 0xdddddddd | 0xeeeeeeee | 0x02010316
+        ) || init[0] == 0xef
+            || second == 0;
+        if !forbidden {
+            break;
+        }
+    }
+    init[56..60].copy_from_slice(&[tag; 4]);
+    if let Some(dc) = dc_id {
+        let b = (dc as i16).to_le_bytes();
+        init[60] = b[0];
+        init[61] = b[1];
+    }
+    let tx_raw: [u8; 32] = init[8..40].try_into().unwrap();
+    let tx_iv: [u8; 16] = init[40..56].try_into().unwrap();
+    let mut rev48 = init[8..56].to_vec();
+    rev48.reverse();
+    let rx_raw: [u8; 32] = rev48[0..32].try_into().unwrap();
+    let rx_iv: [u8; 16] = rev48[32..48].try_into().unwrap();
+    let (tx_key, rx_key) = if let Some(s) = secret {
+        (
+            super::crypto::sha256_many(&[&tx_raw, &s[..]]),
+            super::crypto::sha256_many(&[&rx_raw, &s[..]]),
+        )
+    } else {
+        (tx_raw, rx_raw)
+    };
+    let mut tx = AesCtr::new(&tx_key, &tx_iv);
+    let rx = AesCtr::new(&rx_key, &rx_iv);
+    // 仅发送前 56 字节明文，末尾 8 字节（协议标签 + DC ID）用已推进 64 字节的
+    // 密钥流加密；同时让 tx 状态与线上字节数对齐。
+    let mut encrypted_head = init;
+    tx.apply(&mut encrypted_head);
+    let mut head = init;
+    head[56..64].copy_from_slice(&encrypted_head[56..64]);
+    (head, tx, rx)
+}
+
+fn wrap_tls_application(data: &[u8], out: &mut Vec<u8>) {
+    for chunk in data.chunks(16384) {
+        out.push(0x17);
+        out.extend_from_slice(&[0x03, 0x03]);
+        out.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+        out.extend_from_slice(chunk);
+    }
+}
+
+/// 去掉 Padded Intermediate 的 0..15 字节尾部随机填充。
+/// MTProto 2.0 加密消息线上长度总是 16k + 8（24 字节头 + 16 字节对齐明文），
+/// 因此可由 `(len % 16 + 8) % 16` 还原填充长度；明文 DH 帧（auth_key_id=0）
+/// 不做剥离，交给上层按内部长度字段解析。
+fn strip_proxy_padding(frame: Vec<u8>) -> Vec<u8> {
+    if frame.len() >= 24 && frame[..8] != [0u8; 8] {
+        let pad = (frame.len() % 16 + 8) % 16;
+        if pad > 0 && frame.len() > pad {
+            return frame[..frame.len() - pad].to_vec();
+        }
+    }
+    frame
+}
+
 pub struct ObfuscatedIntermediate {
     stream: TcpStream,
     tx: AesCtr,
     rx: AesCtr,
+    framing: Framing,
+    is_tls: bool,
+    /// FakeTLS 下尚未凑齐整条 TLS 记录的原始字节。
+    rx_wire: Vec<u8>,
+    /// 已解密、尚未被拆成 MTProto 帧的字节流。
+    rx_plain: Vec<u8>,
 }
 
 impl ObfuscatedIntermediate {
-    pub fn connect<A: ToSocketAddrs>(addr: A, timeout: Duration) -> io::Result<Self> {
+    fn connect_tcp<A: ToSocketAddrs>(addr: A, timeout: Duration) -> io::Result<TcpStream> {
         let stream = TcpStream::connect_timeout(
             &addr.to_socket_addrs()?.next().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "无法解析地址")
@@ -195,35 +284,63 @@ impl ObfuscatedIntermediate {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
-        let mut init = [0u8; 64];
-        loop {
-            init.copy_from_slice(&super::crypto::random_bytes(64));
-            let first = u32::from_le_bytes([init[0], init[1], init[2], init[3]]);
-            let forbidden = matches!(
-                first,
-                0x44414548 | 0x54534f50 | 0x20544547 | 0x4954504f | 0xdddddddd | 0xeeeeeeee
-            ) || init[4..8] == [0, 0, 0, 0] || init[0] == 0xef;
-            if !forbidden {
-                break;
-            }
-        }
-        // Obfuscated Intermediate 标签
-        init[56..60].copy_from_slice(&0xeeeeeeeeu32.to_le_bytes());
-        let mut tx = AesCtr::new(&init[8..40], &init[40..56]);
-        let mut init_rev = init;
-        init_rev.reverse();
-        let rx = AesCtr::new(&init_rev[8..40], &init_rev[40..56]);
-        // 仅加密末尾 8 字节，同时把 tx 流推进 64 字节
-        let mut encrypted_head = init;
-        tx.apply(&mut encrypted_head);
-        let mut head = [0u8; 64];
-        head[..56].copy_from_slice(&init[..56]);
-        head[56..].copy_from_slice(&encrypted_head[56..]);
+        Ok(stream)
+    }
 
-        let mut s = Self { stream, tx, rx };
-        s.stream.write_all(&head)?;
-        s.stream.flush()?;
-        Ok(s)
+    pub fn connect<A: ToSocketAddrs>(addr: A, timeout: Duration) -> io::Result<Self> {
+        let mut stream = Self::connect_tcp(addr, timeout)?;
+        let (head, tx, rx) = build_obfuscated_init(0xee, None, None);
+        stream.write_all(&head)?;
+        stream.flush()?;
+        Ok(Self {
+            stream,
+            tx,
+            rx,
+            framing: Framing::Intermediate,
+            is_tls: false,
+            rx_wire: Vec::new(),
+            rx_plain: Vec::new(),
+        })
+    }
+
+    /// 通过 MTProxy 连接目标 DC，支持普通密钥、`dd` 密钥与 `ee` FakeTLS 密钥。
+    pub fn connect_proxied(cfg: &super::proxy::ProxyConfig, dc_id: i32, timeout: Duration) -> io::Result<Self> {
+        use super::proxy::ProxyKind;
+        let mut stream = Self::connect_tcp((cfg.host.as_str(), cfg.port), timeout)?;
+        let (head, tx, rx, framing, is_tls) = match &cfg.kind {
+            ProxyKind::Plain(key) => {
+                let (head, tx, rx) = build_obfuscated_init(0xef, Some(dc_id), Some(key));
+                (head, tx, rx, Framing::Abridged, false)
+            }
+            ProxyKind::Padded(key) => {
+                let (head, tx, rx) = build_obfuscated_init(0xdd, Some(dc_id), Some(key));
+                (head, tx, rx, Framing::Padded, false)
+            }
+            ProxyKind::FakeTls { secret, domain } => {
+                super::proxy::fake_tls_handshake(&mut stream, secret, domain, timeout)?;
+                let (head, tx, rx) = build_obfuscated_init(0xdd, Some(dc_id), Some(secret));
+                let mut first = Vec::with_capacity(6 + 5 + head.len());
+                // 真实 MTProxy FakeTLS 服务端要求首个应用数据前有一次一次性 CCS 伪装。
+                first.extend_from_slice(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+                wrap_tls_application(&head, &mut first);
+                stream.write_all(&first)?;
+                stream.flush()?;
+                (head, tx, rx, Framing::Padded, true)
+            }
+        };
+        if !is_tls {
+            stream.write_all(&head)?;
+            stream.flush()?;
+        }
+        Ok(Self {
+            stream,
+            tx,
+            rx,
+            framing,
+            is_tls,
+            rx_wire: Vec::new(),
+            rx_plain: Vec::new(),
+        })
     }
 
     pub fn send_payload(&mut self, payload: &[u8]) -> io::Result<()> {
@@ -233,13 +350,137 @@ impl ObfuscatedIntermediate {
                 "MTProto payload 必须 4 字节对齐",
             ));
         }
-        let mut frame = Vec::with_capacity(4 + payload.len());
-        frame.extend_from_slice(&(payload.len() as i32).to_le_bytes());
-        frame.extend_from_slice(payload);
+        let mut frame = match self.framing {
+            Framing::Intermediate => {
+                let mut v = Vec::with_capacity(4 + payload.len());
+                v.extend_from_slice(&(payload.len() as i32).to_le_bytes());
+                v.extend_from_slice(payload);
+                v
+            }
+            Framing::Padded => {
+                let pad_len = (super::crypto::random_bytes(1)[0] & 0x0f) as usize;
+                let total = payload.len() + pad_len;
+                let mut v = Vec::with_capacity(4 + total);
+                v.extend_from_slice(&(total as i32).to_le_bytes());
+                v.extend_from_slice(payload);
+                v.extend_from_slice(&super::crypto::random_bytes(pad_len));
+                v
+            }
+            Framing::Abridged => {
+                let words = payload.len() / 4;
+                let mut v = Vec::with_capacity(4 + payload.len());
+                if words < 0x7f {
+                    v.push(words as u8);
+                } else {
+                    v.push(0x7f);
+                    v.push((words & 0xff) as u8);
+                    v.push(((words >> 8) & 0xff) as u8);
+                    v.push(((words >> 16) & 0xff) as u8);
+                }
+                v.extend_from_slice(payload);
+                v
+            }
+        };
         self.tx.apply(&mut frame);
-        self.stream.write_all(&frame)?;
+        if self.is_tls {
+            let mut wire = Vec::with_capacity(frame.len() + 64);
+            wrap_tls_application(&frame, &mut wire);
+            self.stream.write_all(&wire)?;
+        } else {
+            self.stream.write_all(&frame)?;
+        }
         self.stream.flush()?;
         Ok(())
+    }
+
+    fn try_take_frame(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match self.framing {
+            Framing::Intermediate | Framing::Padded => {
+                if self.rx_plain.len() < 4 {
+                    return Ok(None);
+                }
+                let len = i32::from_le_bytes([
+                    self.rx_plain[0],
+                    self.rx_plain[1],
+                    self.rx_plain[2],
+                    self.rx_plain[3],
+                ]);
+                if len < 0 || len as usize > 16 * 1024 * 1024 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Intermediate 帧长度非法：{len}"),
+                    ));
+                }
+                let total = 4 + len as usize;
+                if self.rx_plain.len() < total {
+                    return Ok(None);
+                }
+                let payload = self.rx_plain[4..total].to_vec();
+                self.rx_plain.drain(..total);
+                let payload = if self.framing == Framing::Padded {
+                    strip_proxy_padding(payload)
+                } else {
+                    payload
+                };
+                Ok(Some(payload))
+            }
+            Framing::Abridged => {
+                if self.rx_plain.is_empty() {
+                    return Ok(None);
+                }
+                let h = self.rx_plain[0];
+                let (words, header_len) = if h < 0x7f {
+                    (h as usize, 1usize)
+                } else {
+                    if self.rx_plain.len() < 4 {
+                        return Ok(None);
+                    }
+                    (
+                        self.rx_plain[1] as usize
+                            | (self.rx_plain[2] as usize) << 8
+                            | (self.rx_plain[3] as usize) << 16,
+                        4usize,
+                    )
+                };
+                let len = words * 4;
+                if len > 16 * 1024 * 1024 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Abridged 帧长度非法"));
+                }
+                let total = header_len + len;
+                if self.rx_plain.len() < total {
+                    return Ok(None);
+                }
+                let payload = self.rx_plain[header_len..total].to_vec();
+                self.rx_plain.drain(..total);
+                Ok(Some(payload))
+            }
+        }
+    }
+
+    fn drain_tls_records(&mut self) -> io::Result<()> {
+        loop {
+            if self.rx_wire.len() < 5 {
+                return Ok(());
+            }
+            let rec_type = self.rx_wire[0];
+            let len = u16::from_be_bytes([self.rx_wire[3], self.rx_wire[4]]) as usize;
+            if len > 16384 + 2048 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("FakeTLS 记录长度非法：{len}")));
+            }
+            if self.rx_wire.len() < 5 + len {
+                return Ok(());
+            }
+            if rec_type != 0x17 && rec_type != 0x14 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("FakeTLS：数据流中出现意外的 TLS 记录类型 0x{rec_type:02x}"),
+                ));
+            }
+            let mut payload = self.rx_wire[5..5 + len].to_vec();
+            self.rx_wire.drain(..5 + len);
+            self.rx.apply(&mut payload);
+            self.rx_plain.extend_from_slice(&payload);
+        }
     }
 
     pub fn recv_payload(&mut self) -> io::Result<Vec<u8>> {
@@ -247,29 +488,41 @@ impl ObfuscatedIntermediate {
             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "连接已关闭"))
     }
 
-    /// 读取一条帧；超时返回 Ok(None)。部分帧读超时可能破坏流状态，调用方应关闭重连。
+    /// 读取一条帧；超时返回 Ok(None)。使用持久缓冲区保存半截帧与半截 TLS 记录，
+    /// 因此超时不会破坏后续流状态。
     pub fn recv_payload_timeout(&mut self, timeout: Option<Duration>) -> io::Result<Option<Vec<u8>>> {
         self.stream.set_read_timeout(timeout)?;
-        let mut len_buf = [0u8; 4];
-        match self.stream.read_exact(&mut len_buf) {
-            Ok(()) => {}
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                return Ok(None);
+        loop {
+            if let Some(p) = self.try_take_frame()? {
+                return Ok(Some(p));
             }
-            Err(e) => return Err(e),
+            if self.is_tls {
+                self.drain_tls_records()?;
+                if let Some(p) = self.try_take_frame()? {
+                    return Ok(Some(p));
+                }
+            }
+            let mut tmp = [0u8; 16384];
+            match self.stream.read(&mut tmp) {
+                Ok(0) => {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "连接已关闭"));
+                }
+                Ok(n) => {
+                    if self.is_tls {
+                        self.rx_wire.extend_from_slice(&tmp[..n]);
+                    } else {
+                        let mut chunk = tmp[..n].to_vec();
+                        self.rx.apply(&mut chunk);
+                        self.rx_plain.extend_from_slice(&chunk);
+                    }
+                }
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    return Ok(None);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
         }
-        self.rx.apply(&mut len_buf);
-        let len = i32::from_le_bytes(len_buf);
-        if len < 0 || len > 16 * 1024 * 1024 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Intermediate 帧长度非法：{len}"),
-            ));
-        }
-        let mut payload = vec![0u8; len as usize];
-        self.stream.read_exact(&mut payload)?;
-        self.rx.apply(&mut payload);
-        Ok(Some(payload))
     }
 }
 

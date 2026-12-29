@@ -322,10 +322,16 @@ fn flag_value(obj: &TlObject, def: &CtorDef, word: &str) -> i32 {
     let mut bits = 0i32;
     for f in &def.fields {
         if f.flag_word.as_deref() == Some(word) {
-            if obj.has(&f.name) {
-                if let Some(bit) = f.flag_bit {
-                    if bit < 32 {
-                        bits |= 1i32 << bit;
+            if let Some(val) = obj.get(&f.name) {
+                let set = match val {
+                    TlValue::Bool(b) => *b,
+                    _ => true,
+                };
+                if set {
+                    if let Some(bit) = f.flag_bit {
+                        if bit < 32 {
+                            bits |= 1i32 << bit;
+                        }
                     }
                 }
             }
@@ -358,15 +364,16 @@ pub fn serialize_object(obj: &TlObject, out: &mut Vec<u8>) -> Result<(), String>
             continue;
         }
         if let Some(bit) = f.flag_bit {
-            if !obj.has(&f.name) {
+            let word = f.flag_word.as_deref().unwrap_or("flags");
+            let bits = flag_value(obj, def, word);
+            if bit >= 32 || (bits & (1i32 << bit)) == 0 {
                 continue;
             }
             if f.typ == "true" {
                 continue;
             }
-            let val = obj.get(&f.name).unwrap();
+            let Some(val) = obj.get(&f.name) else { continue; };
             serialize_value(&f.typ, val, &mut w)?;
-            let _ = bit;
             continue;
         }
         let val = obj

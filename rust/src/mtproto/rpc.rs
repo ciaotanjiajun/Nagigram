@@ -16,6 +16,7 @@ use super::schema::{
     deserialize_object, long, obj, serialize_tl, TlObject, TL_LAYER,
 };
 use super::tl::{TlReader, TlWriter};
+use super::proxy::ProxyConfig;
 use super::transport::ObfuscatedIntermediate;
 
 const CTOR_RPC_RESULT: u32 = 0xf35c6d01;
@@ -146,13 +147,14 @@ impl MtClient {
         dc_id: i32,
         api_id: i32,
         identity: ClientIdentity,
+        proxy: Option<&ProxyConfig>,
         timeout: Duration,
     ) -> Result<(Self, SavedAuth), String> {
         let (host, port) = dc_addr(dc_id);
-        let mut transport = ObfuscatedIntermediate::connect(
-            format!("{host}:{port}").as_str(),
-            timeout,
-        )
+        let mut transport = match proxy {
+            Some(p) => ObfuscatedIntermediate::connect_proxied(p, dc_id, timeout),
+            None => ObfuscatedIntermediate::connect(format!("{host}:{port}").as_str(), timeout),
+        }
         .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
 
         let mut nonce = [0u8; 16];
@@ -219,13 +221,14 @@ impl MtClient {
         api_id: i32,
         identity: ClientIdentity,
         saved: &SavedAuth,
+        proxy: Option<&ProxyConfig>,
         timeout: Duration,
     ) -> Result<Self, String> {
         let (host, port) = dc_addr(dc_id);
-        let transport = ObfuscatedIntermediate::connect(
-            format!("{host}:{port}").as_str(),
-            timeout,
-        )
+        let transport = match proxy {
+            Some(p) => ObfuscatedIntermediate::connect_proxied(p, dc_id, timeout),
+            None => ObfuscatedIntermediate::connect(format!("{host}:{port}").as_str(), timeout),
+        }
         .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
         let session_id = i64::from_le_bytes(random_bytes(8).try_into().unwrap());
         let session = EncryptedSession::new(

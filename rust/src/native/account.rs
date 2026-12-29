@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json::{parse_json, Json};
+use crate::mtproto::proxy::ProxyConfig;
 use crate::mtproto::rpc::{
     input_channel, input_peer_channel, input_peer_chat, input_peer_empty, input_peer_user, input_user, input_user_self,
     ClientIdentity, MtClient, RpcError, SavedAuth,
@@ -75,6 +76,19 @@ pub struct NativeAccount {
     pub qr_next_poll: i32,
     pub stream_downloads: Vec<StreamTask>,
     pub message_cache: HashMap<(i64, i32), TlObject>,
+    pub proxies: Vec<LocalProxyEntry>,
+    pub next_proxy_id: i32,
+    pub proxy: Option<ProxyConfig>,
+}
+
+#[derive(Clone)]
+pub struct LocalProxyEntry {
+    pub id: i32,
+    pub host: String,
+    pub port: u16,
+    pub secret_hex: String,
+    pub is_enabled: bool,
+    pub last_used_date: i32,
 }
 
 #[derive(Clone)]
@@ -139,6 +153,9 @@ impl NativeAccount {
             qr_next_poll: 0,
             stream_downloads: Vec::new(),
             message_cache: HashMap::new(),
+            proxies: Vec::new(),
+            next_proxy_id: 1,
+            proxy: None,
         }
     }
 
@@ -194,7 +211,7 @@ impl NativeAccount {
     pub fn start(&mut self) {
         self.emit_conn("connectionStateConnecting");
         if let Some(saved) = SavedAuth::load(&self.auth_path()) {
-            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, Duration::from_secs(12)) {
+            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), Duration::from_secs(12)) {
                 Ok(client) => {
                     self.client = Some(client);
                     self.emit_conn("connectionStateReady");
@@ -241,7 +258,7 @@ impl NativeAccount {
         if self.client.is_some() {
             return Ok(());
         }
-        match MtClient::connect(2, self.api_id, self.identity.clone(), Duration::from_secs(15)) {
+        match MtClient::connect(2, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(15)) {
             Ok((client, _)) => {
                 self.client = Some(client);
                 self.emit_conn("connectionStateReady");
@@ -249,6 +266,42 @@ impl NativeAccount {
             }
             Err(e) => Err(RpcError::new(-1, format!("连接 Telegram 失败：{e}"))),
         }
+    }
+
+    fn connect_login_dc(&mut self, dc: i32) -> Result<(), RpcError> {
+        let old = self.client.take();
+        drop(old);
+        match MtClient::connect(dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(15)) {
+            Ok((client, _)) => {
+                self.client = Some(client);
+                self.emit_conn("connectionStateReady");
+                Ok(())
+            }
+            Err(e) => Err(RpcError::new(-1, format!("切换登录数据中心 DC{dc} 失败：{e}"))),
+        }
+    }
+
+    fn call_auth_with_migrate(&mut self, request: &TlObject) -> Result<TlObject, RpcError> {
+        let mut last_err: Option<RpcError> = None;
+        for attempt in 0..3 {
+            self.ensure_fresh_client()?;
+            let res = self.client.as_mut().unwrap().call(request);
+            match res {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    if let Some(dc) = migrate_target_dc(&e.message) {
+                        last_err = Some(e);
+                        if attempt < 2 {
+                            self.connect_login_dc(dc)?;
+                            continue;
+                        }
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| RpcError::new(-1, "登录数据中心迁移失败")))
     }
 
     pub fn poll_updates(&mut self) {
@@ -729,6 +782,11 @@ impl NativeAccount {
             "viewMessages" => self.view_messages(req),
             "getCallbackQueryAnswer" => self.get_callback_answer(req),
             "getActiveSessions" => self.get_active_sessions(),
+            "getProxies" => self.get_proxies(),
+            "addProxy" => self.add_proxy(req),
+            "enableProxy" => self.enable_proxy(req),
+            "disableProxy" => self.disable_proxy(),
+            "testProxy" => self.test_proxy(req),
             "setInactiveSessionTtl" => self.set_inactive_session_ttl(req),
             "terminateSession" => self.terminate_session(req),
             "terminateAllOtherSessions" => self.terminate_all_other_sessions(),
@@ -774,7 +832,7 @@ impl NativeAccount {
             ("api_hash", string(self.api_hash.clone())),
             ("settings", object(settings)),
         ]);
-        let res = self.client.as_mut().unwrap().call(&call)?;
+        let res = self.call_auth_with_migrate(&call)?;
         let name = schema().ctor_name(res.ctor).unwrap_or("");
         match name {
             "auth.sentCode" => {
@@ -834,7 +892,7 @@ impl NativeAccount {
             ("phone_code_hash", string(self.phone_code_hash.clone())),
             ("phone_code", string(code)),
         ]);
-        let res = match self.client.as_mut().unwrap().call(&call) {
+        let res = match self.call_auth_with_migrate(&call) {
             Ok(r) => r,
             Err(e) => {
                 if e.code == 401 && (e.message.contains("SESSION_PASSWORD_NEEDED") || e.message.contains("SESSION_PASSWORD")) {
@@ -852,7 +910,7 @@ impl NativeAccount {
                 Ok(empty_ok())
             }
             "auth.authorizationSignUpRequired" => {
-                self.emit_auth("authorizationStateWaitPassword");
+                self.emit_auth("authorizationStateWaitRegistration");
                 Ok(empty_ok())
             }
             _ => Err(RpcError::new(-1, "未知的 signIn 响应")),
@@ -878,7 +936,7 @@ impl NativeAccount {
             ("phone_number", string(phone)),
             ("phone_code_hash", string(self.phone_code_hash.clone())),
         ]);
-        let _ = self.client.as_mut().unwrap().call(&call)?;
+        let _ = self.call_auth_with_migrate(&call)?;
         Ok(empty_ok())
     }
 
@@ -913,6 +971,17 @@ pub fn err_json(extra: Option<Json>, code: i32, message: &str) -> Json {
         v.set("@extra", e);
     }
     v
+}
+
+fn migrate_target_dc(message: &str) -> Option<i32> {
+    for prefix in ["PHONE_MIGRATE_", "NETWORK_MIGRATE_", "USER_MIGRATE_"] {
+        if let Some(rest) = message.strip_prefix(prefix) {
+            if let Ok(dc) = rest.trim().parse::<i32>() {
+                if dc > 0 { return Some(dc); }
+            }
+        }
+    }
+    None
 }
 
 fn j_i64(v: &Json, key: &str) -> i64 {
@@ -1438,6 +1507,155 @@ impl NativeAccount {
         Ok(empty_ok())
     }
 
+    fn proxy_to_json(&self, e: &LocalProxyEntry) -> Json {
+        Json::obj(vec![
+            ("@type", "proxy".into()),
+            ("id", e.id.into()),
+            ("server", e.host.clone().into()),
+            ("port", (e.port as i32).into()),
+            ("type", Json::obj(vec![
+                ("@type", "proxyTypeMtproto".into()),
+                ("secret", e.secret_hex.clone().into()),
+            ])),
+            ("is_enabled", e.is_enabled.into()),
+            ("last_used_date", e.last_used_date.into()),
+        ])
+    }
+
+    fn parse_proxy_object(&self, proxy: &Json) -> Result<ProxyConfig, RpcError> {
+        let server = proxy.text_of("server");
+        let port = proxy.get("port").and_then(|v| v.as_i64()).unwrap_or(0);
+        if port <= 0 || port > 65535 {
+            return Err(RpcError::new(400, "代理端口无效"));
+        }
+        let secret = match proxy.get("type") {
+            Some(t) => t.text_of("secret"),
+            None => String::new(),
+        };
+        ProxyConfig::parse(&server, port as u16, &secret).map_err(|e| RpcError::new(400, &e))
+    }
+
+    fn trigger_proxy_reconnect(&mut self) {
+        let saved = match self.current_saved() {
+            Some(s) => s,
+            None => return,
+        };
+        self.client = None;
+        self.emit_conn("connectionStateConnecting");
+        match MtClient::reconnect(
+            saved.dc_id,
+            self.api_id,
+            self.identity.clone(),
+            &saved,
+            self.proxy.as_ref(),
+            Duration::from_secs(12),
+        ) {
+            Ok(c) => {
+                self.client = Some(c);
+                self.emit_conn("connectionStateReady");
+            }
+            Err(e) => {
+                self.emit_error_update(-1, &format!("通过代理连接 Telegram 失败：{e}"));
+                self.emit_conn("connectionStateConnecting");
+            }
+        }
+    }
+
+    fn get_proxies(&self) -> Result<Json, RpcError> {
+        let arr = self.proxies.iter().map(|e| self.proxy_to_json(e)).collect();
+        Ok(Json::obj(vec![
+            ("@type", "proxies".into()),
+            ("proxies", Json::Arr(arr)),
+        ]))
+    }
+
+    fn add_proxy(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let proxy_obj = req.get("proxy").ok_or_else(|| RpcError::new(400, "缺少 proxy 参数"))?;
+        let cfg = self.parse_proxy_object(proxy_obj)?;
+        let enable = req.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
+        let now = now_secs();
+        let existing = self.proxies.iter().position(|e| {
+            e.host == cfg.host && e.port == cfg.port && e.secret_hex == cfg.secret_hex
+        });
+        let idx = match existing {
+            Some(i) => i,
+            None => {
+                let id = self.next_proxy_id;
+                self.next_proxy_id = self.next_proxy_id.saturating_add(1);
+                self.proxies.push(LocalProxyEntry {
+                    id,
+                    host: cfg.host.clone(),
+                    port: cfg.port,
+                    secret_hex: cfg.secret_hex.clone(),
+                    is_enabled: false,
+                    last_used_date: 0,
+                });
+                self.proxies.len() - 1
+            }
+        };
+        if enable {
+            for (i, e) in self.proxies.iter_mut().enumerate() {
+                e.is_enabled = i == idx;
+            }
+            self.proxies[idx].last_used_date = now;
+            self.proxy = Some(cfg);
+        }
+        let entry = self.proxies[idx].clone();
+        if enable {
+            self.trigger_proxy_reconnect();
+        }
+        Ok(self.proxy_to_json(&entry))
+    }
+
+    fn enable_proxy(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let id = req.get("proxy_id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let idx = self.proxies.iter().position(|e| e.id == id)
+            .ok_or_else(|| RpcError::new(404, "代理不存在"))?;
+        let cfg = {
+            let e = &self.proxies[idx];
+            ProxyConfig::parse(&e.host, e.port, &e.secret_hex).map_err(|err| RpcError::new(400, &err))?
+        };
+        let now = now_secs();
+        for (i, e) in self.proxies.iter_mut().enumerate() {
+            e.is_enabled = i == idx;
+            if i == idx { e.last_used_date = now; }
+        }
+        self.proxy = Some(cfg);
+        self.trigger_proxy_reconnect();
+        Ok(empty_ok())
+    }
+
+    fn disable_proxy(&mut self) -> Result<Json, RpcError> {
+        for e in self.proxies.iter_mut() {
+            e.is_enabled = false;
+        }
+        let had = self.proxy.take().is_some();
+        if had {
+            self.trigger_proxy_reconnect();
+        }
+        Ok(empty_ok())
+    }
+
+    fn test_proxy(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let proxy_obj = req.get("proxy").ok_or_else(|| RpcError::new(400, "缺少 proxy 参数"))?;
+        let cfg = self.parse_proxy_object(proxy_obj)?;
+        let dc = req.get("dc_id").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
+        let secs = req.get("timeout").and_then(|v| v.as_f64()).unwrap_or(4.5).clamp(1.0, 20.0);
+        match MtClient::connect(
+            dc,
+            self.api_id,
+            self.identity.clone(),
+            Some(&cfg),
+            Duration::from_secs_f64(secs),
+        ) {
+            Ok((client, _saved)) => {
+                drop(client);
+                Ok(empty_ok())
+            }
+            Err(e) => Err(RpcError::new(400, format!("代理不可用：{e}"))),
+        }
+    }
+
     fn log_out(&mut self) -> Result<Json, RpcError> {
         if self.client.is_some() && self.me_id != 0 {
             let _ = self.call(obj("auth.logOut", vec![]));
@@ -1483,14 +1701,16 @@ impl NativeAccount {
         let ents = tl_entities_from_td(ft.and_then(|x| x.get("entities")).and_then(|x| x.as_arr()));
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let mut fields: Vec<(&str, TlValue)> = vec![("peer", object(peer.clone())), ("id", int(msg_id)), ("message", string(text))];
-        if !ents.is_empty() { fields.push(("entities", vec(ents))); }
+        if !ents.is_empty() { fields.push(("entities", vec(ents.clone()))); }
         let res = if chat_id < -1_000_000_000_000 {
             let rec = self.chats.get(&chat_id).unwrap().clone();
-            obj("messages.editMessage", vec![
+            let mut cf: Vec<(&str, TlValue)> = vec![
                 ("channel", object(input_channel(rec.inner_id, rec.access_hash))),
                 ("id", int(msg_id)),
                 ("message", string(fields.iter().find(|(k, _)| *k == "message").and_then(|(_, v)| match v { TlValue::Str(s) => Some(s.clone()), _ => None }).unwrap_or_default())),
-            ])
+            ];
+            if !ents.is_empty() { cf.push(("entities", vec(ents))); }
+            obj("messages.editMessage", cf)
         } else {
             obj("messages.editMessage", fields)
         };
@@ -2736,18 +2956,28 @@ impl NativeAccount {
         }
         let res = self.call(request)?;
         let mut sent: Option<TlObject> = None;
+        let mut short_id = 0i32;
+        let mut short_date = now_secs();
         for v in res.get_vec("updates").unwrap_or(&[]) {
             if let TlValue::Object(uo) = v {
                 if let Some(m) = uo.get_obj("message") { sent = Some(m.clone()); }
+                if ctor_is(uo, "updateShortSentMessage") {
+                    short_id = uo.get_i32("id");
+                    short_date = uo.get_i32("date");
+                }
             }
+        }
+        if sent.is_none() && ctor_is(&res, "updateShortSentMessage") {
+            short_id = res.get_i32("id");
+            short_date = res.get_i32("date");
         }
         if let Some(m) = sent { return Ok(self.ingest_tl_message(&m, true)); }
         Ok(Json::obj(vec![
             ("@type", "message".into()),
-            ("id", 0.into()),
+            ("id", short_id.into()),
             ("chat_id", chat_id.into()),
             ("is_outgoing", true.into()),
-            ("date", now_secs().into()),
+            ("date", short_date.into()),
             ("content", Json::obj(vec![("@type", "messageText".into()), ("text", Json::obj(vec![("@type", "formattedText".into()), ("text", caption.into()), ("entities", Json::Arr(vec![]))]))])),
         ]))
     }
@@ -3111,7 +3341,7 @@ impl NativeAccount {
     fn migrate_qr_token(&mut self, dc: i32, token: Vec<u8>) {
         let old_client = self.client.take();
         drop(old_client);
-        match MtClient::connect(dc, self.api_id, self.identity.clone(), Duration::from_secs(15)) {
+        match MtClient::connect(dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(15)) {
             Ok((mut client, _)) => {
                 let call = obj("auth.importLoginToken", vec![("token", bytes(token))]);
                 match client.call(&call) {
