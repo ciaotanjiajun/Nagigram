@@ -191,6 +191,9 @@ class TdAccount extends ChangeNotifier {
   final Map<int, int> _videoStreamOffsets = {};
   final Set<int> _videoPrepared = {};
   final Set<int> _historyLoading = {};
+  /// 群组匿名管理员 / 频道发送者等 senderChat 资料的已请求集合，
+  /// 包括请求中与请求失败的会话，避免每次重建都重复 getChat 造成请求风暴。
+  final Set<int> _senderChatRequested = {};
 
   /// 下载加速开关：开启后普通下载请求使用更高优先级，视频仍优先走在线播放。
   bool accelerateDownloads = false;
@@ -2405,7 +2408,7 @@ class TdAccount extends ChangeNotifier {
             !chat.photoRequested) {
           unawaited(downloadAvatar(chat));
         }
-      } else {
+      } else if (_senderChatRequested.add(m.senderChatId)) {
         unawaited(
           invokeChecked('getChat', {
                 'chat_id': m.senderChatId,

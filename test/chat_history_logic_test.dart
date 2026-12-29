@@ -72,4 +72,11 @@ void main() {
       isTrue,
     );
   });
+
+  test('自动补页只在内容不足一屏时触发，滚到最上端不连锁拉完整段历史', () {
+    expect(chatHistoryViewportUnderfilled(0), isTrue);
+    expect(chatHistoryViewportUnderfilled(-1), isTrue);
+    expect(chatHistoryViewportUnderfilled(1), isFalse);
+    expect(chatHistoryViewportUnderfilled(3000), isFalse);
+  });
 }

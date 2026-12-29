@@ -175,6 +175,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool _showJumpToLatest = false;
   bool _hasNewBelow = false;
   bool _loadingOlder = false;
+  bool _openingChat = true;
   bool _hasMoreHistory = true;
   bool _olderLoadFailed = false;
   bool _suppressOlderGrowth = false;
@@ -199,11 +200,26 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (focus != null && focus > 0) {
-        widget.account.openChatAtMessage(widget.chatId, focus);
-      } else {
-        widget.account.openChat(widget.chatId);
-      }
+      final opening = focus != null && focus > 0
+          ? widget.account.openChatAtMessage(widget.chatId, focus)
+          : widget.account.openChat(widget.chatId);
+      unawaited(
+        opening.whenComplete(() {
+          if (!mounted) return;
+          // 首屏拉取完成前 messages 可能为空，不能把“列表还空着”误判成
+          // 历史已到头；完成后再恢复可翻页状态并检查是否需要补满视口。
+          setState(() {
+            _openingChat = false;
+            _hasMoreHistory = true;
+            _olderLoadFailed = false;
+          });
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _syncJumpToLatest();
+            _ensureViewportFilled();
+          });
+        }),
+      );
     });
   }
 
@@ -234,7 +250,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   void _maybeLoadOlder() {
-    if (_loadingOlder || !_hasMoreHistory || !_scrollCtrl.hasClients) return;
+    if (_openingChat ||
+        _loadingOlder ||
+        !_hasMoreHistory ||
+        !_scrollCtrl.hasClients) {
+      return;
+    }
     _olderLoadFailed = false;
     final position = _scrollCtrl.position;
     final nearOldest = chatHistoryNeedsLoadOlder(
@@ -247,22 +268,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     unawaited(_loadOlder());
   }
 
-  /// 布局完成后补载历史：列表不足一屏或已到已加载历史最上端时继续取页，
-  /// 避免短列表没有滚动事件而永远停在“只有最新消息”的状态。
+  /// 布局完成后补载历史：只在已加载内容不足一屏、滚动范围为 0 时继续取页，
+  /// 避免短列表没有滚动事件而永远停在“只有最新消息”的状态；用户滚到最上端
+  /// 的翻页只由滚动事件触发，避免每页完成后自动连锁拉完整个长历史。
   void _ensureViewportFilled() {
-    if (!mounted || _loadingOlder || !_hasMoreHistory || _olderLoadFailed) {
+    if (_openingChat ||
+        !mounted ||
+        _loadingOlder ||
+        !_hasMoreHistory ||
+        _olderLoadFailed) {
       return;
     }
     if (!_scrollCtrl.hasClients) return;
     final position = _scrollCtrl.position;
-    if (!chatHistoryNeedsLoadOlder(
-      pixels: position.pixels,
-      maxScrollExtent: position.maxScrollExtent,
-      reverse: _reverseList,
-      hasFocusMessage: _focusMessageId != null,
-    )) {
-      return;
-    }
+    if (!chatHistoryViewportUnderfilled(position.maxScrollExtent)) return;
     unawaited(_loadOlder());
   }
 
@@ -276,11 +295,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _olderLoadFailed = false;
       _syncJumpToLatest();
       _ensureViewportFilled();
+      _maybeLoadOlder();
     });
   }
 
   Future<void> _loadOlder() async {
-    if (_loadingOlder || !_hasMoreHistory) return;
+    if (_openingChat || _loadingOlder || !_hasMoreHistory) return;
     _loadingOlder = true;
     _suppressOlderGrowth = true;
     final before = widget.account.messagesOf(widget.chatId).length;
