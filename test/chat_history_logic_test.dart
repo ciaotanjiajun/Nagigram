@@ -12,4 +12,64 @@ void main() {
     expect(chatHistoryPageHasMore(returnedCount: 0, grew: false), isFalse);
     expect(chatHistoryPageHasMore(returnedCount: 0, grew: true), isFalse);
   });
+
+  test('倒序列表内容不足一屏或滚到已加载最上端时继续补更早消息', () {
+    expect(
+      chatHistoryNeedsLoadOlder(
+        pixels: 0,
+        maxScrollExtent: 0,
+        reverse: true,
+        hasFocusMessage: false,
+      ),
+      isTrue,
+    );
+    expect(
+      chatHistoryNeedsLoadOlder(
+        pixels: 120,
+        maxScrollExtent: 3000,
+        reverse: true,
+        hasFocusMessage: false,
+      ),
+      isFalse,
+    );
+    expect(
+      chatHistoryNeedsLoadOlder(
+        pixels: 2600,
+        maxScrollExtent: 3000,
+        reverse: true,
+        hasFocusMessage: false,
+      ),
+      isTrue,
+    );
+  });
+
+  test('正序定位消息仍按顶部阈值补载，短内容始终补载', () {
+    expect(
+      chatHistoryNeedsLoadOlder(
+        pixels: 0,
+        maxScrollExtent: 1200,
+        reverse: false,
+        hasFocusMessage: true,
+      ),
+      isFalse,
+    );
+    expect(
+      chatHistoryNeedsLoadOlder(
+        pixels: 100,
+        maxScrollExtent: 1200,
+        reverse: false,
+        hasFocusMessage: false,
+      ),
+      isTrue,
+    );
+    expect(
+      chatHistoryNeedsLoadOlder(
+        pixels: 0,
+        maxScrollExtent: 0,
+        reverse: false,
+        hasFocusMessage: true,
+      ),
+      isTrue,
+    );
+  });
 }

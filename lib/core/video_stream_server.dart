@@ -154,7 +154,7 @@ class _StreamEntry {
   bool completed = false;
   bool failed = false;
   String? error;
-  Completer<void>? _wake;
+  final List<Completer<void>> _waiters = [];
   final List<_ByteRange> _ranges = [];
 
   void update({
@@ -256,14 +256,22 @@ class _StreamEntry {
   }
 
   void _notify() {
-    final waiter = _wake;
-    _wake = null;
-    if (waiter != null && !waiter.isCompleted) waiter.complete();
+    if (_waiters.isEmpty) return;
+    final waiters = List<Completer<void>>.of(_waiters);
+    _waiters.clear();
+    for (final waiter in waiters) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
   }
 
   Future<void> _waitChange(Duration timeout) async {
-    final waiter = _wake ??= Completer<void>();
-    await waiter.future.timeout(timeout, onTimeout: () {});
+    final waiter = Completer<void>();
+    _waiters.add(waiter);
+    try {
+      await waiter.future.timeout(timeout, onTimeout: () {});
+    } finally {
+      _waiters.remove(waiter);
+    }
   }
 
   Future<void> serve(HttpRequest request) async {
@@ -352,12 +360,26 @@ class _StreamEntry {
       await response.close();
       return;
     }
+    // 只在请求开始时决定是否让 TDLib 切到目标 offset，例如拖动进度条后
+    // 新 Range 请求落在尚未下载的区间。顺序播放时缓冲区读到头只需等待
+    // TDLib 继续向下写，绝不能在每次等待时再次切 offset，否则会每 400ms
+    // 重置一次 TDLib 下载，导致边下边播反复卡顿且始终下载不完。
+    final requestCovered =
+        completed ||
+        _availableEndAt(start) != null ||
+        (totalBytes > 0 && start >= totalBytes);
+    if (!requestCovered && start != downloadOffset) {
+      try {
+        await VideoStreamServer.instance.onRequestOffset?.call(
+          fileId,
+          start,
+        );
+      } catch (_) {}
+    }
     await response.flush();
 
     final targetEnd = totalBytes > 0 ? end : -1;
     var position = start;
-    var lastRequestedOffset = -1;
-    var lastRequestTime = DateTime.fromMillisecondsSinceEpoch(0);
     RandomAccessFile? raf;
     try {
       while (true) {
@@ -386,7 +408,7 @@ class _StreamEntry {
                 : rangeEnd - position;
             final want = math.min(
               math.min(remaining, rangeEnd - position),
-              256 * 1024,
+              128 * 1024,
             );
             if (want > 0) {
               await raf.setPosition(position);
@@ -411,18 +433,6 @@ class _StreamEntry {
           }
           if (targetEnd < 0) break;
           break;
-        }
-        final now = DateTime.now();
-        if (lastRequestedOffset != position ||
-            now.difference(lastRequestTime) > const Duration(seconds: 2)) {
-          lastRequestedOffset = position;
-          lastRequestTime = now;
-          try {
-            await VideoStreamServer.instance.onRequestOffset?.call(
-              fileId,
-              position,
-            );
-          } catch (_) {}
         }
         await _waitChange(const Duration(milliseconds: 400));
       }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
+import '../core/chat_history_logic.dart';
 import '../core/link_text.dart';
 import '../core/local_file_picker.dart';
 import '../core/media_player.dart';
@@ -155,7 +156,7 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
-class _ChatViewState extends State<ChatView> {
+class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final FocusNode _inputFocus = FocusNode();
@@ -175,6 +176,7 @@ class _ChatViewState extends State<ChatView> {
   bool _hasNewBelow = false;
   bool _loadingOlder = false;
   bool _hasMoreHistory = true;
+  bool _olderLoadFailed = false;
   bool _suppressOlderGrowth = false;
   TgMessage? _replyTarget;
   TgMessage? _editTarget;
@@ -187,6 +189,7 @@ class _ChatViewState extends State<ChatView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _reverseList = widget.focusMessageId == null || widget.focusMessageId! <= 0;
     _scrollCtrl.addListener(_onScroll);
     final focus = widget.focusMessageId;
@@ -206,6 +209,7 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_reverseList && _scrollCtrl.hasClients) {
       _scrollMemory[widget.chatId] = _scrollCtrl.offset;
     }
@@ -231,18 +235,55 @@ class _ChatViewState extends State<ChatView> {
 
   void _maybeLoadOlder() {
     if (_loadingOlder || !_hasMoreHistory || !_scrollCtrl.hasClients) return;
+    _olderLoadFailed = false;
     final position = _scrollCtrl.position;
-    final nearOldest = _reverseList
-        ? position.pixels >= position.maxScrollExtent - 480
-        : position.pixels <= 480;
+    final nearOldest = chatHistoryNeedsLoadOlder(
+      pixels: position.pixels,
+      maxScrollExtent: position.maxScrollExtent,
+      reverse: _reverseList,
+      hasFocusMessage: _focusMessageId != null,
+    );
     if (!nearOldest) return;
     unawaited(_loadOlder());
+  }
+
+  /// 布局完成后补载历史：列表不足一屏或已到已加载历史最上端时继续取页，
+  /// 避免短列表没有滚动事件而永远停在“只有最新消息”的状态。
+  void _ensureViewportFilled() {
+    if (!mounted || _loadingOlder || !_hasMoreHistory || _olderLoadFailed) {
+      return;
+    }
+    if (!_scrollCtrl.hasClients) return;
+    final position = _scrollCtrl.position;
+    if (!chatHistoryNeedsLoadOlder(
+      pixels: position.pixels,
+      maxScrollExtent: position.maxScrollExtent,
+      reverse: _reverseList,
+      hasFocusMessage: _focusMessageId != null,
+    )) {
+      return;
+    }
+    unawaited(_loadOlder());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // 从系统播放器或视频页返回后，重新校准回到底部按钮并按需补齐历史，
+    // 不重新请求最新一页，也不清空已经加载的更早消息。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _olderLoadFailed = false;
+      _syncJumpToLatest();
+      _ensureViewportFilled();
+    });
   }
 
   Future<void> _loadOlder() async {
     if (_loadingOlder || !_hasMoreHistory) return;
     _loadingOlder = true;
     _suppressOlderGrowth = true;
+    final before = widget.account.messagesOf(widget.chatId).length;
     try {
       final hasMore = await widget.account.loadOlderMessages(
         widget.chatId,
@@ -250,11 +291,21 @@ class _ChatViewState extends State<ChatView> {
       );
       if (!mounted) return;
       _loadingOlder = false;
+      final grew = widget.account.messagesOf(widget.chatId).length > before;
+      // 另一处正在翻页时可能返回“可能还有”但这次没有新增，先停自动补页，
+      // 等用户再次滚动或回到前台再重试，避免帧回调反复空转。
+      _olderLoadFailed = hasMore && !grew;
       _hasMoreHistory = hasMore;
       setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _syncJumpToLatest();
+        _ensureViewportFilled();
+      });
     } catch (_) {
       if (!mounted) return;
       _loadingOlder = false;
+      _olderLoadFailed = true;
       setState(() {});
     }
   }
@@ -360,6 +411,9 @@ class _ChatViewState extends State<ChatView> {
         );
       });
     }
+    // 历史页不足一屏或已到已加载最上端时自动补页；放在帧回调末尾，确保
+    // 滚动范围已经按本帧的新数据更新。
+    _ensureViewportFilled();
     // 图片消息：还没下载的开始下载（downloadPhoto 内部会去重并触发重建）
     final isGroup = widget.account.chats[widget.chatId]?.isGroup == true;
     for (final m in messages) {

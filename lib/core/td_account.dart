@@ -986,7 +986,8 @@ class TdAccount extends ChangeNotifier {
   /// 拉取当前会话更早的一页历史消息；返回是否可能还有更早消息。
   Future<bool> loadOlderMessages(int chatId, {int limit = 50}) async {
     if (demo || limit <= 0) return false;
-    if (_historyLoading.contains(chatId)) return false;
+    // 同一会话正在翻页时不能把“忙碌”当成“没有更早消息”，返回 true 让界面稍后重试。
+    if (_historyLoading.contains(chatId)) return true;
     final list = messages[chatId];
     if (list == null || list.isEmpty) return false;
     final oldestId = list.first.id;
