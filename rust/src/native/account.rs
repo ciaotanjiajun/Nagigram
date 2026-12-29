@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,6 +74,7 @@ pub struct NativeAccount {
     pub email_code_length: i32,
     pub qr_next_poll: i32,
     pub stream_downloads: Vec<StreamTask>,
+    pub message_cache: HashMap<(i64, i32), TlObject>,
 }
 
 #[derive(Clone)]
@@ -137,6 +138,7 @@ impl NativeAccount {
             email_code_length: 0,
             qr_next_poll: 0,
             stream_downloads: Vec::new(),
+            message_cache: HashMap::new(),
         }
     }
 
@@ -270,8 +272,63 @@ impl NativeAccount {
         self.process_tl_update(&u);
     }
 
+    fn handle_short_message(&mut self, u: &TlObject, is_chat: bool) {
+        let out = u.get_bool("out");
+        let id = u.get_i32("id");
+        let date = u.get_i32("date");
+        if id <= 0 { return; }
+        let peer = if is_chat {
+            obj("peerChat", vec![("chat_id", long(u.get_i64("chat_id")))])
+        } else {
+            let uid = u.get_i64("user_id");
+            if uid > 0 && uid != self.me_id && !self.users.contains_key(&uid) {
+                let raw = obj("user", vec![("id", long(uid)), ("access_hash", long(0)), ("first_name", string(""))]);
+                if let Some(td) = self.ingest_user(&raw) {
+                    emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                }
+            }
+            obj("peerUser", vec![("user_id", long(uid))])
+        };
+        let from_id = if out {
+            obj("peerUser", vec![("user_id", long(self.me_id))])
+        } else if is_chat {
+            obj("peerUser", vec![("user_id", long(u.get_i64("from_id")))])
+        } else {
+            obj("peerUser", vec![("user_id", long(u.get_i64("user_id")))])
+        };
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("id", int(id)),
+            ("peer_id", object(peer)),
+            ("from_id", object(from_id)),
+            ("date", int(date)),
+            ("message", string(u.get_str("message"))),
+            ("out", bool_val(out)),
+        ];
+        if let Some(ents) = u.get_vec("entities") { fields.push(("entities", vec(ents.to_vec()))); }
+        if let Some(reply) = u.get_obj("reply_to") { fields.push(("reply_to", object(reply.clone()))); }
+        let m = obj("message", fields);
+        let jm = self.ingest_tl_message(&m, true);
+        emit(self.handle, Json::obj(vec![("@type", "updateNewMessage".into()), ("message", jm)]));
+    }
+
     pub fn process_tl_update(&mut self, u: &TlObject) {
         let name = schema().ctor_name(u.ctor).unwrap_or("");
+        match name {
+            "updates" | "updatesCombined" => {
+                self.handle_common_result(u);
+                let nested: Vec<TlObject> = u.get_vec("updates").map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect()).unwrap_or_default();
+                for n in &nested { self.process_tl_update(n); }
+                return;
+            }
+            "updateShort" => {
+                if let Some(inner) = u.get_obj("update") { self.process_tl_update(inner); }
+                return;
+            }
+            "updateShortMessage" => { self.handle_short_message(u, false); return; }
+            "updateShortChatMessage" => { self.handle_short_message(u, true); return; }
+            "updatesTooLong" => { return; }
+            _ => {}
+        }
         match name {
             "updateNewMessage" | "updateNewChannelMessage" | "updateEditMessage" | "updateEditChannelMessage" => {
                 if let Some(m) = u.get_obj("message") {
@@ -337,6 +394,18 @@ impl NativeAccount {
                         emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
                     }
                 }
+            }
+            "updateTranscribedAudio" => {
+                let chat_id = u.get_obj("peer").map(peer_chat_id).unwrap_or(0);
+                let msg_id = u.get_i32("msg_id");
+                let pending = u.get_bool("pending");
+                let text = u.get_str("text");
+                let result = if pending {
+                    Json::obj(vec![("@type", "speechRecognitionResultPending".into()), ("partial_text", text.into())])
+                } else {
+                    Json::obj(vec![("@type", "speechRecognitionResultText".into()), ("text", text.into())])
+                };
+                self.emit_speech_result(chat_id, msg_id, result);
             }
             "updateChannelTooLong" | "updateNewChannel" => {}
             "updateChannel" => {
@@ -421,6 +490,10 @@ impl NativeAccount {
         let jm = message_to_td(m, self.me_id);
         let chat_id = jm.get("chat_id").and_then(|v| v.as_i64()).unwrap_or(0);
         let msg_id = m.get_i32("id");
+        if chat_id != 0 && msg_id > 0 {
+            if self.message_cache.len() > 8000 { self.message_cache.clear(); }
+            self.message_cache.insert((chat_id, msg_id), m.clone());
+        }
         let date = m.get_i32("date");
         if let Some(rec) = self.chats.get_mut(&chat_id) {
             if msg_id >= rec.last_message_id {
@@ -648,7 +721,7 @@ impl NativeAccount {
             "setDefaultMessageAutoDeleteTime" => self.set_default_auto_delete(req),
             "setProfilePhoto" => self.set_profile_photo(req),
             "addFileToDownloads" => Ok(empty_ok()),
-            "recognizeSpeech" => Err(RpcError::new(404, "语音转文字尚未迁移到自研协议层")),
+            "recognizeSpeech" => self.recognize_speech(req),
             "getContacts" => self.get_contacts(),
             "getChatHistory" => self.get_chat_history(req),
             "sendMessage" => self.send_message(req),
@@ -683,8 +756,8 @@ impl NativeAccount {
             "setChatDescription" => self.set_chat_description_impl(req),
             "setChatNotificationSettings" => self.set_chat_mute_impl(req),
             "optimizeStorage" | "getStorageStatistics" => Ok(self.storage_stats()),
-            "searchCallMessages" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
-            "searchPublicMessagesByTag" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
+            "searchCallMessages" => self.search_call_messages(req),
+            "searchPublicMessagesByTag" => self.search_public_tag(req),
             "getInactiveSessionTtl" => self.get_active_sessions(),
             _ => Err(RpcError::new(404, &format!("当前 TDLib 兼容层尚未实现方法：{typ}"))),
         }
@@ -854,8 +927,11 @@ fn j_arr<'a>(v: &'a Json, key: &str) -> &'a [Json] {
 
 impl NativeAccount {
     fn call(&mut self, request: TlObject) -> Result<TlObject, RpcError> {
-        let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
-        let r = c.call(&request)?;
+        let r = {
+            let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
+            c.call(&request)?
+        };
+        self.handle_common_result(&r);
         Ok(r)
     }
 
@@ -1112,8 +1188,7 @@ impl NativeAccount {
             if let TlValue::Object(m) = v {
                 let name = schema().ctor_name(m.ctor).unwrap_or("");
                 if name == "message" || name == "messageService" {
-                    self.register_message_files(m);
-                    out.push(message_to_td(m, self.me_id));
+                    out.push(self.ingest_tl_message(m, false));
                 }
             }
         }
@@ -1419,8 +1494,22 @@ impl NativeAccount {
         } else {
             obj("messages.editMessage", fields)
         };
-        let res = self.call(res)?;
-        Ok(Json::obj(vec![("@type", "message".into()), ("id", msg_id.into()), ("chat_id", chat_id.into()), ("content", content.clone())]))
+        let _ = self.call(res)?;
+        let edit_date = now_secs();
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateMessageContent".into()),
+            ("chat_id", chat_id.into()),
+            ("message_id", msg_id.into()),
+            ("new_content", content.clone()),
+        ]));
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateMessageEdited".into()),
+            ("chat_id", chat_id.into()),
+            ("message_id", msg_id.into()),
+            ("edit_date", edit_date.into()),
+            ("reply_markup", Json::Null),
+        ]));
+        Ok(Json::obj(vec![("@type", "message".into()), ("id", msg_id.into()), ("chat_id", chat_id.into()), ("content", content.clone()), ("edit_date", edit_date.into())]))
     }
 
     fn delete_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
@@ -1448,6 +1537,12 @@ impl NativeAccount {
             vec![("peer", object(peer))]
         });
         let _ = self.call(call)?;
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateMessageIsPinned".into()),
+            ("chat_id", chat_id.into()),
+            ("message_id", msg_id.into()),
+            ("is_pinned", pin.into()),
+        ]));
         Ok(empty_ok())
     }
 
@@ -1458,6 +1553,12 @@ impl NativeAccount {
         let dialog_peer = object(obj("inputDialogPeer", vec![("peer", object(peer))]));
         let call = obj("messages.markDialogUnread", vec![("unread", bool_val(flag)), ("peer", dialog_peer)]);
         let _ = self.call(call);
+        if let Some(r) = self.chats.get_mut(&chat_id) { r.marked_unread = flag; }
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateChatIsMarkedAsUnread".into()),
+            ("chat_id", chat_id.into()),
+            ("is_marked_as_unread", flag.into()),
+        ]));
         Ok(empty_ok())
     }
 
@@ -1468,6 +1569,13 @@ impl NativeAccount {
         let call = obj("messages.toggleDialogPin", vec![("pinned", bool_val(pinned)), ("peer", object(obj("inputDialogPeer", vec![("peer", object(peer))])))]);
         let _ = self.call(call)?;
         if let Some(r) = self.chats.get_mut(&chat_id) { r.pinned = pinned; }
+        if let Some(r) = self.chats.get(&chat_id).cloned() {
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateChatPosition".into()),
+                ("chat_id", chat_id.into()),
+                ("position", chat_position(LIST_MAIN, r.order, r.pinned)),
+            ]));
+        }
         Ok(empty_ok())
     }
 
@@ -1838,6 +1946,16 @@ impl NativeAccount {
             r.archived = archived;
             let rec = r.clone();
             self.send_chat_update(&rec);
+            emit(self.handle, Json::obj(vec![
+                ("@type", if archived { "updateChatRemovedFromList".into() } else { "updateChatAddedToList".into() }),
+                ("chat_id", chat_id.into()),
+                ("chat_list", Json::obj(vec![("@type", "chatListMain".into())])),
+            ]));
+            emit(self.handle, Json::obj(vec![
+                ("@type", if archived { "updateChatAddedToList".into() } else { "updateChatRemovedFromList".into() }),
+                ("chat_id", chat_id.into()),
+                ("chat_list", Json::obj(vec![("@type", "chatListArchive".into())])),
+            ]));
         }
         Ok(empty_ok())
     }
@@ -1948,6 +2066,86 @@ impl NativeAccount {
         Ok(empty_ok())
     }
 
+    fn search_call_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(40).clamp(1, 100) as i32;
+        let missed = req.get("only_missed").and_then(|v| v.as_bool()).unwrap_or(false);
+        let filter = obj("inputMessagesFilterPhoneCalls", vec![("missed", bool_val(missed))]);
+        let call = obj("messages.searchGlobal", vec![
+            ("q", string("")),
+            ("filter", object(filter)),
+            ("min_date", int(0)),
+            ("max_date", int(0)),
+            ("offset_rate", int(0)),
+            ("offset_peer", object(input_peer_empty())),
+            ("offset_id", int(0)),
+            ("limit", int(limit)),
+        ]);
+        let res = self.call(call)?;
+        let mut msgs = Vec::new();
+        for v in res.get_vec("messages").unwrap_or(&[]) {
+            if let TlValue::Object(m) = v {
+                if ctor_is(m, "message") || ctor_is(m, "messageService") {
+                    let jm = message_to_td(m, self.me_id);
+                    if jm.get("content").map(|c| c.text_of("@type") == "messageCall").unwrap_or(false) {
+                        msgs.push(jm);
+                    }
+                }
+            }
+        }
+        let total = msgs.len() as i32;
+        Ok(Json::obj(vec![
+            ("@type", "foundMessages".into()),
+            ("total_count", total.into()),
+            ("messages", Json::Arr(msgs)),
+            ("next_offset", Json::Null),
+        ]))
+    }
+
+    fn search_public_tag(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let tag = req.text_of("tag");
+        let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(30);
+        let copy = Json::obj(vec![
+            ("query", tag.into()),
+            ("limit", limit.into()),
+            ("offset", 0.into()),
+            ("chat_id", 0.into()),
+        ]);
+        self.search_messages(&copy)
+    }
+
+    fn emit_speech_result(&mut self, chat_id: i64, msg_id: i32, result: Json) {
+        let Some(m) = self.message_cache.get(&(chat_id, msg_id)).cloned() else { return; };
+        let jm = message_to_td(&m, self.me_id);
+        let mut content = match jm.get("content") { Some(c) => c.clone(), None => return };
+        if content.text_of("@type") != "messageVoiceNote" { return; }
+        let mut vn = content.get("voice_note").cloned().unwrap_or_else(|| Json::obj(vec![("@type", "voiceNote".into())]));
+        vn.set("speech_recognition_result", result);
+        content.set("voice_note", vn);
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateMessageContent".into()),
+            ("chat_id", chat_id.into()),
+            ("message_id", msg_id.into()),
+            ("new_content", content),
+        ]));
+    }
+
+    fn recognize_speech(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let msg_id = j_i32(req, "message_id");
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        let call = obj("messages.transcribeAudio", vec![("peer", object(peer)), ("msg_id", int(msg_id))]);
+        let res = self.call(call)?;
+        let pending = res.get_bool("pending");
+        let text = res.get_str("text");
+        let result = if pending {
+            Json::obj(vec![("@type", "speechRecognitionResultPending".into()), ("partial_text", text.into())])
+        } else {
+            Json::obj(vec![("@type", "speechRecognitionResultText".into()), ("text", text.into())])
+        };
+        self.emit_speech_result(chat_id, msg_id, result);
+        Ok(empty_ok())
+    }
+
     fn search_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
         let q = req.text_of("query");
         let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 100) as i32;
@@ -1997,7 +2195,7 @@ impl NativeAccount {
         for v in res.get_vec("messages").unwrap_or(&[]) {
             if let TlValue::Object(m) = v {
                 if ctor_is(m, "message") || ctor_is(m, "messageService") {
-                    msgs.push(message_to_td(m, self.me_id));
+                    msgs.push(self.ingest_tl_message(m, false));
                 }
             }
         }
@@ -2181,6 +2379,26 @@ impl NativeAccount {
         ]);
         let _ = self.call(call);
         if let Some(r) = self.chats.get_mut(&chat_id) { r.muted_until = until; }
+        if let Some(r) = self.chats.get(&chat_id).cloned() {
+            let mute_for = if r.muted_until > 0 { (r.muted_until - now_secs()).max(0) } else { 0 };
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateChatNotificationSettings".into()),
+                ("chat_id", chat_id.into()),
+                ("notification_settings", Json::obj(vec![
+                    ("@type", "chatNotificationSettings".into()),
+                    ("use_default_mute_for", false.into()),
+                    ("mute_for", mute_for.into()),
+                    ("use_default_sound", false.into()),
+                    ("sound_id", 0.into()),
+                    ("use_default_show_preview", false.into()),
+                    ("show_preview", true.into()),
+                    ("use_default_disable_pinned_message_notifications", true.into()),
+                    ("disable_pinned_message_notifications", false.into()),
+                    ("use_default_disable_mention_notifications", true.into()),
+                    ("disable_mention_notifications", false.into()),
+                ])),
+            ]));
+        }
         Ok(empty_ok())
     }
 

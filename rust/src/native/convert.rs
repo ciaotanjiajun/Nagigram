@@ -395,7 +395,42 @@ fn doc_attr<'a>(doc: &'a TlObject, name: &str) -> Option<&'a TlObject> {
     None
 }
 
+fn call_content_from_service(msg: &TlObject) -> Option<Json> {
+    if !ctor_is(msg, "messageService") { return None; }
+    let action = msg.get_obj("action")?;
+    let aname = schema().ctor_name(action.ctor).unwrap_or("");
+    if aname != "actionPhoneCall" && aname != "actionPhoneCallAccepted" {
+        return None;
+    }
+    let reason = action.get_obj("reason").map(|r| {
+        let rname = schema().ctor_name(r.ctor).unwrap_or("");
+        let td = match rname {
+            "phoneCallDiscardReasonMissed" => "callDiscardReasonMissed",
+            "phoneCallDiscardReasonBusy" => "callDiscardReasonDeclined",
+            "phoneCallDiscardReasonDisconnect" => "callDiscardReasonDisconnected",
+            "phoneCallDiscardReasonHangup" => "callDiscardReasonHungUp",
+            "phoneCallDiscardReasonUpgradeToGroupCall" => "callDiscardReasonUpgradeToGroupCall",
+            "phoneCallDiscardReasonAllowGroupCall" => "callDiscardReasonUpgradeToGroupCall",
+            _ => "callDiscardReasonEmpty",
+        };
+        Json::obj(vec![("@type", td.into())])
+    }).unwrap_or_else(|| Json::obj(vec![("@type", "callDiscardReasonEmpty".into())]));
+    let call = Json::obj(vec![
+        ("@type", "call".into()),
+        ("unique_id", action.get_i64("call_id").into()),
+        ("duration", action.get_i32("duration").into()),
+        ("is_video", action.get_bool("video").into()),
+        ("discard_reason", reason),
+    ]);
+    Some(Json::obj(vec![
+        ("@type", "messageCall".into()),
+        ("call", call),
+        ("is_outgoing", msg.get_bool("out").into()),
+    ]))
+}
+
 fn content_from_message(msg: &TlObject) -> Json {
+    if let Some(call) = call_content_from_service(msg) { return call; }
     let text = msg.get_str("message");
     let entities = msg.get_vec("entities");
     let formatted = formatted_text(&text, entities);
