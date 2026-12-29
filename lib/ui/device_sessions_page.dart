@@ -5,6 +5,8 @@ import '../core/app_version.dart';
 import '../core/device_identity.dart';
 import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
+import '../core/update_checker.dart';
+import 'touch_feedback.dart';
 
 class DeviceSessionsPage extends StatefulWidget {
   const DeviceSessionsPage({
@@ -23,9 +25,11 @@ class DeviceSessionsPage extends StatefulWidget {
 class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
   bool _loading = true;
   bool _linking = false;
+  bool _savingTtl = false;
   String? _error;
   List<Map<String, dynamic>> _sessions = const [];
   ClientIdentity? _identity;
+  int _inactiveTtlDays = 180;
 
   @override
   void initState() {
@@ -53,22 +57,28 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
               {
                 'id': 0,
                 'is_current': true,
-                'device_model': '演示设备',
+                'device_model': _identity?.deviceModel ?? '演示设备',
                 'platform': 'demo',
-                'system_version': 'Demo',
+                'system_version': _identity?.systemVersion ?? 'Demo',
                 'application_name': 'Nagigram',
                 'application_version': AppVersion.full,
                 'location': '本地演示',
                 'ip_address': '127.0.0.1',
-                'last_active_date': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-              }
+                'last_active_date':
+                    DateTime.now().millisecondsSinceEpoch ~/ 1000,
+              },
             ];
+            _inactiveTtlDays = 180;
             _loading = false;
           });
         }
         return;
       }
-      final res = await widget.account.invoke('getActiveSessions', null, const Duration(seconds: 20));
+      final res = await widget.account.invoke(
+        'getActiveSessions',
+        null,
+        const Duration(seconds: 20),
+      );
       final raw = res['sessions'];
       final list = <Map<String, dynamic>>[];
       if (raw is List) {
@@ -76,11 +86,15 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
           if (item is Map) list.add(Map<String, dynamic>.from(item));
         }
       }
+      final ttl = _asInt(res['inactive_session_ttl_days']);
       if (!mounted) return;
       setState(() {
         _sessions = list;
+        if (ttl > 0) _inactiveTtlDays = ttl;
         _loading = false;
-        _error = res['@type'] == 'error' ? (res['message']?.toString() ?? '读取设备列表失败') : null;
+        _error = res['@type'] == 'error'
+            ? (res['message']?.toString() ?? '读取设备列表失败')
+            : null;
       });
     } catch (e) {
       if (!mounted) return;
@@ -115,7 +129,7 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
             Text(
               QrScanner.cameraSupported
                   ? '将桌面端 Telegram 的登录二维码对准摄像头，或直接粘贴二维码里的链接。'
-                  : '当前系统不调用摄像头扫码。请在桌面端 Telegram 打开「设置 → 设备 → 关联桌面设备」显示二维码，用手机扫描后复制二维码链接粘贴到这里。',
+                  : '请在桌面端 Telegram 打开「设置 → 设备 → 关联桌面设备」显示二维码，用手机扫描后复制二维码链接粘贴到这里。',
               style: const TextStyle(fontSize: 13, height: 1.5),
             ),
             const SizedBox(height: 12),
@@ -131,7 +145,10 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             child: const Text('关联'),
@@ -154,17 +171,16 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
     }
     if (link == null || link.trim().isEmpty || !mounted) return;
     var normalized = link.trim();
-    if (!normalized.startsWith('tg://') && !normalized.startsWith('https://t.me/login')) {
+    if (!normalized.startsWith('tg://') &&
+        !normalized.startsWith('https://t.me/login')) {
       _snack('这不是有效的 Telegram 登录二维码链接');
       return;
     }
     setState(() => _linking = true);
     try {
-      await widget.account.invokeChecked(
-        'confirmQrCodeAuthentication',
-        {'link': normalized},
-        const Duration(seconds: 25),
-      );
+      await widget.account.invokeChecked('confirmQrCodeAuthentication', {
+        'link': normalized,
+      }, const Duration(seconds: 25));
       if (!mounted) return;
       _snack('已确认关联桌面设备');
       await _loadSessions();
@@ -179,20 +195,36 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
     final id = _asInt(session['id']);
     if (id == 0) return;
     final name = _deviceTitle(session);
+    final app = _deviceAppLine(session);
+    final meta = _deviceMeta(session);
+    final detail = [
+      if (app.isNotEmpty) app,
+      if (meta.isNotEmpty) meta,
+    ].join('\n');
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('退出该设备'),
-        content: Text('确定让「$name」退出登录吗？该设备上的 Telegram 会话会立即失效。'),
+        content: Text(
+          '确定让「$name」退出登录吗？\n${detail.isEmpty ? '' : '$detail\n'}该设备上的 Telegram 会话会立即失效。',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('退出登录')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('退出登录'),
+          ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
     try {
-      await widget.account.invokeChecked('terminateSession', {'session_id': id}, const Duration(seconds: 20));
+      await widget.account.invokeChecked('terminateSession', {
+        'session_id': id,
+      }, const Duration(seconds: 20));
       _snack('已退出该设备');
       await _loadSessions();
     } catch (e) {
@@ -201,24 +233,98 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
   }
 
   Future<void> _terminateOthers() async {
+    final count = _sessions.where((s) => s['is_current'] != true).length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('退出其他所有设备'),
-        content: const Text('除当前设备外，账号在其他设备上的登录会话都会立即失效。'),
+        title: const Text('注销所有其它设备上的会话'),
+        content: Text(
+          count > 0
+              ? '除当前设备外，账号在其他 $count 台设备上的登录会话都会立即失效。'
+              : '当前没有其他活跃会话；确认后也会注销账号在其他设备上的全部登录状态。',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('全部退出')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('全部注销'),
+          ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
     try {
-      await widget.account.invokeChecked('terminateAllOtherSessions', null, const Duration(seconds: 20));
-      _snack('已退出其他所有设备');
+      await widget.account.invokeChecked(
+        'terminateAllOtherSessions',
+        null,
+        const Duration(seconds: 20),
+      );
+      _snack('已注销其他所有设备上的会话');
       await _loadSessions();
     } catch (e) {
       _snack('操作失败：${_clean(e)}');
+    }
+  }
+
+  String _ttlLabel(int days) {
+    if (days == 365) return '1 年';
+    if (days == 180) return '6 个月';
+    if (days == 90) return '3 个月';
+    if (days == 30) return '1 个月';
+    return '$days 天';
+  }
+
+  Future<void> _pickInactiveTtl() async {
+    final options = <int>{30, 90, 180, 365, _inactiveTtlDays}.toList()..sort();
+    final scheme = Theme.of(context).colorScheme;
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 2, 20, 10),
+              child: Text(
+                '若我不上线，自动终止旧会话',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final days in options)
+              ListTile(
+                title: Text(_ttlLabel(days)),
+                trailing: days == _inactiveTtlDays
+                    ? Icon(Icons.check_rounded, color: scheme.primary)
+                    : null,
+                onTap: () => Navigator.pop(ctx, days),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || picked == _inactiveTtlDays || !mounted) return;
+    await _saveInactiveTtl(picked);
+  }
+
+  Future<void> _saveInactiveTtl(int days) async {
+    if (_savingTtl) return;
+    setState(() => _savingTtl = true);
+    try {
+      await widget.account.invokeChecked('setInactiveSessionTtl', {
+        'inactive_session_ttl_days': days,
+      }, const Duration(seconds: 20));
+      if (!mounted) return;
+      setState(() => _inactiveTtlDays = days);
+      _snack('已设置为 ${_ttlLabel(days)} 后自动终止旧会话');
+    } catch (e) {
+      _snack('设置失败：${_clean(e)}');
+    } finally {
+      if (mounted) setState(() => _savingTtl = false);
     }
   }
 
@@ -243,31 +349,65 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
     return app.isNotEmpty ? app : '未知设备';
   }
 
+  String _displayAppName(String raw) {
+    final name = raw.trim();
+    if (name.isEmpty) return '';
+    if (name == 'tdlibexample' || name.toLowerCase() == 'nagigram') {
+      return 'Nagigram';
+    }
+    return name;
+  }
+
+  String _displayAppVersion(String raw) {
+    return raw.trim().replaceFirst(RegExp(r',\s*TDLib\s+[^,]+$'), '').trim();
+  }
+
+  String _deviceAppLine(Map<String, dynamic> s) {
+    final current = s['is_current'] == true;
+    final id = _identity;
+    if (current && id != null && id.applicationVersion.isNotEmpty) {
+      return 'Nagigram ${id.applicationVersion}';
+    }
+    final appName = _displayAppName(
+      (s['application_name'] ?? '').toString().trim(),
+    );
+    final appVersion = _displayAppVersion(
+      (s['application_version'] ?? '').toString().trim(),
+    );
+    return [appName, appVersion].where((e) => e.isNotEmpty).join(' ');
+  }
+
   String _deviceSubtitle(Map<String, dynamic> s) {
     final current = s['is_current'] == true;
     final id = _identity;
-    final appFallback = current && id != null ? 'Nagigram ${id.applicationVersion}' : '';
-    final appName = (s['application_name'] ?? '').toString().trim();
-    final appVersion = (s['application_version'] ?? '').toString().trim();
-    final shownApp = current && appFallback.isNotEmpty ? appFallback : [appName, appVersion].where((e) => e.isNotEmpty).join(' ');
+    final appLine = _deviceAppLine(s);
     final system = current && id != null && id.systemVersion.isNotEmpty
         ? id.systemVersion
-        : [(s['platform'] ?? '').toString().trim(), (s['system_version'] ?? '').toString().trim()].where((e) => e.isNotEmpty).join(' ');
-    return [shownApp, system].where((e) => e.isNotEmpty).join(' · ');
+        : [
+            (s['platform'] ?? '').toString().trim(),
+            (s['system_version'] ?? '').toString().trim(),
+          ].where((e) => e.isNotEmpty).join(' ');
+    return [appLine, system].where((e) => e.isNotEmpty).join(' · ');
+  }
+
+  String _sessionLocation(Map<String, dynamic>? s) {
+    if (s == null) return '';
+    final location = (s['location'] ?? '').toString().trim();
+    if (location.isNotEmpty) return location;
+    final country = (s['country'] ?? '').toString().trim();
+    final region = (s['region'] ?? '').toString().trim();
+    return [country, region].where((e) => e.isNotEmpty).join(' ');
   }
 
   String _deviceMeta(Map<String, dynamic> s) {
     final parts = <String>[];
-    final location = (s['location'] ?? '').toString().trim();
-    final country = (s['country'] ?? '').toString().trim();
-    final region = (s['region'] ?? '').toString().trim();
+    final location = _sessionLocation(s);
     if (location.isNotEmpty) {
       parts.add(location);
-    } else if (country.isNotEmpty) {
-      parts.add([country, region].where((e) => e.isNotEmpty).join(' '));
+    } else {
+      final ip = (s['ip_address'] ?? s['ip'] ?? '').toString().trim();
+      if (ip.isNotEmpty) parts.add(ip);
     }
-    final ip = (s['ip_address'] ?? s['ip'] ?? '').toString().trim();
-    if (ip.isNotEmpty) parts.add(ip);
     final last = _asInt(s['last_active_date']);
     if (last > 0) parts.add(_relativeTime(last));
     return parts.isEmpty ? '活跃时间未知' : parts.join(' · ');
@@ -301,6 +441,26 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
     }
   }
 
+  IconData _deviceIcon(Map<String, dynamic>? s) {
+    final raw = [
+      (s?['platform'] ?? '').toString(),
+      (s?['device_type'] ?? '').toString(),
+    ].join(' ').toLowerCase();
+    if (raw.contains('android') ||
+        raw.contains('ios') ||
+        raw.contains('iphone') ||
+        raw.contains('mobile')) {
+      return Icons.phone_android_rounded;
+    }
+    if (raw.contains('windows') ||
+        raw.contains('linux') ||
+        raw.contains('mac') ||
+        raw.contains('desktop')) {
+      return Icons.computer_rounded;
+    }
+    return Icons.devices_other_rounded;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -315,81 +475,46 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
           child: RefreshIndicator(
             onRefresh: _loadSessions,
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
               children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.45)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(Icons.smartphone_rounded, color: scheme.onSecondaryContainer),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text('此设备', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey)),
-                                const SizedBox(height: 2),
-                                Text(
-                                  _identity?.deviceModel ?? '当前设备',
-                                  style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  [
-                                    'Nagigram ${AppVersion.full}',
-                                    _identity?.systemVersion ?? '',
-                                    _connectLabel(acc.connectionState),
-                                  ].where((e) => e.isNotEmpty).join(' · '),
-                                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      FilledButton.tonalIcon(
-                        onPressed: _linking ? null : () => _linkDesktop(),
-                        icon: _linking
-                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.qr_code_scanner_rounded, size: 19),
-                        label: Text(QrScanner.cameraSupported ? '扫码关联桌面设备' : '粘贴链接关联桌面设备'),
-                      ),
-                      if (QrScanner.cameraSupported)
-                        TextButton(
-                          onPressed: _linking ? null : () => _linkDesktop(manual: true),
-                          child: const Text('无法扫码 · 粘贴二维码链接'),
-                        ),
-                    ],
+                _connectCard(context),
+                const SizedBox(height: 18),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  child: Text(
+                    '此设备',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                 ),
-                const SizedBox(height: 18),
+                _currentDeviceCard(context, current),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(6, 6, 6, 0),
+                  child: Text(
+                    '登出除此设备外的所有设备。',
+                    style: TextStyle(fontSize: 12.5),
+                  ),
+                ),
+                const SizedBox(height: 20),
                 Row(
                   children: [
                     const Expanded(
-                      child: Text('活跃会话', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                      child: Text(
+                        '活跃会话',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
                     ),
                     IconButton(
                       tooltip: '刷新',
                       onPressed: _loading ? null : _loadSessions,
                       icon: _loading
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
                           : const Icon(Icons.refresh_rounded, size: 20),
                     ),
                   ],
@@ -397,35 +522,67 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Text('读取会话失败：$_error', style: TextStyle(fontSize: 13, color: scheme.error)),
+                    child: Text(
+                      '读取会话失败：$_error',
+                      style: TextStyle(fontSize: 13, color: scheme.error),
+                    ),
                   ),
                 if (_loading && _sessions.isEmpty)
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 28),
+                    padding: EdgeInsets.symmetric(vertical: 26),
                     child: Center(child: CircularProgressIndicator()),
                   )
-                else if (_sessions.isEmpty)
+                else if (others.isEmpty)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    padding: const EdgeInsets.symmetric(vertical: 18),
                     child: Text(
-                      _error == null ? '暂无活跃会话' : '无法获取活跃会话',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                      _error == null ? '暂无其他活跃会话' : '无法获取活跃会话',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   )
-                else ...[
-                  if (current != null) _sessionCard(context, current, current: true),
-                  for (final s in others) _sessionCard(context, s, current: false),
-                  if (others.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    OutlinedButton.icon(
-                      onPressed: _terminateOthers,
-                      style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
-                      icon: const Icon(Icons.logout_rounded, size: 18),
-                      label: const Text('退出其他所有设备'),
-                    ),
-                  ],
-                ],
+                else
+                  for (final s in others) _sessionCard(context, s),
+                const SizedBox(height: 14),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Nagigram 可在 Windows、Android 和 Linux 上使用。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => openExternalUrl(updateRepo),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          minimumSize: const Size(0, 32),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text(
+                          '项目主页',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  child: Text(
+                    '自动终止旧会话',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                _inactiveTtlCard(context),
               ],
             ),
           ),
@@ -434,78 +591,288 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
     );
   }
 
-  Widget _sessionCard(BuildContext context, Map<String, dynamic> s, {required bool current}) {
+  Widget _connectCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 14),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: current ? 0.75 : 0.4)),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(
-              current ? Icons.phone_android_rounded : Icons.devices_other_rounded,
-              size: 22,
-              color: current ? scheme.primary : scheme.onSurfaceVariant,
+          Icon(Icons.laptop_mac_rounded, size: 52, color: scheme.primary),
+          const SizedBox(height: 10),
+          const Text(
+            '扫描二维码以连接 Telegram Desktop 或 Telegram Web',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 46,
+            child: FilledButton.icon(
+              onPressed: _linking ? null : () => _linkDesktop(),
+              icon: _linking
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.qr_code_scanner_rounded, size: 19),
+              label: const Text('关联桌面设备'),
             ),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
+          if (QrScanner.cameraSupported)
+            TextButton(
+              onPressed: _linking ? null : () => _linkDesktop(manual: true),
+              child: const Text('无法扫码 · 粘贴二维码链接'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _currentDeviceCard(
+    BuildContext context,
+    Map<String, dynamic>? session,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final id = _identity;
+    final title = id?.deviceModel.isNotEmpty == true
+        ? id!.deviceModel
+        : session != null
+        ? _deviceTitle(session)
+        : '当前设备';
+    final appLine = [
+      'Nagigram ${AppVersion.full}',
+      if (id != null && id.systemVersion.isNotEmpty) id.systemVersion,
+    ].join(' · ');
+    final location = _sessionLocation(session);
+    final status = _connectLabel(widget.account.connectionState);
+    final meta = [if (location.isNotEmpty) location, status].join(' · ');
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _deviceTitle(s),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    _deviceIcon(session),
+                    color: scheme.onSecondaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    if (current) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: scheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(6),
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
                         ),
-                        child: Text(
-                          '当前设备',
-                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: scheme.onSecondaryContainer),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        appLine,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        meta,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  _deviceSubtitle(s),
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _deviceMeta(s),
-                  style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+                  ),
                 ),
               ],
             ),
           ),
-          if (!current)
-            TextButton(
-              onPressed: () => _terminateSession(s),
-              style: TextButton.styleFrom(foregroundColor: scheme.error, minimumSize: const Size(0, 34)),
-              child: const Text('退出', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+          Divider(
+            height: 1,
+            color: scheme.outlineVariant.withValues(alpha: 0.3),
+          ),
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: const ValueKey('terminate-all-other-sessions'),
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(16),
+              ),
+              onTap: TouchFeedback.onTap(_terminateOthers),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 13, 14, 13),
+                child: Row(
+                  children: [
+                    Icon(Icons.logout_rounded, size: 20, color: scheme.error),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '注销所有其它设备上的会话',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _inactiveTtlCard(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        key: const ValueKey('inactive-session-ttl'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: _savingTtl ? null : _pickInactiveTtl,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 15, 10, 15),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.4),
+            ),
+          ),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '若我不上线',
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (_savingTtl)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                Text(
+                  _ttlLabel(_inactiveTtlDays),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              const SizedBox(width: 2),
+              Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sessionCard(BuildContext context, Map<String, dynamic> s) {
+    final scheme = Theme.of(context).colorScheme;
+    final subtitle = _deviceSubtitle(s);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: TouchFeedback.onTap(() => _terminateSession(s)),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: scheme.outlineVariant.withValues(alpha: 0.4),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    _deviceIcon(s),
+                    size: 22,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _deviceTitle(s),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      if (subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _deviceMeta(s),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

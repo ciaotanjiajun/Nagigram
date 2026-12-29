@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -67,6 +68,18 @@ pub struct NativeAccount {
     pub password_algo: Option<TlObject>,
     pub password_srp_id: i64,
     pub password_srp_b: Vec<u8>,
+    pub password_hint: String,
+    pub email_address: String,
+    pub email_pattern: String,
+    pub email_code_length: i32,
+    pub qr_next_poll: i32,
+    pub stream_downloads: Vec<StreamTask>,
+}
+
+#[derive(Clone)]
+pub struct StreamTask {
+    pub fid: i64,
+    pub next_offset: i64,
 }
 
 #[derive(Clone)]
@@ -118,6 +131,12 @@ impl NativeAccount {
             password_algo: None,
             password_srp_id: 0,
             password_srp_b: Vec::new(),
+            password_hint: String::new(),
+            email_address: String::new(),
+            email_pattern: String::new(),
+            email_code_length: 0,
+            qr_next_poll: 0,
+            stream_downloads: Vec::new(),
         }
     }
 
@@ -126,10 +145,16 @@ impl NativeAccount {
     }
 
     fn emit_auth(&mut self, state: &str) {
+        self.emit_auth_state(state, Vec::new());
+    }
+
+    fn emit_auth_state(&mut self, state: &str, extra: Vec<(&str, Json)>) {
         self.auth_state = state.to_string();
+        let mut st = Json::obj(vec![("@type", state.into())]);
+        for (k, v) in extra { st.set(k, v); }
         emit(self.handle, Json::obj(vec![
             ("@type", "updateAuthorizationState".into()),
-            ("authorization_state", Json::obj(vec![("@type", state.into())])),
+            ("authorization_state", st),
         ]));
     }
 
@@ -225,6 +250,7 @@ impl NativeAccount {
     }
 
     pub fn poll_updates(&mut self) {
+        self.poll_qr_if_needed();
         if self.client.is_none() { return; }
         let poll_res = self.client.as_mut().unwrap().poll_once(Duration::from_millis(1));
         if let Err(e) = poll_res {
@@ -557,6 +583,7 @@ impl NativeAccount {
         loop {
             if stop.load(std::sync::atomic::Ordering::Relaxed) { break; }
             self.poll_updates();
+            self.step_stream_downloads();
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(line) => {
                     let resp = self.handle_line(&line);
@@ -593,6 +620,8 @@ impl NativeAccount {
     fn dispatch(&mut self, typ: &str, req: &Json) -> Result<Json, RpcError> {
         match typ {
             "setAuthenticationPhoneNumber" => self.auth_send_code(req),
+            "setAuthenticationEmailAddress" => self.set_auth_email(req),
+            "checkAuthenticationEmailCode" => self.check_auth_email_code(req),
             "checkAuthenticationCode" => self.auth_check_code(req),
             "checkAuthenticationPassword" => self.auth_check_password(req),
             "resendAuthenticationCode" => self.auth_resend_code(req),
@@ -617,8 +646,6 @@ impl NativeAccount {
             "searchMessages" => self.search_messages(req),
             "registerDevice" => Ok(empty_ok()),
             "setDefaultMessageAutoDeleteTime" => self.set_default_auto_delete(req),
-            "setAuthenticationEmailAddress" => Err(RpcError::new(400, "邮箱验证登录尚未迁移到自研协议层")),
-            "checkAuthenticationEmailCode" => Err(RpcError::new(400, "邮箱验证登录尚未迁移到自研协议层")),
             "setProfilePhoto" => self.set_profile_photo(req),
             "addFileToDownloads" => Ok(empty_ok()),
             "recognizeSpeech" => Err(RpcError::new(404, "语音转文字尚未迁移到自研协议层")),
@@ -657,7 +684,7 @@ impl NativeAccount {
             "setChatNotificationSettings" => self.set_chat_mute_impl(req),
             "optimizeStorage" | "getStorageStatistics" => Ok(self.storage_stats()),
             "searchCallMessages" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
-            "searchMessages" | "searchPublicMessagesByTag" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
+            "searchPublicMessagesByTag" => Ok(Json::obj(vec![("@type", "foundMessages".into()), ("total_count", 0.into()), ("messages", Json::Arr(vec![])), ("next_offset", "".into())])),
             "getInactiveSessionTtl" => self.get_active_sessions(),
             _ => Err(RpcError::new(404, &format!("当前 TDLib 兼容层尚未实现方法：{typ}"))),
         }
@@ -697,6 +724,10 @@ impl NativeAccount {
                             let length = t.get_i32("length");
                             info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeSms".into()), ("length", length.into())]));
                         }
+                        "auth.sentCodeTypeSetUpEmailRequired" => {
+                            self.emit_auth("authorizationStateWaitEmailAddress");
+                            return Ok(Json::obj(vec![("@type", "authenticationCodeInfo".into()), ("phone_number", res.get_str("phone_number").into()), ("type", Json::obj(vec![("@type", "authenticationCodeTypeSms".into()), ("length", 5.into())])), ("next_type", Json::Null), ("timeout", 60.into())]));
+                        }
                         "auth.sentCodeTypeEmailCode" => {
                             let pat = t.get_str("email_pattern");
                             info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeEmail".into()), ("pattern", Json::obj(vec![("@type", "emailAddressAuthenticationCodeInfo".into()), ("email_address_pattern", pat.into()), ("length", t.get_i32("length").into())]))]));
@@ -707,8 +738,8 @@ impl NativeAccount {
                 // sentCode 的 phone_code_hash 是 TL 顶层字段
                 self.phone_code_hash = res.get_str("phone_code_hash");
                 self.code_info = Some(info.clone());
-                self.emit_auth("authorizationStateWaitCode");
-                Ok(Json::obj(vec![("@type", "authenticationCodeInfo".into()), ("phone_number", res.get_str("phone_number").into()), ("type", info.get("type").cloned().unwrap_or(Json::Null)), ("next_type", Json::Null), ("timeout", 60.into())]))
+                self.emit_auth_state("authorizationStateWaitCode", vec![("code_info", info.clone())]);
+                Ok(info)
             }
             "auth.sentCodeSuccess" => {
                 if let Some(auth) = res.get_obj("authorization") {
@@ -790,8 +821,9 @@ impl NativeAccount {
             "auth.loginToken" => {
                 let token = base64_encode(&res.get_bytes("token"));
                 self.qr = Some(QrState { token: res.get_bytes("token"), expires: res.get_i32("expires") });
-                self.emit_auth("authorizationStateWaitOtherDeviceConfirmation");
-                Ok(Json::obj(vec![("@type", "loginUrlInfoOpen".into()), ("url", format!("tg://login?token={token}").into()), ("is_qr_code", true.into())]))
+                let url = format!("tg://login?token={token}");
+                self.emit_auth_state("authorizationStateWaitOtherDeviceConfirmation", vec![("link", url.clone().into())]);
+                Ok(Json::obj(vec![("@type", "loginUrlInfoOpen".into()), ("url", url.into()), ("is_qr_code", true.into())]))
             }
             _ => Ok(empty_ok()),
         }
@@ -2262,42 +2294,141 @@ impl NativeAccount {
         }
     }
 
+    fn file_state_json(fid: i64, info: &FileLoc, completed: bool) -> Json {
+        let mut f = file_json(fid, info.size, &info.path.to_string_lossy(), completed, "");
+        f.set("local", local_file_json(&info.path.to_string_lossy(), !completed, completed));
+        f
+    }
+
+    fn fetch_file_range(&mut self, info: &FileLoc, offset: i64, limit: i64) -> Result<Vec<u8>, RpcError> {
+        let mut data = Vec::with_capacity(limit.max(0) as usize);
+        let mut off = offset;
+        let end = offset + limit;
+        while off < end {
+            let want = (end - off).min(512 * 1024) as i32;
+            let mut fields: Vec<(&str, TlValue)> = vec![
+                ("location", object(info.location.clone())),
+                ("offset", long(off)),
+                ("limit", int(want)),
+            ];
+            if want < 512 * 1024 { fields.push(("precise", bool_val(true))); }
+            let res = self.call(obj("upload.getFile", fields))?;
+            let chunk = res.get_bytes("bytes");
+            if chunk.is_empty() { break; }
+            off += chunk.len() as i64;
+            data.extend_from_slice(&chunk);
+            if (chunk.len() as i32) < want { break; }
+        }
+        Ok(data)
+    }
+
+    fn write_at(path: &PathBuf, offset: i64, data: &[u8]) -> Result<(), RpcError> {
+        if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+        let mut f = fs::OpenOptions::new().create(true).read(true).write(true).open(path)
+            .map_err(|e| RpcError::new(-1, format!("打开本地文件失败：{e}")))?;
+        f.seek(SeekFrom::Start(offset as u64)).map_err(|e| RpcError::new(-1, format!("定位文件失败：{e}")))?;
+        f.write_all(data).map_err(|e| RpcError::new(-1, format!("写入文件失败：{e}")))?;
+        Ok(())
+    }
+
     fn download_file(&mut self, req: &Json) -> Result<Json, RpcError> {
         let fid = j_i64(req, "file_id");
+        if !self.files.contains_key(&fid) {
+            let _ = self.resolve_profile_photo(fid);
+        }
         let Some(info) = self.files.get(&fid).cloned() else {
             return Err(RpcError::new(404, "文件位置尚未缓存，请重新加载消息"));
         };
-        if let Some(parent) = info.path.parent() { let _ = fs::create_dir_all(parent); }
-        let mut data: Vec<u8> = Vec::with_capacity(info.size.max(0) as usize);
+        let synchronous = req.get("synchronous").and_then(|v| v.as_bool()).unwrap_or(true);
+        let offset = req.get("offset").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+        let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(0);
+        if !synchronous {
+            if !info.path.exists() { let _ = Self::write_at(&info.path, 0, &[]); }
+            if let Some(task) = self.stream_downloads.iter_mut().find(|t| t.fid == fid) {
+                if offset > 0 { task.next_offset = offset; }
+            } else {
+                self.stream_downloads.push(StreamTask { fid, next_offset: offset });
+            }
+            return Ok(Self::file_state_json(fid, &info, false));
+        }
+        if limit > 0 {
+            let data = self.fetch_file_range(&info, offset, limit)?;
+            Self::write_at(&info.path, offset, &data)?;
+            return Ok(Self::file_state_json(fid, &info, false));
+        }
+        // 同步全量下载
         if info.size > 0 && info.path.exists() {
-            if let Ok(existing) = fs::read(&info.path) {
-                if existing.len() as i64 == info.size {
-                    return Ok(file_json(fid, info.size, &info.path.to_string_lossy(), true, ""));
+            if let Ok(md) = fs::metadata(&info.path) {
+                if md.len() as i64 == info.size {
+                    return Ok(Self::file_state_json(fid, &info, true));
                 }
             }
         }
-        let chunk: i32 = 512 * 1024;
-        let mut offset: i64 = 0;
-        loop {
-            let mut fields: Vec<(&str, TlValue)> = vec![
-                ("location", object(info.location.clone())),
-                ("offset", long(offset)),
-                ("limit", int(chunk)),
-            ];
-            if info.size > 0 && info.size <= chunk as i64 { fields.push(("precise", bool_val(true))); }
-            let call = obj("upload.getFile", fields);
-            let res = self.call(call)?;
-            let bytes_data = res.get_bytes("bytes");
-            if bytes_data.is_empty() { break; }
-            let got = bytes_data.len() as i64;
-            data.extend_from_slice(&bytes_data);
-            offset += got;
-            if got < chunk as i64 { break; }
-            if info.size > 0 && offset >= info.size { break; }
-            if offset > 2 * 1024 * 1024 * 1024 { break; }
-        }
+        let data = if info.size > 0 {
+            self.fetch_file_range(&info, 0, info.size)?
+        } else {
+            let mut out = Vec::new();
+            let mut off = 0i64;
+            loop {
+                let chunk = self.fetch_file_range(&info, off, 512 * 1024)?;
+                if chunk.is_empty() { break; }
+                off += chunk.len() as i64;
+                out.extend_from_slice(&chunk);
+                if (chunk.len() as i64) < 512 * 1024 { break; }
+            }
+            out
+        };
         fs::write(&info.path, &data).map_err(|e| RpcError::new(-1, format!("写入文件失败：{e}")))?;
-        Ok(file_json(fid, data.len() as i64, &info.path.to_string_lossy(), true, ""))
+        let mut done = info.clone();
+        if done.size <= 0 { done.size = data.len() as i64; }
+        if let Some(f) = self.files.get_mut(&fid) { if f.size <= 0 { f.size = data.len() as i64; } }
+        self.stream_downloads.retain(|t| t.fid != fid);
+        Ok(Self::file_state_json(fid, &done, true))
+    }
+
+    fn step_stream_downloads(&mut self) {
+        if self.stream_downloads.is_empty() { return; }
+        // 每轮最多推进 2 个分片，避免长时间阻塞请求处理
+        for _ in 0..2 {
+            let Some(task) = self.stream_downloads.first().cloned() else { return; };
+            let Some(info) = self.files.get(&task.fid).cloned() else {
+                self.stream_downloads.remove(0);
+                continue;
+            };
+            let total = info.size;
+            if total > 0 && task.next_offset >= total {
+                self.stream_downloads.remove(0);
+                emit(self.handle, Json::obj(vec![("@type", "updateFile".into()), ("file", Self::file_state_json(task.fid, &info, true))]));
+                continue;
+            }
+            let want = if total > 0 { (total - task.next_offset).min(512 * 1024) } else { 512 * 1024 };
+            let data = match self.fetch_file_range(&info, task.next_offset, want) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.emit_error_update(e.code, &e.message);
+                    self.stream_downloads.remove(0);
+                    continue;
+                }
+            };
+            if data.is_empty() {
+                self.stream_downloads.remove(0);
+                continue;
+            }
+            if let Err(e) = Self::write_at(&info.path, task.next_offset, &data) {
+                self.emit_error_update(e.code, &e.message);
+                self.stream_downloads.remove(0);
+                continue;
+            }
+            let next = task.next_offset + data.len() as i64;
+            let completed = total > 0 && next >= total;
+            if let Some(t) = self.stream_downloads.first_mut() { t.next_offset = next; }
+            if completed { self.stream_downloads.remove(0); }
+            emit(self.handle, Json::obj(vec![("@type", "updateFile".into()), ("file", Self::file_state_json(task.fid, &info, completed))]));
+            if (data.len() as i64) < want && !completed {
+                let Some(t) = self.stream_downloads.iter_mut().find(|t| t.fid == task.fid) else { return; };
+                t.next_offset = next;
+            }
+        }
     }
 
     fn upload_local_file(&mut self, path: &str, name: &str) -> Result<(i64, TlObject), RpcError> {
@@ -2511,7 +2642,9 @@ impl NativeAccount {
         self.password_algo = algo;
         self.password_srp_b = b;
         self.password_srp_id = srp_id;
-        self.emit_auth("authorizationStateWaitPassword");
+        let hint = res.get_str("hint");
+        self.password_hint = hint.clone();
+        self.emit_auth_state("authorizationStateWaitPassword", vec![("password_hint", hint.into())]);
         Ok(())
     }
 
@@ -2630,5 +2763,235 @@ impl NativeAccount {
         self.pending_me = None;
         let _ = self.get_me();
         Ok(empty_ok())
+    }
+}
+
+impl NativeAccount {
+    fn set_auth_email(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let email = req.text_of("email_address");
+        if email.is_empty() { return Err(RpcError::new(400, "缺少邮箱地址")); }
+        let purpose = obj("emailVerifyPurposeLoginSetup", vec![
+            ("phone_number", string(self.phone.clone())),
+            ("phone_code_hash", string(self.phone_code_hash.clone())),
+        ]);
+        let call = obj("account.sendVerifyEmailCode", vec![
+            ("purpose", object(purpose)),
+            ("email", string(email.clone())),
+        ]);
+        let res = self.call(call)?;
+        let pattern = res.get_str("email_pattern");
+        let length = res.get_i32("length");
+        self.email_address = email;
+        self.email_pattern = pattern.clone();
+        self.email_code_length = length;
+        let info = Json::obj(vec![
+            ("@type", "emailVerificationCodeInfo".into()),
+            ("email_address_pattern", pattern.into()),
+            ("length", length.into()),
+        ]);
+        self.emit_auth_state("authorizationStateWaitEmailCode", vec![("code_info", info)]);
+        Ok(empty_ok())
+    }
+
+    fn check_auth_email_code(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let code = req.get("code").map(|c| c.text_of("code")).unwrap_or_default();
+        if code.is_empty() { return Err(RpcError::new(400, "缺少邮箱验证码")); }
+        let purpose = obj("emailVerifyPurposeLoginSetup", vec![
+            ("phone_number", string(self.phone.clone())),
+            ("phone_code_hash", string(self.phone_code_hash.clone())),
+        ]);
+        let verification = obj("emailVerificationCode", vec![("code", string(code))]);
+        let call = obj("account.verifyEmail", vec![
+            ("purpose", object(purpose)),
+            ("verification", object(verification)),
+        ]);
+        let res = self.call(call)?;
+        if schema().ctor_name(res.ctor).unwrap_or("") != "account.emailVerified" {
+            return Err(RpcError::new(400, "邮箱验证码校验失败"));
+        }
+        // 邮箱验证通过后重新请求登录验证码
+        let send = obj("auth.sendCode", vec![
+            ("phone_number", string(self.phone.clone())),
+            ("api_id", int(self.api_id)),
+            ("api_hash", string(self.api_hash.clone())),
+            ("settings", object(obj("codeSettings", vec![]))),
+        ]);
+        let res2 = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?.call(&send)?;
+        match schema().ctor_name(res2.ctor).unwrap_or("") {
+            "auth.sentCode" => {
+                self.phone_code_hash = res2.get_str("phone_code_hash");
+                let mut info = Json::obj(vec![("@type", "authenticationCodeInfo".into()), ("phone_number", res2.get_str("phone_number").into())]);
+                if let Some(t) = res2.get_obj("type") {
+                    match schema().ctor_name(t.ctor).unwrap_or("") {
+                        "auth.sentCodeTypeCall" => info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeCall".into()), ("length", t.get_i32("length").into())])),
+                        "auth.sentCodeTypeFlashCall" => info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeFlashCall".into()), ("pattern", t.get_str("pattern").into())])),
+                        "auth.sentCodeTypeEmailCode" => {
+                            let pat = t.get_str("email_pattern");
+                            self.email_pattern = pat.clone();
+                            self.email_code_length = t.get_i32("length");
+                            info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeEmail".into()), ("pattern", Json::obj(vec![("@type", "emailAddressAuthenticationCodeInfo".into()), ("email_address_pattern", pat.into()), ("length", t.get_i32("length").into())]))]));
+                        }
+                        _ => info.set("type", Json::obj(vec![("@type", "authenticationCodeTypeSms".into()), ("length", t.get_i32("length").into())])),
+                    }
+                }
+                self.code_info = Some(info.clone());
+                self.emit_auth_state("authorizationStateWaitCode", vec![("code_info", info)]);
+                Ok(empty_ok())
+            }
+            _ => {
+                self.emit_auth("authorizationStateWaitPhoneNumber");
+                Ok(empty_ok())
+            }
+        }
+    }
+}
+
+impl NativeAccount {
+    fn qr_token_url(token: &[u8]) -> String {
+        format!("tg://login?token={}", base64_encode(token))
+    }
+
+    fn poll_qr_if_needed(&mut self) {
+        if self.auth_state != "authorizationStateWaitOtherDeviceConfirmation" || self.client.is_none() { return; }
+        let now = now_secs();
+        if now < self.qr_next_poll { return; }
+        self.qr_next_poll = now + 4;
+        let call = obj("auth.exportLoginToken", vec![
+            ("api_id", int(self.api_id)),
+            ("api_hash", string(self.api_hash.clone())),
+            ("except_ids", vec(vec![])),
+        ]);
+        let res = match self.client.as_mut().unwrap().call(&call) {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        match schema().ctor_name(res.ctor).unwrap_or("") {
+            "auth.loginToken" => {
+                let token = res.get_bytes("token");
+                let changed = self.qr.as_ref().map(|q| q.token != token).unwrap_or(true);
+                self.qr = Some(QrState { token: token.clone(), expires: res.get_i32("expires") });
+                if changed {
+                    self.emit_auth_state("authorizationStateWaitOtherDeviceConfirmation", vec![("link", Self::qr_token_url(&token).into())]);
+                }
+            }
+            "auth.loginTokenSuccess" => {
+                if let Some(auth) = res.get_obj("authorization") {
+                    if self.finish_auth(auth).is_ok() {
+                        self.qr = None;
+                    }
+                }
+            }
+            "auth.loginTokenMigrateTo" => {
+                let dc = res.get_i32("dc_id");
+                let token = res.get_bytes("token");
+                self.migrate_qr_token(dc, token);
+            }
+            _ => {}
+        }
+    }
+
+    fn migrate_qr_token(&mut self, dc: i32, token: Vec<u8>) {
+        let old_client = self.client.take();
+        drop(old_client);
+        match MtClient::connect(dc, self.api_id, self.identity.clone(), Duration::from_secs(15)) {
+            Ok((mut client, _)) => {
+                let call = obj("auth.importLoginToken", vec![("token", bytes(token))]);
+                match client.call(&call) {
+                    Ok(res) => match schema().ctor_name(res.ctor).unwrap_or("") {
+                        "auth.loginTokenSuccess" => {
+                            self.client = Some(client);
+                            if let Some(auth) = res.get_obj("authorization") {
+                                if self.finish_auth(auth).is_ok() { self.qr = None; }
+                            }
+                        }
+                        _ => {
+                            self.client = Some(client);
+                            self.qr_next_poll = now_secs() + 4;
+                        }
+                    },
+                    Err(e) => self.emit_error_update(e.code, &e.message),
+                }
+            }
+            Err(e) => self.emit_error_update(-1, &format!("切换登录数据中心失败：{e}")),
+        }
+    }
+}
+
+impl NativeAccount {
+    fn register_photo_object(&mut self, photo: &TlObject, fallback_id: i64) -> Option<i64> {
+        if !ctor_is(photo, "photo") { return None; }
+        let id = photo.get_i64("id");
+        let fid = if fallback_id > 0 { fallback_id } else { id };
+        let mut size = 0i64;
+        for s in photo.get_vec("sizes").unwrap_or(&[]) {
+            if let TlValue::Object(so) = s {
+                let sz = if ctor_is(so, "photoSizeProgressive") {
+                    so.get_vec("sizes").and_then(|v| v.last()).map(|v| match v { TlValue::Int(x) => *x as i64, _ => 0 }).unwrap_or(0)
+                } else { so.get_i32("size") as i64 };
+                size = size.max(sz);
+            }
+        }
+        let loc = obj("inputPhotoFileLocation", vec![
+            ("id", long(id)),
+            ("access_hash", long(photo.get_i64("access_hash"))),
+            ("file_reference", bytes(photo.get_bytes("file_reference"))),
+            ("thumb_size", string("")),
+        ]);
+        let path = self.file_path_for(fid, ".jpg");
+        self.files.insert(fid, FileLoc { location: loc, size, path, kind: 0 });
+        Some(fid)
+    }
+
+    fn resolve_profile_photo(&mut self, fid: i64) -> Option<FileLoc> {
+        // 用户头像
+        let mut target_user: Option<(i64, i64)> = None;
+        if let Some(u) = self.pending_me.as_ref() {
+            if u.get_obj("photo").map(|p| p.get_i64("photo_id")) == Some(fid) { target_user = Some((self.me_id, u.get_i64("access_hash"))); }
+        }
+        if target_user.is_none() {
+            for u in self.users.values() {
+                if u.raw.get_obj("photo").map(|p| p.get_i64("photo_id")) == Some(fid) {
+                    target_user = Some((u.id, u.access_hash));
+                    break;
+                }
+            }
+        }
+        if let Some((uid, hash)) = target_user {
+            let input = if uid == self.me_id { input_user_self() } else { input_user(uid, hash) };
+            let call = obj("photos.getUserPhotos", vec![
+                ("user_id", object(input)),
+                ("offset", int(0)),
+                ("max_id", long(0)),
+                ("limit", int(1)),
+            ]);
+            if let Ok(res) = self.call(call) {
+                if let Some(photo) = res.get_vec("photos").and_then(|v| v.iter().find_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None })) {
+                    self.register_photo_object(&photo, fid);
+                    if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }
+                }
+            }
+        }
+        // 群组/频道头像
+        let mut target_chat: Option<(i64, i32, i64)> = None;
+        for rec in self.chats.values() {
+            if rec.raw.get_obj("photo").map(|p| p.get_i64("photo_id")) == Some(fid) {
+                target_chat = Some((rec.inner_id, rec.kind, rec.access_hash));
+                break;
+            }
+        }
+        if let Some((inner, kind, hash)) = target_chat {
+            let call = if kind == 2 {
+                obj("channels.getFullChannel", vec![("channel", object(input_channel(inner, hash)))])
+            } else {
+                obj("messages.getFullChat", vec![("chat_id", long(inner))])
+            };
+            if let Ok(res) = self.call(call) {
+                if let Some(photo) = res.get_obj("full_chat").and_then(|f| f.get_obj("chat_photo")).cloned() {
+                    self.register_photo_object(&photo, fid);
+                    if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }
+                }
+            }
+        }
+        None
     }
 }

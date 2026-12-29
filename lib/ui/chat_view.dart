@@ -170,6 +170,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool _sendingMedia = false;
   bool _messageMenuOpen = false;
   final Set<int> _selectedIds = <int>{};
+  final Set<String> _inlineButtonBusy = <String>{};
   bool get _selectionMode => _selectedIds.isNotEmpty;
   Offset? _longPressGlobal;
   bool _showJumpToLatest = false;
@@ -954,6 +955,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         replyAuthor: repliedName,
         onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
         onOpenContact: () => _openContact(m),
+        onInlineButton: (button, key) => _tapInlineButton(m, button, key),
+        busyInlineKeys: _inlineButtonBusy,
         translationOnly: widget.state.translationDisplay == 'translation',
         translationRevealedOriginal: _revealedTranslationOriginal.contains(
           m.id,
@@ -1046,6 +1049,117 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     if (chatId != widget.chatId) {
       widget.onOpenChat?.call(chatId);
+    }
+  }
+
+  Future<String?> _promptCallbackPassword() async {
+    final ctrl = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('输入两步验证密码'),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '两步验证密码'),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    return value;
+  }
+
+  Future<void> _tapInlineButton(
+    TgMessage message,
+    TgInlineButton button,
+    String key,
+  ) async {
+    if (_inlineButtonBusy.contains(key)) return;
+    switch (button.kind) {
+      case TgInlineButtonKind.url:
+        await openLinkUrl(button.url, hashtagChatId: message.chatId);
+        return;
+      case TgInlineButtonKind.copyText:
+        await Clipboard.setData(ClipboardData(text: button.copyText));
+        _toast('已复制');
+        return;
+      case TgInlineButtonKind.user:
+        setState(() => _inlineButtonBusy.add(key));
+        try {
+          final chatId = await widget.account.openUserChatById(button.userId);
+          if (!mounted) return;
+          if (chatId == null) {
+            _toast(widget.account.lastError ?? '无法打开该用户');
+          } else if (chatId != widget.chatId) {
+            widget.onOpenChat?.call(chatId);
+          }
+        } finally {
+          if (mounted) setState(() => _inlineButtonBusy.remove(key));
+        }
+        return;
+      case TgInlineButtonKind.callback:
+      case TgInlineButtonKind.callbackWithPassword:
+      case TgInlineButtonKind.callbackGame:
+        var password = '';
+        if (button.kind == TgInlineButtonKind.callbackWithPassword) {
+          final entered = await _promptCallbackPassword();
+          if (!mounted || entered == null) return;
+          password = entered;
+        }
+        setState(() => _inlineButtonBusy.add(key));
+        try {
+          final answer = await widget.account.answerCallbackQuery(
+            message,
+            button,
+            password: password,
+          );
+          if (!mounted) return;
+          final url = answer.url.trim();
+          if (url.isNotEmpty) {
+            await openLinkUrl(url, hashtagChatId: message.chatId);
+          }
+          final text = answer.text.trim();
+          if (text.isNotEmpty) {
+            if (answer.showAlert) {
+              await showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  content: Text(text),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('知道了'),
+                    ),
+                  ],
+                ),
+              );
+            } else {
+              _toast(text);
+            }
+          }
+        } catch (e) {
+          if (mounted) _toast('按钮操作失败：${_errorText(e)}');
+        } finally {
+          if (mounted) setState(() => _inlineButtonBusy.remove(key));
+        }
+        return;
+      case TgInlineButtonKind.switchInline:
+      case TgInlineButtonKind.disabled:
+      case TgInlineButtonKind.unsupported:
+        _toast('暂不支持该按钮');
+        return;
     }
   }
 
@@ -2354,6 +2468,125 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 }
 
+/// 消息下方机器人内联键盘：每行等宽按钮，支持 URL · 回调 · 复制 · 用户等类型。
+class _InlineKeyboardView extends StatelessWidget {
+  const _InlineKeyboardView({
+    required this.message,
+    required this.busyKeys,
+    required this.onTap,
+  });
+
+  final TgMessage message;
+  final Set<String> busyKeys;
+  final void Function(TgInlineButton button, String key) onTap;
+
+  Widget _button(
+    BuildContext context,
+    TgInlineButton button,
+    int row,
+    int col,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final key = '${message.id}:$row:$col';
+    final busy = busyKeys.contains(key);
+    final enabled = button.isInteractive && !busy;
+    final fg = enabled
+        ? scheme.primary
+        : scheme.onSurfaceVariant.withValues(alpha: 0.55);
+    Widget? leading;
+    if (busy) {
+      leading = SizedBox(
+        width: 14,
+        height: 14,
+        child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+      );
+    } else if (button.kind == TgInlineButtonKind.copyText) {
+      leading = Icon(Icons.copy_rounded, size: 14, color: fg);
+    } else if (button.kind == TgInlineButtonKind.user) {
+      leading = Icon(Icons.person_outline_rounded, size: 15, color: fg);
+    }
+    final trailing = button.opensUrl
+        ? Icon(
+            Icons.open_in_new_rounded,
+            size: 14,
+            color: scheme.primary.withValues(alpha: 0.82),
+          )
+        : null;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('inline-button-${message.id}-$row-$col'),
+        borderRadius: BorderRadius.circular(10),
+        onTap: enabled ? TouchFeedback.onTap(() => onTap(button, key)) : null,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest.withValues(
+              alpha: button.isInteractive ? 0.92 : 0.48,
+            ),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.34),
+            ),
+          ),
+          child: SizedBox(
+            height: 40,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (leading != null) ...[leading, const SizedBox(width: 5)],
+                  Flexible(
+                    child: Text(
+                      button.text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                  if (trailing != null) ...[const SizedBox(width: 4), trailing],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = message.inlineKeyboard;
+    if (rows.isEmpty) return const SizedBox.shrink();
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var r = 0; r < rows.length; r++)
+            Padding(
+              padding: EdgeInsets.only(top: r == 0 ? 4 : 5),
+              child: Row(
+                children: [
+                  for (var c = 0; c < rows[r].length; c++) ...[
+                    if (c > 0) const SizedBox(width: 5),
+                    Expanded(child: _button(context, rows[r][c], r, c)),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     super.key,
@@ -2367,6 +2600,8 @@ class _MessageBubble extends StatelessWidget {
     this.replyAuthor = '',
     this.onMenu,
     this.onOpenContact,
+    this.onInlineButton,
+    this.busyInlineKeys = const <String>{},
     this.translationOnly = false,
     this.translationRevealedOriginal = false,
     this.onToggleTranslationOriginal,
@@ -2393,6 +2628,8 @@ class _MessageBubble extends StatelessWidget {
   final String replyAuthor;
   final void Function(BuildContext)? onMenu;
   final VoidCallback? onOpenContact;
+  final void Function(TgInlineButton button, String key)? onInlineButton;
+  final Set<String> busyInlineKeys;
   final bool translationOnly;
   final bool translationRevealedOriginal;
   final VoidCallback? onToggleTranslationOriginal;
@@ -3643,182 +3880,269 @@ class _MessageBubble extends StatelessWidget {
 
     return _withSender(
       context,
-      ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
-          decoration: BoxDecoration(
-            color: outgoing
-                ? scheme.primaryContainer
-                : scheme.surfaceContainerHigh,
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(16),
-              topRight: const Radius.circular(16),
-              bottomLeft: Radius.circular(outgoing ? 16 : 4),
-              bottomRight: Radius.circular(outgoing ? 4 : 16),
-            ),
-            border: outgoing
-                ? null
-                : Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.35),
-                  ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _replyQuote(context, fg),
-              if (message.isPhoto) ...[
-                _photoView(context),
-                if (message.caption.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _captionBody(context, message.caption, message.captionLinks),
-                ],
-              ] else if (message.isDocument) ...[
-                _documentView(context),
-                if (message.caption.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _captionBody(context, message.caption, message.captionLinks),
-                ],
-              ] else if (message.isVoice) ...[
-                _voiceView(context),
-                if (message.caption.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _captionBody(context, message.caption, message.captionLinks),
-                ],
-              ] else if (message.isAudio) ...[
-                _audioView(context),
-                if (message.caption.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _captionBody(context, message.caption, message.captionLinks),
-                ],
-              ] else if (message.isVideo) ...[
-                _videoView(context),
-                if (message.caption.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _captionBody(context, message.caption, message.captionLinks),
-                ],
-              ] else if (message.isContact) ...[
-                _contactView(context),
-              ] else
-                _hideOriginal
-                    ? _translatedMainText(
-                        context,
-                        TextStyle(fontSize: 15, height: 1.42, color: fg),
-                      )
-                    : LinkifiedText(
-                        message.text,
-                        links: message.textLinks,
-                        style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                        chatId: message.chatId,
-                      ),
-              if (message.hasWebPage && !_bodyMentionsWebPage(message)) ...[
-                const SizedBox(height: 8),
-                WebPageLinkCard(
-                  message: message,
-                  foreground: fg,
-                  onTranslate: message.webPageUrl.trim().contains('://')
-                      ? () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => WebTranslatePage(
-                                state: state,
-                                initialUrl: message.webPageUrl,
-                              ),
-                            ),
-                          );
-                        }
-                      : null,
+      Column(
+        crossAxisAlignment: outgoing
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
+              decoration: BoxDecoration(
+                color: outgoing
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.only(
+                  topLeft: const Radius.circular(16),
+                  topRight: const Radius.circular(16),
+                  bottomLeft: Radius.circular(outgoing ? 16 : 4),
+                  bottomRight: Radius.circular(outgoing ? 4 : 16),
                 ),
-              ],
-              if (message.translation != null && !_hideOriginal) ...[
-                const SizedBox(height: 8),
-                Container(height: 1, color: fg.withValues(alpha: 0.14)),
-                const SizedBox(height: 8),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Icon(
-                        Icons.translate_rounded,
-                        size: 14,
-                        color: fg.withValues(alpha: 0.65),
+                border: outgoing
+                    ? null
+                    : Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.35),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: LinkifiedText(
-                        message.translation!,
-                        links: message.translationLinks,
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: 1.42,
-                          color: fg.withValues(alpha: 0.88),
-                        ),
-                        chatId: message.chatId,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _replyQuote(context, fg),
+                  if (message.isPhoto) ...[
+                    _photoView(context),
+                    if (message.caption.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _captionBody(
+                        context,
+                        message.caption,
+                        message.captionLinks,
                       ),
+                    ],
+                  ] else if (message.isDocument) ...[
+                    _documentView(context),
+                    if (message.caption.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _captionBody(
+                        context,
+                        message.caption,
+                        message.captionLinks,
+                      ),
+                    ],
+                  ] else if (message.isVoice) ...[
+                    _voiceView(context),
+                    if (message.caption.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _captionBody(
+                        context,
+                        message.caption,
+                        message.captionLinks,
+                      ),
+                    ],
+                  ] else if (message.isAudio) ...[
+                    _audioView(context),
+                    if (message.caption.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _captionBody(
+                        context,
+                        message.caption,
+                        message.captionLinks,
+                      ),
+                    ],
+                  ] else if (message.isVideo) ...[
+                    _videoView(context),
+                    if (message.caption.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _captionBody(
+                        context,
+                        message.caption,
+                        message.captionLinks,
+                      ),
+                    ],
+                  ] else if (message.isContact) ...[
+                    _contactView(context),
+                  ] else
+                    _hideOriginal
+                        ? _translatedMainText(
+                            context,
+                            TextStyle(fontSize: 15, height: 1.42, color: fg),
+                          )
+                        : LinkifiedText(
+                            message.text,
+                            links: message.textLinks,
+                            style: TextStyle(
+                              fontSize: 15,
+                              height: 1.42,
+                              color: fg,
+                            ),
+                            chatId: message.chatId,
+                          ),
+                  if (message.hasWebPage && !_bodyMentionsWebPage(message)) ...[
+                    const SizedBox(height: 8),
+                    WebPageLinkCard(
+                      message: message,
+                      foreground: fg,
+                      onTranslate: message.webPageUrl.trim().contains('://')
+                          ? () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => WebTranslatePage(
+                                    state: state,
+                                    initialUrl: message.webPageUrl,
+                                  ),
+                                ),
+                              );
+                            }
+                          : null,
                     ),
                   ],
-                ),
-              ],
-              if (message.translationError != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    '翻译失败：${message.translationError}',
-                    style: TextStyle(fontSize: 12, color: scheme.error),
-                  ),
-                ),
-              if (message.failed)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    '发送失败',
-                    style: TextStyle(fontSize: 12, color: scheme.error),
-                  ),
-                ),
-              const SizedBox(height: 4),
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 2,
-                runSpacing: 2,
-                children: [
-                  if (message.translatableText.isNotEmpty)
-                    if (message.translationLoading)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(
-                              width: 11,
-                              height: 11,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.6,
-                                color: fg.withValues(alpha: 0.7),
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '翻译中…',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: fg.withValues(alpha: 0.7),
-                              ),
-                            ),
-                          ],
+                  if (message.translation != null && !_hideOriginal) ...[
+                    const SizedBox(height: 8),
+                    Container(height: 1, color: fg.withValues(alpha: 0.14)),
+                    const SizedBox(height: 8),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Icon(
+                            Icons.translate_rounded,
+                            size: 14,
+                            color: fg.withValues(alpha: 0.65),
+                          ),
                         ),
-                      )
-                    else if (message.translation == null)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: Tooltip(
-                          message:
-                              '翻译为${TranslatorLabels.labelOf(state.targetLang)}',
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: LinkifiedText(
+                            message.translation!,
+                            links: message.translationLinks,
+                            style: TextStyle(
+                              fontSize: 14,
+                              height: 1.42,
+                              color: fg.withValues(alpha: 0.88),
+                            ),
+                            chatId: message.chatId,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (message.translationError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        '翻译失败：${message.translationError}',
+                        style: TextStyle(fontSize: 12, color: scheme.error),
+                      ),
+                    ),
+                  if (message.failed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        '发送失败',
+                        style: TextStyle(fontSize: 12, color: scheme.error),
+                      ),
+                    ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 2,
+                    runSpacing: 2,
+                    children: [
+                      if (message.translatableText.isNotEmpty)
+                        if (message.translationLoading)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 11,
+                                  height: 11,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.6,
+                                    color: fg.withValues(alpha: 0.7),
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '翻译中…',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: fg.withValues(alpha: 0.7),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (message.translation == null)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Tooltip(
+                              message:
+                                  '翻译为${TranslatorLabels.labelOf(state.targetLang)}',
+                              child: InkWell(
+                                onTap: onTranslate,
+                                borderRadius: BorderRadius.circular(6),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.translate_rounded,
+                                        size: 13,
+                                        color: fg.withValues(alpha: 0.72),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '翻译',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: fg.withValues(alpha: 0.72),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: InkWell(
+                              onTap: onTranslate,
+                              borderRadius: BorderRadius.circular(6),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 2,
+                                ),
+                                child: Text(
+                                  '重新翻译',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: fg.withValues(alpha: 0.6),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      if (translationOnly &&
+                          message.translation != null &&
+                          onToggleTranslationOriginal != null)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
                           child: InkWell(
-                            onTap: onTranslate,
+                            onTap: onToggleTranslationOriginal,
                             borderRadius: BorderRadius.circular(6),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -3829,13 +4153,17 @@ class _MessageBubble extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
-                                    Icons.translate_rounded,
+                                    translationRevealedOriginal
+                                        ? Icons.visibility_off_rounded
+                                        : Icons.visibility_rounded,
                                     size: 13,
                                     color: fg.withValues(alpha: 0.72),
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    '翻译',
+                                    translationRevealedOriginal
+                                        ? '隐藏原文'
+                                        : '显示原文',
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
@@ -3847,124 +4175,76 @@ class _MessageBubble extends StatelessWidget {
                             ),
                           ),
                         ),
-                      )
-                    else
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: InkWell(
-                          onTap: onTranslate,
-                          borderRadius: BorderRadius.circular(6),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 2,
-                            ),
-                            child: Text(
-                              '重新翻译',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: fg.withValues(alpha: 0.6),
-                              ),
+                      if (message.isPinned)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: '已置顶',
+                            child: Icon(
+                              Icons.push_pin_rounded,
+                              size: 12,
+                              color: fg.withValues(alpha: 0.62),
                             ),
                           ),
                         ),
-                      ),
-                  if (translationOnly &&
-                      message.translation != null &&
-                      onToggleTranslationOriginal != null)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InkWell(
-                        onTap: onToggleTranslationOriginal,
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 2,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                translationRevealedOriginal
-                                    ? Icons.visibility_off_rounded
-                                    : Icons.visibility_rounded,
-                                size: 13,
-                                color: fg.withValues(alpha: 0.72),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                translationRevealedOriginal ? '隐藏原文' : '显示原文',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: fg.withValues(alpha: 0.72),
-                                ),
-                              ),
-                            ],
+                      if (message.isEdited)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Text(
+                            '已编辑',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: fg.withValues(alpha: 0.6),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                  if (message.isPinned)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Tooltip(
-                        message: '已置顶',
-                        child: Icon(
-                          Icons.push_pin_rounded,
-                          size: 12,
+                      Text(
+                        formatTimeHm(message.date),
+                        style: TextStyle(
+                          fontSize: 11,
                           color: fg.withValues(alpha: 0.62),
                         ),
                       ),
-                    ),
-                  if (message.isEdited)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Text(
-                        '已编辑',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: fg.withValues(alpha: 0.6),
-                        ),
-                      ),
-                    ),
-                  Text(
-                    formatTimeHm(message.date),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: fg.withValues(alpha: 0.62),
-                    ),
-                  ),
-                  if (onMenu != null)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 4),
-                      child: Tooltip(
-                        message: '消息操作',
-                        child: Builder(
-                          builder: (btnContext) => InkWell(
-                            enableFeedback: false,
-                            onTap: TouchFeedback.onTap(
-                              () => onMenu!(btnContext),
-                            ),
-                            borderRadius: BorderRadius.circular(6),
-                            child: Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Icon(
-                                Icons.more_horiz_rounded,
-                                size: 16,
-                                color: fg.withValues(alpha: 0.62),
+                      if (onMenu != null)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: Tooltip(
+                            message: '消息操作',
+                            child: Builder(
+                              builder: (btnContext) => InkWell(
+                                enableFeedback: false,
+                                onTap: TouchFeedback.onTap(
+                                  () => onMenu!(btnContext),
+                                ),
+                                borderRadius: BorderRadius.circular(6),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(2),
+                                  child: Icon(
+                                    Icons.more_horiz_rounded,
+                                    size: 16,
+                                    color: fg.withValues(alpha: 0.62),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
+                    ],
+                  ),
                 ],
               ),
-            ],
+            ),
           ),
-        ),
+          if (message.hasInlineKeyboard && onInlineButton != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: _InlineKeyboardView(
+                message: message,
+                busyKeys: busyInlineKeys,
+                onTap: onInlineButton!,
+              ),
+            ),
+        ],
       ),
     );
   }

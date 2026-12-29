@@ -191,6 +191,7 @@ class TdAccount extends ChangeNotifier {
   final Map<int, int> _videoStreamOffsets = {};
   final Set<int> _videoPrepared = {};
   final Set<int> _historyLoading = {};
+
   /// 群组匿名管理员 / 频道发送者等 senderChat 资料的已请求集合，
   /// 包括请求中与请求失败的会话，避免每次重建都重复 getChat 造成请求风暴。
   final Set<int> _senderChatRequested = {};
@@ -602,6 +603,7 @@ class TdAccount extends ChangeNotifier {
           final i = list.indexWhere((x) => x.id == msgId);
           if (i >= 0) {
             list[i].editDate = _int(d['edit_date']);
+            list[i].applyReplyMarkup(d['reply_markup']);
             notifyListeners();
           }
         }
@@ -2647,6 +2649,50 @@ class TdAccount extends ChangeNotifier {
       );
       if (!_disposed) notifyListeners();
     }
+  }
+
+  /// 点击消息内联键盘按钮：调用 TDLib `getCallbackQueryAnswer` 并把机器人答复交回界面。
+  Future<TgCallbackAnswer> answerCallbackQuery(
+    TgMessage message,
+    TgInlineButton button, {
+    String password = '',
+  }) async {
+    if (demo) {
+      return const TgCallbackAnswer();
+    }
+    final payload = callbackQueryPayloadFor(button, password: password);
+    final res = await invokeChecked('getCallbackQueryAnswer', {
+      'chat_id': message.chatId,
+      'message_id': message.id,
+      'payload': payload,
+    }, const Duration(seconds: 25));
+    return TgCallbackAnswer.fromRaw(res);
+  }
+
+  /// 点击用户类型内联按钮时打开与该用户的私聊，返回会话 id。
+  Future<int?> openUserChatById(int userId) async {
+    if (userId <= 0) return null;
+    for (final entry in contactUserIds.entries) {
+      if (entry.value == userId) return entry.key;
+    }
+    if (demo) return null;
+    try {
+      final chatRaw = await invokeChecked('createPrivateChat', {
+        'user_id': userId,
+        'force': false,
+      }, const Duration(seconds: 25));
+      if (chatRaw['@type'] == 'chat' && chatRaw['id'] is num) {
+        final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
+        chats[chat.id] = chat;
+        contactUserIds[chat.id] = userId;
+        notifyListeners();
+        return chat.id;
+      }
+      lastError = '打开用户会话失败';
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+    return null;
   }
 
   /// 下载音频消息到本地并写回 [TgMessage.audioPath]；由用户点「播放」或「下载」调用。

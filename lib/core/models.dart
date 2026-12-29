@@ -293,6 +293,179 @@ class TgContact {
   }
 }
 
+/// 消息内联键盘按钮的点击类型。
+enum TgInlineButtonKind {
+  url,
+  callback,
+  callbackWithPassword,
+  callbackGame,
+  user,
+  copyText,
+  switchInline,
+  disabled,
+  unsupported,
+}
+
+/// 一条消息下方内联键盘里的按钮。
+class TgInlineButton {
+  const TgInlineButton({
+    required this.text,
+    required this.kind,
+    this.url = '',
+    this.data = '',
+    this.userId = 0,
+    this.gameShortName = '',
+    this.query = '',
+    this.copyText = '',
+  });
+
+  final String text;
+  final TgInlineButtonKind kind;
+  final String url;
+
+  /// TDLib JSON 中 bytes 字段的 base64 原样值，调用 callback 时直接回传。
+  final String data;
+  final int userId;
+  final String gameShortName;
+  final String query;
+  final String copyText;
+
+  bool get opensUrl => kind == TgInlineButtonKind.url && url.trim().isNotEmpty;
+
+  bool get isCallback =>
+      kind == TgInlineButtonKind.callback ||
+      kind == TgInlineButtonKind.callbackWithPassword ||
+      kind == TgInlineButtonKind.callbackGame;
+
+  bool get isInteractive => kind != TgInlineButtonKind.disabled;
+}
+
+/// 机器人通过 `message.reply_markup` 下发的内联键盘，按行保存。
+List<List<TgInlineButton>> parseInlineKeyboardReplyMarkup(dynamic raw) {
+  if (raw is! Map) return const [];
+  if (raw['@type'] != 'replyMarkupInlineKeyboard') return const [];
+  final rowsRaw = raw['rows'];
+  if (rowsRaw is! List) return const [];
+  final rows = <List<TgInlineButton>>[];
+  for (final rowRaw in rowsRaw) {
+    if (rowRaw is! List) continue;
+    final row = <TgInlineButton>[];
+    for (final item in rowRaw) {
+      if (item is! Map) continue;
+      final text = ((item['text'] as String?) ?? '').trim();
+      if (text.isEmpty) continue;
+      final typeRaw = item['type'];
+      final type = typeRaw is Map ? typeRaw : const <dynamic, dynamic>{};
+      final typeName = (type['@type'] as String?) ?? '';
+      var kind = TgInlineButtonKind.unsupported;
+      var url = '';
+      var data = '';
+      var userId = 0;
+      var gameShortName = '';
+      var query = '';
+      var copyText = '';
+      switch (typeName) {
+        case 'inlineKeyboardButtonTypeUrl':
+        case 'inlineKeyboardButtonTypeLoginUrl':
+        case 'inlineKeyboardButtonTypeWebApp':
+          kind = TgInlineButtonKind.url;
+          url = ((type['url'] as String?) ?? '').trim();
+          if (url.isEmpty) kind = TgInlineButtonKind.unsupported;
+          break;
+        case 'inlineKeyboardButtonTypeCallback':
+          kind = TgInlineButtonKind.callback;
+          data = (type['data'] as String?) ?? '';
+          break;
+        case 'inlineKeyboardButtonTypeCallbackWithPassword':
+          kind = TgInlineButtonKind.callbackWithPassword;
+          data = (type['data'] as String?) ?? '';
+          break;
+        case 'inlineKeyboardButtonTypeCallbackGame':
+          kind = TgInlineButtonKind.callbackGame;
+          gameShortName = ((type['game_short_name'] as String?) ?? '').trim();
+          break;
+        case 'inlineKeyboardButtonTypeUser':
+          final rawUid = type['user_id'];
+          userId = rawUid is num
+              ? rawUid.toInt()
+              : int.tryParse('${rawUid ?? ''}') ?? 0;
+          kind = userId > 0
+              ? TgInlineButtonKind.user
+              : TgInlineButtonKind.unsupported;
+          break;
+        case 'inlineKeyboardButtonTypeCopyText':
+          kind = TgInlineButtonKind.copyText;
+          copyText = ((type['text'] as String?) ?? '').trim();
+          if (copyText.isEmpty) copyText = text;
+          break;
+        case 'inlineKeyboardButtonTypeSwitchInline':
+          kind = TgInlineButtonKind.switchInline;
+          query = ((type['query'] as String?) ?? '').trim();
+          break;
+        case 'inlineKeyboardButtonTypeDisabled':
+          kind = TgInlineButtonKind.disabled;
+          break;
+      }
+      row.add(
+        TgInlineButton(
+          text: text,
+          kind: kind,
+          url: url,
+          data: data,
+          userId: userId,
+          gameShortName: gameShortName,
+          query: query,
+          copyText: copyText,
+        ),
+      );
+    }
+    if (row.isNotEmpty) rows.add(row);
+  }
+  return rows;
+}
+
+/// `getCallbackQueryAnswer` 的轻量响应。
+class TgCallbackAnswer {
+  const TgCallbackAnswer({
+    this.text = '',
+    this.showAlert = false,
+    this.url = '',
+  });
+
+  final String text;
+  final bool showAlert;
+  final String url;
+
+  factory TgCallbackAnswer.fromRaw(Map<String, dynamic> raw) {
+    return TgCallbackAnswer(
+      text: ((raw['text'] as String?) ?? '').trim(),
+      showAlert: raw['show_alert'] == true,
+      url: ((raw['url'] as String?) ?? '').trim(),
+    );
+  }
+}
+
+/// 生成 `getCallbackQueryAnswer` 所需的 `CallbackQueryPayload`。
+Map<String, dynamic> callbackQueryPayloadFor(
+  TgInlineButton button, {
+  String password = '',
+}) {
+  if (button.kind == TgInlineButtonKind.callbackGame) {
+    return {
+      '@type': 'callbackQueryPayloadGame',
+      'game_short_name': button.gameShortName,
+    };
+  }
+  if (button.kind == TgInlineButtonKind.callbackWithPassword) {
+    return {
+      '@type': 'callbackQueryPayloadDataWithPassword',
+      'password': password,
+      'data': button.data,
+    };
+  }
+  return {'@type': 'callbackQueryPayloadData', 'data': button.data};
+}
+
 class TgMessage {
   TgMessage({
     required this.id,
@@ -301,6 +474,7 @@ class TgMessage {
     required this.date,
     required this.text,
     this.contact,
+    this.inlineKeyboard = const [],
     this.caption = '',
     this.textLinks = const [],
     this.captionLinks = const [],
@@ -379,6 +553,15 @@ class TgMessage {
   TgContact? contact;
   bool get isContact => contact != null;
 
+  /// 消息下方机器人内联键盘，按行保存；没有键盘时为空。
+  List<List<TgInlineButton>> inlineKeyboard;
+  bool get hasInlineKeyboard => inlineKeyboard.isNotEmpty;
+
+  /// 从 TDLib `reply_markup` 更新内联键盘；为空表示键盘已移除。
+  void applyReplyMarkup(dynamic raw) {
+    inlineKeyboard = parseInlineKeyboardReplyMarkup(raw);
+  }
+
   /// 回复的目标消息 id；0 表示不是回复消息。
   int replyToMessageId;
 
@@ -436,7 +619,8 @@ class TgMessage {
   bool get callMissed =>
       isCall && callDiscardReason == 'callDiscardReasonMissed';
 
-  bool get callDeclined => isCall && callDiscardReason == 'callDiscardReasonDeclined';
+  bool get callDeclined =>
+      isCall && callDiscardReason == 'callDiscardReasonDeclined';
 
   String get callKindLabel => callIsVideo ? '视频通话' : '语音通话';
 
@@ -453,8 +637,7 @@ class TgMessage {
     return isOutgoing ? '未接通' : '未接来电';
   }
 
-  String get callSummary =>
-      isCall ? '$callStatusLabel · $callKindLabel' : '';
+  String get callSummary => isCall ? '$callStatusLabel · $callKindLabel' : '';
 
   bool get isEdited => editDate > 0;
 
@@ -1084,6 +1267,8 @@ class TgMessage {
       }
     }
 
+    final inlineKeyboard = parseInlineKeyboardReplyMarkup(raw['reply_markup']);
+
     return TgMessage(
       id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
       chatId: (raw['chat_id'] is num) ? (raw['chat_id'] as num).toInt() : 0,
@@ -1091,6 +1276,7 @@ class TgMessage {
       date: (raw['date'] is num) ? (raw['date'] as num).toInt() : 0,
       text: messageTextFromContent(content),
       contact: contact,
+      inlineKeyboard: inlineKeyboard,
       caption: caption,
       textLinks: textLinks,
       captionLinks: captionLinks,
