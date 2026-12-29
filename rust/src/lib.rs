@@ -11,6 +11,8 @@
 //! 注意：导出函数全部用 `catch_unwind` 兜底，任何 panic 都转成错误码 / 空结果，
 //! 不把 unwind 跨过 FFI 边界。
 
+pub mod mtproto;
+
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr, CString};
 use std::fs;
