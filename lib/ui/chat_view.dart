@@ -389,8 +389,11 @@ class _ChatViewState extends State<ChatView> {
         if (m.isOutgoing || m.translatableText.isEmpty) continue;
         if (m.translation != null || m.translationLoading) continue;
         if (_autoTried.contains(m.id)) continue;
-        if (widget.state.isBlocked(m.text)) continue;
         _autoTried.add(m.id);
+        if (widget.state.isBlocked(m.text)) continue;
+        if (!widget.state.shouldAutoTranslateText(m.translatableText)) {
+          continue;
+        }
         started++;
         unawaited(_translate(m, auto: true));
       }
@@ -412,6 +415,15 @@ class _ChatViewState extends State<ChatView> {
         links: hasCaption ? m.captionLinks : m.textLinks,
       );
       if (!mounted) return;
+      final source = m.translatableText.trim();
+      if (auto && out.text.trim() == source) {
+        setState(() {
+          m.translation = null;
+          m.translationLinks = const [];
+          m.translationLoading = false;
+        });
+        return;
+      }
       setState(() {
         m.translation = out.text;
         m.translationLinks = out.links;
@@ -921,9 +933,8 @@ class _ChatViewState extends State<ChatView> {
       extraSubtitle: chatTitle,
     );
     unawaited(MediaPlayerController.instance.openQueue([track]));
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
-    );
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()));
   }
 
   Future<void> _playVoiceMessage(TgMessage m) async {
@@ -934,9 +945,8 @@ class _ChatViewState extends State<ChatView> {
       extraSubtitle: chatTitle,
     );
     unawaited(MediaPlayerController.instance.openQueue([track]));
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()),
-    );
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const MediaPlayerPage()));
   }
 
   Future<void> _playVideoMessage(TgMessage m) async {

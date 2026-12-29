@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import 'chat_history_logic.dart';
 import 'contact_share.dart';
 import 'downloads_store.dart';
 import 'local_file_picker.dart';
@@ -18,7 +19,11 @@ import 'telegram_link.dart';
 import 'video_stream_server.dart';
 
 /// 演示模式回退音频：生成可真实播放的短 WAV 音调，避免占位文本导致播放器报错。
-String _writeDemoToneWav(String path, {int seconds = 3, double frequency = 440}) {
+String _writeDemoToneWav(
+  String path, {
+  int seconds = 3,
+  double frequency = 440,
+}) {
   const sampleRate = 22050;
   final sampleCount = sampleRate * seconds;
   final dataSize = sampleCount * 2;
@@ -1007,7 +1012,8 @@ class TdAccount extends ChangeNotifier {
       }
       final grew = (messages[chatId]?.length ?? before) > before;
       notifyListeners();
-      return rawMsgs is List && rawMsgs.length >= limit && grew;
+      final returned = rawMsgs is List ? rawMsgs.length : 0;
+      return chatHistoryPageHasMore(returnedCount: returned, grew: grew);
     } catch (e) {
       lastError = e.toString();
       return true;
@@ -2578,7 +2584,11 @@ class TdAccount extends ChangeNotifier {
           final file = File(
             '${dir.path}${Platform.pathSeparator}demo_voice.wav',
           );
-          m.voicePath = _writeDemoToneWav(file.path, seconds: 2, frequency: 520);
+          m.voicePath = _writeDemoToneWav(
+            file.path,
+            seconds: 2,
+            frequency: 520,
+          );
         }
         return;
       }
@@ -2654,7 +2664,11 @@ class TdAccount extends ChangeNotifier {
           final file = File(
             '${dir.path}${Platform.pathSeparator}demo_audio.wav',
           );
-          m.audioPath = _writeDemoToneWav(file.path, seconds: 4, frequency: 392);
+          m.audioPath = _writeDemoToneWav(
+            file.path,
+            seconds: 4,
+            frequency: 392,
+          );
         }
         return;
       }

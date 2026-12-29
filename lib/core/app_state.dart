@@ -9,6 +9,7 @@ import 'device_identity.dart';
 import 'direct_proxy.dart';
 import 'link_text.dart';
 import 'link_translation.dart';
+import 'language_detect.dart';
 import 'rust_core.dart';
 import 'td_account.dart';
 import 'translation_providers.dart';
@@ -506,6 +507,14 @@ class AppState extends ChangeNotifier {
   bool get dynamicColor => config['dynamic_color'] == 'true';
   String get targetLang => config['target_lang'] ?? 'zh-CN';
   bool get autoTranslate => config['auto_translate'] == 'true';
+
+  /// 自动翻译只处理纯非目标语言文本；目标语言及夹杂目标语言的文本跳过。
+  bool shouldAutoTranslateText(String text) {
+    return AutoTranslateLanguage.shouldAutoTranslate(
+      text: text,
+      targetLang: targetLang,
+    );
+  }
 
   /// 翻译展示样式：both = 显示原文和翻译；translation = 只显示译文。
   /// 旧版本没有该键时保持原来的「原文 + 译文」展示。

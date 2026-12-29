@@ -172,7 +172,8 @@ class _TimelinePageState extends State<TimelinePage> {
         final baseline = <int, int>{};
         for (final post in list) {
           final current = baseline[post.chatId] ?? 0;
-          if (post.message.id > current) baseline[post.chatId] = post.message.id;
+          if (post.message.id > current)
+            baseline[post.chatId] = post.message.id;
         }
         widget.account.saveTimelineReadPositions(baseline);
         stored.addAll(baseline);
@@ -453,14 +454,15 @@ class _TimelineCardState extends State<_TimelineCard> {
     final m = widget.post.message;
     if (widget.state.autoTranslate &&
         !m.isOutgoing &&
-        m.translatableText.trim().isNotEmpty) {
+        m.translatableText.trim().isNotEmpty &&
+        widget.state.shouldAutoTranslateText(m.translatableText)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _translate();
+        if (mounted) _translate(auto: true);
       });
     }
   }
 
-  Future<void> _translate() async {
+  Future<void> _translate({bool auto = false}) async {
     final m = widget.post.message;
     if (_translating || m.translatableText.trim().isEmpty) return;
     setState(() {
@@ -479,6 +481,10 @@ class _TimelineCardState extends State<_TimelineCard> {
         links: sourceLinks,
       );
       if (!mounted) return;
+      if (auto && m.translatableText.trim() == out.text.trim()) {
+        setState(() => _translating = false);
+        return;
+      }
       setState(() {
         _translation = out.text;
         _translationLinks = out.links;
