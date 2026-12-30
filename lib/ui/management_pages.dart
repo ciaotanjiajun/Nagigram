@@ -874,6 +874,25 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                 children: [
+                  if (Platform.isWindows || Platform.isLinux)
+                    SettingsGroupCard(
+                      title: '桌面端',
+                      children: [
+                        SettingsRow(
+                          icon: Icons.minimize_rounded,
+                          title: '关闭窗口后驻留托盘',
+                          subtitle: Platform.isWindows
+                              ? '关闭主窗口后继续在后台接收消息，可从托盘恢复或退出'
+                              : '桌面环境提供系统托盘时生效，可从托盘恢复或退出',
+                          trailing: Switch(
+                            value: state.desktopCloseToTray,
+                            onChanged: TouchFeedback.onChanged(
+                              (v) => state.setDesktopCloseToTray(v),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   if (Platform.isAndroid)
                     SettingsGroupCard(
                       title: 'FCM 离线推送',

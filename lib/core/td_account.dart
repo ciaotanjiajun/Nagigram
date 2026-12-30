@@ -138,6 +138,9 @@ class TdAccount extends ChangeNotifier {
   int handle = 0;
   bool demo = false;
 
+  /// 收到对方新消息时的桌面通知回调（由 AppState 按通知偏好装配）。
+  void Function(TgMessage message, TgChat? chat)? onDesktopMessage;
+
   /// 账号 key（对应数据目录 accounts\<key>\ 与 config 里的 account_keys / active_account）
   String key = 'main';
 
@@ -228,8 +231,13 @@ class TdAccount extends ChangeNotifier {
   Timer? _readyRetryTimer;
   Timer? _chatsCacheTimer;
   Timer? _messagesCacheTimer;
+  Timer? _prefetchTimer;
   final Set<int> _messageCacheChats = <int>{};
   final Set<int> _dirtyMessageChats = <int>{};
+  final Set<int> _prefetchAttempted = <int>{};
+  bool _prefetchRunning = false;
+  static const int _prefetchBatchSize = 8;
+  static const int _prefetchMessageLimit = 40;
   bool _uiLoadedFromCache = false;
   bool _disposed = false;
   int _avatarPaused = 0;
@@ -386,8 +394,92 @@ class TdAccount extends ChangeNotifier {
     if (demo || cacheDir.isEmpty || chatId == 0) return;
     _messageCacheChats.remove(chatId);
     _messageCacheChats.add(chatId);
-    while (_messageCacheChats.length > 12) {
+    while (_messageCacheChats.length > 16) {
       _messageCacheChats.remove(_messageCacheChats.first);
+    }
+  }
+
+  /// 后台分批预取最近常用会话的最近消息并写盘，让没点开过的会话也能离线查看与搜索。
+  void _schedulePrefetchCache() {
+    if (demo || cacheDir.isEmpty || _disposed) return;
+    if (_prefetchTimer != null || _prefetchRunning) return;
+    _prefetchTimer = Timer(const Duration(milliseconds: 1200), () {
+      _prefetchTimer = null;
+      unawaited(_prefetchRecentChats());
+    });
+  }
+
+  Future<void> _prefetchRecentChats() async {
+    if (_prefetchRunning || _disposed || demo || cacheDir.isEmpty || !isReady) {
+      return;
+    }
+    final store = _store;
+    if (store == null) return;
+    _prefetchRunning = true;
+    try {
+      final candidates = chats.values
+          .where((c) => c.id != 0 && !c.isArchived && c.inMainList)
+          .toList()
+        ..sort((a, b) {
+          final byDate = b.lastDate.compareTo(a.lastDate);
+          if (byDate != 0) return byDate;
+          final byOrder = b.order.compareTo(a.order);
+          if (byOrder != 0) return byOrder;
+          return b.id.compareTo(a.id);
+        });
+      var fetched = 0;
+      for (final chat in candidates) {
+        if (_disposed || !isReady) break;
+        if (fetched >= _prefetchBatchSize) break;
+        if (_prefetchAttempted.contains(chat.id)) continue;
+        _prefetchAttempted.add(chat.id);
+        fetched++;
+        final existing = messages[chat.id];
+        if ((existing != null && existing.isNotEmpty) ||
+            store.hasMessageFile(chat.id)) {
+          _rememberMessageCacheChat(chat.id);
+          continue;
+        }
+        try {
+          final res = await invokeChecked('getChatHistory', {
+            'chat_id': chat.id,
+            'from_message_id': 0,
+            'offset': 0,
+            'limit': _prefetchMessageLimit,
+            'only_local': false,
+          }, const Duration(seconds: 15));
+          final rawMsgs = res['messages'];
+          if (rawMsgs is! List || rawMsgs.isEmpty) continue;
+          final loaded = <TgMessage>[];
+          for (final raw in rawMsgs.reversed) {
+            if (raw is! Map) continue;
+            final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+            if (m.chatId == 0) m.chatId = chat.id;
+            if (m.id != 0) loaded.add(m);
+          }
+          if (loaded.isEmpty) continue;
+          final memory = messages[chat.id];
+          if (memory == null || memory.isEmpty) {
+            messages[chat.id] = loaded;
+          } else {
+            for (final m in loaded) {
+              _upsertMessage(m);
+            }
+          }
+          final list = messages[chat.id] ?? loaded;
+          final start = list.length > 80 ? list.length - 80 : 0;
+          store.writeMessages(
+            chat.id,
+            encodeMessageCache(list.sublist(start)),
+          );
+          _rememberMessageCacheChat(chat.id);
+        } catch (_) {
+          // 单个会话预取失败不影响后续批次，下次启动再尝试。
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+      }
+    } finally {
+      _prefetchRunning = false;
     }
   }
 
@@ -396,8 +488,11 @@ class TdAccount extends ChangeNotifier {
     _chatsCacheTimer = null;
     _messagesCacheTimer?.cancel();
     _messagesCacheTimer = null;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
     _dirtyMessageChats.clear();
     _messageCacheChats.clear();
+    _prefetchAttempted.clear();
     _uiLoadedFromCache = false;
     try {
       await _store?.clear();
@@ -444,6 +539,8 @@ class TdAccount extends ChangeNotifier {
     _chatsCacheTimer = null;
     _messagesCacheTimer?.cancel();
     _messagesCacheTimer = null;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
     final h = handle;
     handle = 0;
     for (final c in _pending.values) {
@@ -731,6 +828,13 @@ class TdAccount extends ChangeNotifier {
               chat.lastText = m.text;
               chat.lastDate = m.date;
               chat.lastMessageId = m.id;
+            }
+            if (!m.isOutgoing) {
+              try {
+                onDesktopMessage?.call(m, chat);
+              } catch (e) {
+                _core.log('desktop notify failed: $e');
+              }
             }
             notifyListeners();
             if (!_newMessageController.isClosed) {
@@ -1070,7 +1174,11 @@ class TdAccount extends ChangeNotifier {
           }
         } catch (_) {}
       }
-      if (!_chatsLoaded || meId == 0) _scheduleReadyRetry();
+      if (!_chatsLoaded || meId == 0) {
+        _scheduleReadyRetry();
+      } else {
+        _schedulePrefetchCache();
+      }
     } finally {
       _onReadyRunning = false;
       if (!_disposed) notifyListeners();
@@ -1307,6 +1415,7 @@ class TdAccount extends ChangeNotifier {
     }
     final store = _store;
     _rememberMessageCacheChat(chatId);
+    _prefetchAttempted.add(chatId);
     if (messages[chatId] == null || messages[chatId]!.isEmpty) {
       final cached = store?.readMessagesSync(chatId) ?? const <TgMessage>[];
       if (cached.isNotEmpty) {
@@ -4027,6 +4136,74 @@ class TdAccount extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// 合并内存与磁盘消息缓存，供离线搜索使用；内存中的消息优先（内容更新）。
+  List<TgMessage> _localSearchPool({int? chatId}) {
+    final map = <String, TgMessage>{};
+    final store = _store;
+    if (chatId != null) {
+      final disk = store?.readMessagesSync(chatId) ?? const <TgMessage>[];
+      for (final m in disk) {
+        if (m.id == 0) continue;
+        final key = '${m.chatId == 0 ? chatId : m.chatId}:${m.id}';
+        map[key] = m;
+      }
+      final memory = messages[chatId];
+      if (memory != null) {
+        for (final m in memory) {
+          if (m.id == 0) continue;
+          final key = '${m.chatId == 0 ? chatId : m.chatId}:${m.id}';
+          map[key] = m;
+        }
+      }
+    } else {
+      final disk = store?.readAllCachedMessagesSync() ?? const <TgMessage>[];
+      for (final m in disk) {
+        if (m.id == 0) continue;
+        map['${m.chatId}:${m.id}'] = m;
+      }
+      for (final list in messages.values) {
+        for (final m in list) {
+          if (m.id == 0) continue;
+          map['${m.chatId}:${m.id}'] = m;
+        }
+      }
+    }
+    return map.values.toList(growable: false);
+  }
+
+  MediaSlice _localSearchSlice(
+    String query,
+    String offset,
+    int limit, {
+    int? chatId,
+  }) {
+    final lower = query.toLowerCase();
+    final all = <TgMessage>[];
+    for (final m in _localSearchPool(chatId: chatId)) {
+      final body = '${m.translatableText} ${m.caption} ${m.text}'
+          .toLowerCase();
+      if (!body.contains(lower)) continue;
+      all.add(m);
+    }
+    all.sort((a, b) {
+      final byDate = b.date.compareTo(a.date);
+      if (byDate != 0) return byDate;
+      final byId = b.id.compareTo(a.id);
+      if (byId != 0) return byId;
+      return b.chatId.compareTo(a.chatId);
+    });
+    final start = int.tryParse(offset) ?? 0;
+    if (start < 0 || start >= all.length) {
+      return MediaSlice(messages: const [], nextOffset: '', hasMore: false);
+    }
+    final end = (start + limit).clamp(0, all.length);
+    return MediaSlice(
+      messages: all.sublist(start, end),
+      nextOffset: end < all.length ? '$end' : '',
+      hasMore: end < all.length,
+    );
+  }
+
   /// 全站内容搜索：按关键词搜索全部主会话消息；带 # 的关键词自动走话题搜索。
   Future<MediaSlice> searchContentMessages({
     required String query,
@@ -4065,15 +4242,23 @@ class TdAccount extends ChangeNotifier {
         hasMore: end < all.length,
       );
     }
-    final res = await invokeChecked('searchMessages', {
-      'chat_list': {'@type': 'chatListMain'},
-      'query': q,
-      'offset': offset,
-      'limit': limit,
-      'filter': {'@type': 'searchMessagesFilterEmpty'},
-      'min_date': 0,
-      'max_date': 0,
-    }, const Duration(seconds: 30));
+    final Map<String, dynamic> res;
+    try {
+      res = await invokeChecked('searchMessages', {
+        'chat_list': {'@type': 'chatListMain'},
+        'query': q,
+        'offset': offset,
+        'limit': limit,
+        'filter': {'@type': 'searchMessagesFilterEmpty'},
+        'min_date': 0,
+        'max_date': 0,
+      }, const Duration(seconds: 30));
+    } catch (_) {
+      // 离线或搜索服务不可用时，退回到本地会话 · 消息缓存里查找。
+      final local = _localSearchSlice(q, offset, limit);
+      if (local.messages.isNotEmpty || offset.isNotEmpty) return local;
+      rethrow;
+    }
     dynamic rawList = res['messages'];
     dynamic found = res['found_messages'];
     if (rawList == null && found is Map) rawList = found['messages'];
@@ -4129,16 +4314,24 @@ class TdAccount extends ChangeNotifier {
       );
     }
     final fromMessageId = int.tryParse(offset) ?? 0;
-    final res = await invokeChecked('searchChatMessages', {
-      'chat_id': chatId,
-      'query': q,
-      'from_message_id': fromMessageId,
-      'offset': fromMessageId == 0 ? 0 : -1,
-      'limit': limit,
-      'filter': {'@type': 'searchMessagesFilterEmpty'},
-      'topic_id': null,
-      'sender_id': null,
-    }, const Duration(seconds: 30));
+    final Map<String, dynamic> res;
+    try {
+      res = await invokeChecked('searchChatMessages', {
+        'chat_id': chatId,
+        'query': q,
+        'from_message_id': fromMessageId,
+        'offset': fromMessageId == 0 ? 0 : -1,
+        'limit': limit,
+        'filter': {'@type': 'searchMessagesFilterEmpty'},
+        'topic_id': null,
+        'sender_id': null,
+      }, const Duration(seconds: 30));
+    } catch (_) {
+      // 离线搜索当前会话已缓存的最近消息。
+      final local = _localSearchSlice(q, offset, limit, chatId: chatId);
+      if (local.messages.isNotEmpty || offset.isNotEmpty) return local;
+      rethrow;
+    }
     final out = <TgMessage>[];
     final seen = <int>{};
     final rawList = res['messages'];

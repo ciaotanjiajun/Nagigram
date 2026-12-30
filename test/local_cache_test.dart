@@ -116,12 +116,19 @@ void main() {
       encodeMessageCache([TgMessage.fromRaw(_rawMessage())]),
     );
     await store.flush();
+    expect(store.hasMessageFile(2), isTrue);
     expect(store.readChatsSync(), encodedChats);
     expect(store.readMessagesSync(2).single.text, '本地缓存测试');
+    final allCached = store.readAllCachedMessagesSync();
+    expect(allCached.length, 1);
+    expect(allCached.single.chatId, 7);
+    expect(allCached.single.text, '本地缓存测试');
 
     await store.clear();
     expect(store.readChatsSync(), isNull);
+    expect(store.hasMessageFile(2), isFalse);
     expect(store.readMessagesSync(2), isEmpty);
+    expect(store.readAllCachedMessagesSync(), isEmpty);
     // 清理界面缓存不能删除 Rust 核心保存的登录密钥。
     expect(store.hasAuthKey, isTrue);
   });

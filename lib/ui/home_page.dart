@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
+import '../core/desktop_host.dart';
 import '../core/fcm_bridge.dart';
 import '../core/phone_mask.dart';
 import '../core/td_account.dart';
@@ -58,6 +59,7 @@ class _HomePageState extends State<HomePage>
   bool? _lastNarrow;
   String? _lastAccountKey;
   Timer? _updateTimer;
+  TdAccount? _trayAccount;
 
   @override
   void initState() {
@@ -82,6 +84,15 @@ class _HomePageState extends State<HomePage>
         },
       ),
     );
+    unawaited(
+      DesktopHost.instance.init(
+        onOpenChat: (chatId) {
+          if (mounted) _openChatFromFeed(chatId);
+        },
+      ),
+    );
+    widget.state.addListener(_syncTrayAccount);
+    _syncTrayAccount();
     unawaited(() async {
       await FcmBridge.instance.setNotificationsEnabled(
         widget.state.notificationsEnabled,
@@ -104,9 +115,36 @@ class _HomePageState extends State<HomePage>
     if (_reduceMotion) _pageFade.value = 1;
   }
 
+  void _syncTrayAccount() {
+    final acc = widget.state.account;
+    if (identical(acc, _trayAccount)) {
+      _updateTrayUnread();
+      return;
+    }
+    _trayAccount?.removeListener(_updateTrayUnread);
+    _trayAccount = acc;
+    acc?.addListener(_updateTrayUnread);
+    _updateTrayUnread();
+  }
+
+  void _updateTrayUnread() {
+    final acc = _trayAccount;
+    var total = 0;
+    if (acc != null) {
+      for (final chat in acc.chats.values) {
+        if (chat.hasUnread) {
+          total += chat.unreadCount > 0 ? chat.unreadCount : 1;
+        }
+      }
+    }
+    unawaited(DesktopHost.instance.setUnreadCount(total));
+  }
+
   @override
   void dispose() {
     _updateTimer?.cancel();
+    widget.state.removeListener(_syncTrayAccount);
+    _trayAccount?.removeListener(_updateTrayUnread);
     TelegramLinks.instance.detach(_linkHandler);
     _pageFadeCurve.dispose();
     _pageFade.dispose();

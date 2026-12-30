@@ -1,0 +1,27 @@
+name: Windows Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.2
+          channel: stable
+          cache: true
+      - name: Pub get
+        run: flutter pub get
+      - name: Build Windows
+        run: flutter build windows --release
+      - name: Upload runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-runner
+          path: |
+            build/windows/x64/runner/Release/telegram_client.exe
+            build/windows/x64/runner/Release/flutter_windows.dll
+            build/windows/x64/runner/Release/data/icudtl.dat

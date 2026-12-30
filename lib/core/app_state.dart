@@ -5,10 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 
 import 'builtin_api.dart';
+import 'desktop_host.dart';
 import 'device_identity.dart';
 import 'link_text.dart';
 import 'link_translation.dart';
 import 'language_detect.dart';
+import 'models.dart';
 import 'rust_core.dart';
 import 'td_account.dart';
 import 'translation_providers.dart';
@@ -159,6 +161,9 @@ class AppState extends ChangeNotifier {
       state._persistAccounts();
     }
     state.booting = false;
+    unawaited(
+      DesktopHost.instance.setCloseToTray(state.desktopCloseToTray),
+    );
     core.log(
       'boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}',
     );
@@ -246,8 +251,49 @@ class AppState extends ChangeNotifier {
 
   void _attachAccount(TdAccount acc) {
     acc.accelerateDownloads = downloadAcceleration;
+    if (!demo) acc.onDesktopMessage = _notifyDesktopMessage;
     accounts.add(acc);
     acc.addListener(_onAccountChanged);
+  }
+
+  /// Windows / Linux 桌面宿主收到新消息时显示系统通知，按通知管理页偏好过滤。
+  void _notifyDesktopMessage(TgMessage m, TgChat? chat) {
+    if (demo || !DesktopHost.isDesktop || !notificationsEnabled) return;
+    if (chat != null) {
+      if (chat.isMuted) return;
+      if (chat.isPrivate && !notifyPrivate) return;
+      if (chat.isGroup && !notifyGroups) return;
+      if (chat.isChannel && !notifyChannels) return;
+    }
+    final name = chat?.title.trim() ?? '';
+    final title = name.isNotEmpty ? name : 'Nagigram';
+    var body = '收到一条新消息';
+    if (notifyPreview) {
+      final text = m.text.trim();
+      if (text.isNotEmpty) {
+        body = text;
+      } else if (m.isPhoto) {
+        body = '[图片]';
+      } else if (m.isVideo) {
+        body = '[视频]';
+      } else if (m.isVoice) {
+        body = '[语音]';
+      } else if (m.isSticker) {
+        body = '[贴纸]';
+      } else if (m.isDocument && m.docName.isNotEmpty) {
+        body = '[文件] ${m.docName}';
+      }
+      if (body.length > 180) {
+        body = '${body.substring(0, 177)}…';
+      }
+    }
+    unawaited(
+      DesktopHost.instance.showNotification(
+        chatId: m.chatId,
+        title: title,
+        body: body,
+      ),
+    );
   }
 
   void _onAccountChanged() {
@@ -546,6 +592,14 @@ class AppState extends ChangeNotifier {
   bool get notifyPreview => config['notify_preview'] != 'false';
   bool get notifySound => config['notify_sound'] != 'false';
   bool get notifyVibrate => config['notify_vibrate'] != 'false';
+
+  /// 桌面端关闭主窗口后是否隐藏到托盘继续运行。
+  bool get desktopCloseToTray => config['desktop_close_to_tray'] != 'false';
+  void setDesktopCloseToTray(bool value) {
+    setBoolSetting('desktop_close_to_tray', value);
+    unawaited(DesktopHost.instance.setCloseToTray(value));
+  }
+
   bool get downloadAcceleration => config['download_acceleration'] == 'true';
 
   void setDownloadAcceleration(bool value) {

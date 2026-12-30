@@ -227,7 +227,7 @@ class LocalCacheStore {
   LocalCacheStore(this.dir);
 
   final String dir;
-  static const int maxCachedChatFiles = 40;
+  static const int maxCachedChatFiles = 60;
   Future<void> _writeQueue = Future<void>.value();
 
   String get _sep => Platform.pathSeparator;
@@ -261,6 +261,45 @@ class LocalCacheStore {
     } catch (_) {
       return const [];
     }
+  }
+
+  bool hasMessageFile(int chatId) {
+    try {
+      return File(messagePath(chatId)).existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 读取所有会话的消息缓存（离线内容搜索与本地备份用），按会话去重。
+  List<TgMessage> readAllCachedMessagesSync() {
+    final result = <TgMessage>[];
+    final seen = <String>{};
+    try {
+      final d = Directory(dir);
+      if (!d.existsSync()) return const [];
+      final files = <File>[];
+      for (final entity in d.listSync()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isEmpty
+            ? ''
+            : entity.uri.pathSegments.last;
+        if (name.startsWith('ui_msgs_') && name.endsWith('.json')) {
+          files.add(entity);
+        }
+      }
+      files.sort((a, b) => a.path.compareTo(b.path));
+      for (final file in files) {
+        try {
+          final list = decodeMessageCache(file.readAsStringSync());
+          for (final m in list) {
+            if (m.id == 0) continue;
+            if (seen.add('${m.chatId}:${m.id}')) result.add(m);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return result;
   }
 
   void writeChats(String content) {
