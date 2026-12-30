@@ -1868,7 +1868,7 @@ impl NativeAccount {
                         }
                         secret::SecretMediaAttr::Video { duration, w, h } => {
                             let mut vf: Vec<(&str, TlValue)> = vec![
-                                ("duration", TlValue::Double(*duration as f64)),
+                                ("duration", int(*duration)),
                                 ("w", int(*w)),
                                 ("h", int(*h)),
                             ];
