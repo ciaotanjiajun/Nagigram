@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -425,28 +425,32 @@ impl NativeAccount {
         let id = u.get_i32("id");
         let date = u.get_i32("date");
         if id <= 0 { return; }
+        let sender_uid = if out {
+            0
+        } else if is_chat {
+            u.get_i64("from_id")
+        } else {
+            u.get_i64("user_id")
+        };
+        if sender_uid > 0 && sender_uid != self.me_id && !self.users.contains_key(&sender_uid) {
+            // 先向服务器补全发送者资料，失败时才落占位用户
+            let _ = self.fetch_user(sender_uid, 0);
+            if !self.users.contains_key(&sender_uid) {
+                let raw = obj("user", vec![("id", long(sender_uid)), ("access_hash", long(0)), ("first_name", string(""))]);
+                if let Some(td) = self.ingest_user(&raw) {
+                    emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                }
+            }
+        }
         let peer = if is_chat {
             obj("peerChat", vec![("chat_id", long(u.get_i64("chat_id")))])
         } else {
-            let uid = u.get_i64("user_id");
-            if uid > 0 && uid != self.me_id && !self.users.contains_key(&uid) {
-                // 先向服务器补全发送者资料，失败时才落占位用户
-                let _ = self.fetch_user(uid, 0);
-                if !self.users.contains_key(&uid) {
-                    let raw = obj("user", vec![("id", long(uid)), ("access_hash", long(0)), ("first_name", string(""))]);
-                    if let Some(td) = self.ingest_user(&raw) {
-                        emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
-                    }
-                }
-            }
-            obj("peerUser", vec![("user_id", long(uid))])
+            obj("peerUser", vec![("user_id", long(u.get_i64("user_id")))])
         };
         let from_id = if out {
             obj("peerUser", vec![("user_id", long(self.me_id))])
-        } else if is_chat {
-            obj("peerUser", vec![("user_id", long(u.get_i64("from_id")))])
         } else {
-            obj("peerUser", vec![("user_id", long(u.get_i64("user_id")))])
+            obj("peerUser", vec![("user_id", long(sender_uid))])
         };
         let mut fields: Vec<(&str, TlValue)> = vec![
             ("id", int(id)),
@@ -930,7 +934,8 @@ impl NativeAccount {
             "setChatTitle" => self.set_chat_title_impl(req),
             "setChatDescription" => self.set_chat_description_impl(req),
             "setChatNotificationSettings" => self.set_chat_mute_impl(req),
-            "optimizeStorage" | "getStorageStatistics" => Ok(self.storage_stats()),
+            "getStorageStatistics" => Ok(self.storage_stats()),
+            "optimizeStorage" => self.optimize_storage(req),
             "searchCallMessages" => self.search_call_messages(req),
             "searchPublicMessagesByTag" => self.search_public_tag(req),
             "getInactiveSessionTtl" => self.get_active_sessions(),
@@ -3348,13 +3353,110 @@ impl NativeAccount {
     fn set_chat_mute(&mut self, _req: &Json) -> Result<Json, RpcError> {
         Ok(empty_ok())
     }
+    fn storage_category(name: &str) -> &'static str {
+        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        match ext.as_str() {
+            "mp4" | "webm" | "mkv" | "mov" | "avi" | "m4v" | "3gp" => "video",
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "heic" => "image",
+            "ogg" | "oga" => "voice",
+            "mp3" | "m4a" | "aac" | "flac" | "wav" | "opus" => "audio",
+            _ => "document",
+        }
+    }
+
+    fn storage_type_td(cat: &str) -> &'static str {
+        match cat {
+            "video" => "fileTypeVideo",
+            "image" => "fileTypePhoto",
+            "voice" => "fileTypeVoiceNote",
+            "audio" => "fileTypeAudio",
+            _ => "fileTypeDocument",
+        }
+    }
+
     fn storage_stats(&self) -> Json {
+        let dir = self.account_dir.join("files");
+        let cats = ["video", "document", "voice", "audio", "image"];
+        let mut sizes: HashMap<&str, i64> = HashMap::new();
+        let mut counts: HashMap<&str, i64> = HashMap::new();
+        let mut total = 0i64;
+        let mut total_count = 0i64;
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let Ok(md) = ent.metadata() else { continue };
+                if !md.is_file() { continue; }
+                let name = ent.file_name().to_string_lossy().to_string();
+                let cat = Self::storage_category(&name);
+                let sz = md.len() as i64;
+                *sizes.entry(cat).or_insert(0) += sz;
+                *counts.entry(cat).or_insert(0) += 1;
+                total += sz;
+                total_count += 1;
+            }
+        }
+        let by_type: Vec<Json> = cats.iter().filter_map(|cat| {
+            let sz = *sizes.get(cat).unwrap_or(&0);
+            if sz <= 0 { return None; }
+            Some(Json::obj(vec![
+                ("file_type", Json::obj(vec![("@type", Self::storage_type_td(cat).into())])),
+                ("size", sz.into()),
+                ("count", (*counts.get(cat).unwrap_or(&0)).into()),
+            ]))
+        }).collect();
+        let by_chat = if total > 0 {
+            vec![Json::obj(vec![
+                ("chat_id", 0.into()),
+                ("size", total.into()),
+                ("count", total_count.into()),
+                ("by_file_type", Json::Arr(by_type)),
+            ])]
+        } else { vec![] };
         Json::obj(vec![
             ("@type", "storageStatistics".into()),
-            ("size", 0.into()),
-            ("count", 0.into()),
-            ("by_chat", Json::Arr(vec![])),
+            ("size", total.into()),
+            ("count", total_count.into()),
+            ("by_chat", Json::Arr(by_chat)),
         ])
+    }
+
+    fn optimize_storage(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let mut wanted: HashSet<&'static str> = HashSet::new();
+        if let Some(types) = req.get("file_types").and_then(|v| v.as_arr()) {
+            for t in types {
+                let name = t.text_of("@type");
+                let cat = match name.as_str() {
+                    "fileTypeVideo" | "fileTypeVideoNote" | "fileTypeAnimation" | "fileTypeVideoStory" => Some("video"),
+                    "fileTypeDocument" => Some("document"),
+                    "fileTypeVoiceNote" => Some("voice"),
+                    "fileTypeAudio" | "fileTypeNotificationSound" => Some("audio"),
+                    "fileTypePhoto" | "fileTypeProfilePhoto" | "fileTypeSticker" | "fileTypeThumbnail" | "fileTypeWallpaper" => Some("image"),
+                    _ => None,
+                };
+                if let Some(c) = cat { wanted.insert(c); }
+            }
+        }
+        let dir = self.account_dir.join("files");
+        let mut freed = 0i64;
+        let mut deleted = 0i64;
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let Ok(md) = ent.metadata() else { continue };
+                if !md.is_file() { continue; }
+                let name = ent.file_name().to_string_lossy().to_string();
+                let cat = Self::storage_category(&name);
+                if !wanted.is_empty() && !wanted.contains(cat) { continue; }
+                if fs::remove_file(ent.path()).is_ok() {
+                    freed += md.len() as i64;
+                    deleted += 1;
+                }
+            }
+        }
+        Ok(Json::obj(vec![
+            ("@type", "storageStatistics".into()),
+            ("size", freed.into()),
+            ("count", deleted.into()),
+            ("by_chat", Json::Arr(vec![])),
+        ]))
     }
 }
 
