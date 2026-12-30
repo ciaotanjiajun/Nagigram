@@ -11,6 +11,8 @@
 
 use std::collections::HashSet;
 
+pub mod signaling;
+
 use crate::mtproto::crypto::{
     random_bytes, sha1, sha256, sha256_many, Aes256, BigUint,
 };

@@ -152,6 +152,7 @@ struct CallSession {
     cipher: Option<SignalingCipher>,
     key_fingerprint: i64,
     started: i32,
+    connections: Vec<Json>,
 }
 
 #[derive(Clone)]
@@ -6835,6 +6836,7 @@ impl NativeAccount {
             ("state", s.state.clone().into()),
             ("key_fingerprint", s.key_fingerprint.into()),
             ("started", s.started.into()),
+            ("connections", Json::Arr(s.connections.clone())),
         ])
     }
 
@@ -6893,6 +6895,7 @@ impl NativeAccount {
                     cipher: None,
                     key_fingerprint: 0,
                     started: date,
+                    connections: Vec::new(),
                 });
                 session.access_hash = access_hash;
                 session.user_id = user_id;
@@ -6987,6 +6990,13 @@ impl NativeAccount {
                     s.state = "active".into();
                     if start_date > 0 { s.started = start_date; }
                     if s.key_fingerprint == 0 { s.key_fingerprint = key_fp; }
+                    if let Some(list) = pc.get_vec("connections") {
+                        let parsed: Vec<Json> = list.iter().filter_map(|v| match v {
+                            TlValue::Object(c) => Some(call_connection_json(c)),
+                            _ => None,
+                        }).collect();
+                        if !parsed.is_empty() { s.connections = parsed; }
+                    }
                 }
                 self.emit_call_update(id);
             }
@@ -7079,6 +7089,7 @@ impl NativeAccount {
             cipher: None,
             key_fingerprint: 0,
             started: now_secs(),
+            connections: Vec::new(),
         });
         self.emit_call_update(id);
         Ok(Self::call_json_from_session(self.calls.get(&id).unwrap()))
@@ -7223,4 +7234,39 @@ fn hex_to_bytes(s: &str) -> Vec<u8> {
         i += 2;
     }
     out
+}
+
+fn bytes_to_hex(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 2);
+    for b in data {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn call_connection_json(c: &TlObject) -> Json {
+    let ctor = schema().ctor_name(c.ctor).unwrap_or("");
+    if ctor == "phoneConnectionWebrtc" {
+        Json::obj(vec![
+            ("@type", "callConnectionWebrtc".into()),
+            ("id", c.get_i64("id").into()),
+            ("ip", c.get_str("ip").into()),
+            ("ipv6", c.get_str("ipv6").into()),
+            ("port", c.get_i32("port").into()),
+            ("turn", c.get_bool("turn").into()),
+            ("stun", c.get_bool("stun").into()),
+            ("username", c.get_str("username").into()),
+            ("password", c.get_str("password").into()),
+        ])
+    } else {
+        Json::obj(vec![
+            ("@type", "callConnection".into()),
+            ("id", c.get_i64("id").into()),
+            ("ip", c.get_str("ip").into()),
+            ("ipv6", c.get_str("ipv6").into()),
+            ("port", c.get_i32("port").into()),
+            ("tcp", c.get_bool("tcp").into()),
+            ("peer_tag", bytes_to_hex(&c.get_bytes("peer_tag")).into()),
+        ])
+    }
 }
