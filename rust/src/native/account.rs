@@ -3090,6 +3090,9 @@ impl NativeAccount {
 
     fn edit_message_text(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "私密聊天消息不支持编辑"));
+        }
         let msg_id = j_i32(req, "message_id");
         let content = req.get("input_message_content").or_else(|| req.get("content")).ok_or_else(|| RpcError::new(400, "缺少消息内容"))?;
         let ft = content.get("text");
@@ -3132,6 +3135,26 @@ impl NativeAccount {
         let chat_id = j_i64(req, "chat_id");
         let mut ids: Vec<TlValue> = j_arr(req, "message_ids").iter().filter_map(|x| x.as_i64()).map(|i| int(i as i32)).collect();
         if ids.is_empty() { return Ok(empty_ok()); }
+        if let Some(sid) = Self::secret_id_from_chat_id(chat_id) {
+            let remove_ids: Vec<i64> = j_arr(req, "message_ids").iter().filter_map(|x| x.as_i64()).collect();
+            if let Some(h) = self.secret_history.get_mut(&sid) {
+                h.retain(|m| !remove_ids.contains(&m.get("id").and_then(|v| v.as_i64()).unwrap_or(0)));
+            }
+            self.save_secret_history();
+            if let Some(rec) = self.chats.get_mut(&chat_id) {
+                let last = self.secret_history.get(&sid).and_then(|h| h.last()).cloned();
+                rec.last_message = last.clone();
+                rec.last_message_id = last.as_ref().and_then(|m| m.get("id").and_then(|v| v.as_i64())).unwrap_or(0) as i32;
+            }
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateDeleteMessages".into()),
+                ("chat_id", chat_id.into()),
+                ("message_ids", req.get("message_ids").cloned().unwrap_or(Json::Arr(vec![]))),
+                ("is_permanent", true.into()),
+                ("from_cache", false.into()),
+            ]));
+            return Ok(empty_ok());
+        }
         let call = if chat_id < -1_000_000_000_000 {
             let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
             obj("channels.deleteMessages", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash))), ("id", vec(ids))]) 
@@ -3146,6 +3169,25 @@ impl NativeAccount {
     fn pin_message(&mut self, req: &Json, pin: bool) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         let msg_id = j_i32(req, "message_id");
+        if let Some(sid) = Self::secret_id_from_chat_id(chat_id) {
+            if let Some(h) = self.secret_history.get_mut(&sid) {
+                for m in h.iter_mut() {
+                    if m.get("id").and_then(|v| v.as_i64()).unwrap_or(0) == msg_id as i64 {
+                        m.set("is_pinned", pin.into());
+                    } else if pin {
+                        m.set("is_pinned", false.into());
+                    }
+                }
+            }
+            self.save_secret_history();
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateMessageIsPinned".into()),
+                ("chat_id", chat_id.into()),
+                ("message_id", msg_id.into()),
+                ("is_pinned", pin.into()),
+            ]));
+            return Ok(empty_ok());
+        }
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let call = obj(if pin { "messages.updatePinnedMessage" } else { "messages.unpinAllMessages" }, if pin {
             vec![("peer", object(peer)), ("id", int(msg_id))]
@@ -3165,6 +3207,15 @@ impl NativeAccount {
     fn toggle_unread(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         let flag = req.get("is_marked_as_unread").and_then(|v| v.as_bool()).unwrap_or(false);
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            if let Some(r) = self.chats.get_mut(&chat_id) { r.marked_unread = flag; }
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateChatIsMarkedAsUnread".into()),
+                ("chat_id", chat_id.into()),
+                ("is_marked_as_unread", flag.into()),
+            ]));
+            return Ok(empty_ok());
+        }
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let dialog_peer = object(obj("inputDialogPeer", vec![("peer", object(peer))]));
         let call = obj("messages.markDialogUnread", vec![("unread", bool_val(flag)), ("peer", dialog_peer)]);
@@ -3181,6 +3232,17 @@ impl NativeAccount {
     fn toggle_pin_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         let pinned = req.get("is_pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            if let Some(r) = self.chats.get_mut(&chat_id) { r.pinned = pinned; }
+            if let Some(r) = self.chats.get(&chat_id).cloned() {
+                emit(self.handle, Json::obj(vec![
+                    ("@type", "updateChatPosition".into()),
+                    ("chat_id", chat_id.into()),
+                    ("position", chat_position(LIST_MAIN, r.order, r.pinned)),
+                ]));
+            }
+            return Ok(empty_ok());
+        }
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let call = obj("messages.toggleDialogPin", vec![("pinned", bool_val(pinned)), ("peer", object(obj("inputDialogPeer", vec![("peer", object(peer))])))]);
         let _ = self.call(call)?;
@@ -3198,6 +3260,20 @@ impl NativeAccount {
     fn leave_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        if rec.kind == 3 {
+            let sid = rec.inner_id as i32;
+            let _ = self.call(obj("messages.discardEncryption", vec![
+                ("chat_id", int(sid)),
+                ("delete_history", bool_val(true)),
+            ]));
+            self.chats.remove(&chat_id);
+            self.secret_chats.remove(&sid);
+            self.secret_history.remove(&sid);
+            self.secret_sent.remove(&sid);
+            self.save_secret_chats();
+            self.save_secret_history();
+            return Ok(empty_ok());
+        }
         let call = if rec.kind == 2 {
             obj("channels.leaveChannel", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash)))])
         } else {
@@ -3210,6 +3286,12 @@ impl NativeAccount {
 
     fn delete_chat_history(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
+        if let Some(sid) = Self::secret_id_from_chat_id(chat_id) {
+            self.secret_history.remove(&sid);
+            self.save_secret_history();
+            if let Some(r) = self.chats.get_mut(&chat_id) { r.last_message = None; r.last_message_id = 0; }
+            return Ok(empty_ok());
+        }
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let call = obj("messages.deleteHistory", vec![("peer", object(peer)), ("max_id", int(0))]);
         let _ = self.call(call)?;
