@@ -298,10 +298,10 @@ class AppState extends ChangeNotifier {
       // 避免再调用 enableProxy 重复触发一次代理重连。
       direct.prepareCachedStart(acc);
     } else {
-      // 首次启动尚无可用线路才默认直连
-      unawaited(direct.resetToDirect(acc));
+      // 没有可用缓存线路时不等待直连，立刻在后台测速并启用免代理线路
+      direct.startAutoRouteOnBoot(acc);
     }
-    // 启动即开始观察直连状态：连续 wait_phone 期间若 4.5 秒仍连不上，也会静默回退免代理
+    // 启动即开始观察连接状态：复用线路或新线路长时间未就绪时自动重新测速切换
     direct.onAccountChanged();
     notifyListeners();
     return acc;

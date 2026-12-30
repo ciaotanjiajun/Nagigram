@@ -21,7 +21,9 @@ Future<void> main() async {
     await TelegramLinks.instance.init();
     state = await AppState.boot();
     final view = ui.PlatformDispatcher.instance.views.first;
-    state.core.log('view physical=${view.physicalSize.width}x${view.physicalSize.height} dpr=${view.devicePixelRatio} logical=${view.physicalSize.width / view.devicePixelRatio}x${view.physicalSize.height / view.devicePixelRatio}');
+    state.core.log(
+      'view physical=${view.physicalSize.width}x${view.physicalSize.height} dpr=${view.devicePixelRatio} logical=${view.physicalSize.width / view.devicePixelRatio}x${view.physicalSize.height / view.devicePixelRatio}',
+    );
   } catch (e) {
     fatal = e.toString();
   }
@@ -41,9 +43,14 @@ class TelegramApp extends StatefulWidget {
 class _TelegramAppState extends State<TelegramApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Timer? _titleTimer;
+  Timer? _splashTimer;
+  bool _splashHold = false;
   Color? _systemSeed;
   bool _accentLoading = false;
   bool _accentLoaded = false;
+
+  /// 启动遮罩最短展示时长：即使内核对账很快，也先完整显示启动页，不直接跳到首页。
+  static const Duration startupSplashMinDuration = Duration(milliseconds: 900);
 
   void _ensureDynamicAccent(AppState state) {
     if (!state.dynamicColor || _accentLoaded || _accentLoading) return;
@@ -63,6 +70,13 @@ class _TelegramAppState extends State<TelegramApp> {
     super.initState();
     final state = widget.state;
     if (state == null) return;
+    if (state.accounts.isNotEmpty) {
+      _splashHold = true;
+      _splashTimer = Timer(startupSplashMinDuration, () {
+        if (!mounted) return;
+        setState(() => _splashHold = false);
+      });
+    }
     // 只有 Windows runner 需要运行时改标题；Linux 的标题由 GTK runner 设置，Android 无窗口标题。
     if (!Platform.isWindows) return;
     var tries = 0;
@@ -78,6 +92,7 @@ class _TelegramAppState extends State<TelegramApp> {
   @override
   void dispose() {
     _titleTimer?.cancel();
+    _splashTimer?.cancel();
     super.dispose();
   }
 
@@ -102,9 +117,16 @@ class _TelegramAppState extends State<TelegramApp> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.error_outline_rounded, size: 52, color: Colors.redAccent),
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    size: 52,
+                    color: Colors.redAccent,
+                  ),
                   const SizedBox(height: 16),
-                  const Text('启动失败', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                  const Text(
+                    '启动失败',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                  ),
                   const SizedBox(height: 10),
                   SelectableText(
                     widget.fatalError ?? '未知错误',
@@ -117,7 +139,10 @@ class _TelegramAppState extends State<TelegramApp> {
                         ? '请确认 telegram_core.dll 位于程序目录。'
                         : '请确认 libtelegram_core.so 位于程序 lib 目录。',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 12.5, color: Colors.black54),
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.black54,
+                    ),
                   ),
                 ],
               ),
@@ -143,8 +168,13 @@ class _TelegramAppState extends State<TelegramApp> {
           dynamicColor: state.dynamicColor,
           systemAccent: _systemSeed,
         );
-        final Widget home = acc != null &&
-                (acc.authState == 'starting' || acc.authState == 'wait_tdlib')
+        final hasSavedAccount = state.accounts.isNotEmpty || acc != null;
+        final restoring =
+            acc != null &&
+            (acc.authState == 'starting' || acc.authState == 'wait_tdlib');
+        final showStartupSplash =
+            acc != null && (restoring || (_splashHold && hasSavedAccount));
+        final Widget home = showStartupSplash
             ? const _StartupSplash()
             : (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)

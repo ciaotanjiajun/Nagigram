@@ -28,13 +28,17 @@ class MtProxy {
 
   /// TDLib 1.8.72 的 Proxy 对象（注意类名是小写 p 的 proxyTypeMtproto）。
   Map<String, dynamic> toTdlib() => {
-        '@type': 'proxy',
-        'server': host,
-        'port': port,
-        'type': {'@type': 'proxyTypeMtproto', 'secret': secret},
-      };
+    '@type': 'proxy',
+    'server': host,
+    'port': port,
+    'type': {'@type': 'proxyTypeMtproto', 'secret': secret},
+  };
 
-  Map<String, dynamic> toJson() => {'host': host, 'port': port, 'secret': secret};
+  Map<String, dynamic> toJson() => {
+    'host': host,
+    'port': port,
+    'secret': secret,
+  };
 
   static MtProxy? fromJson(dynamic raw) {
     if (raw == null) return null;
@@ -49,9 +53,12 @@ class MtProxy {
     }
     if (v is! Map) return null;
     final host = (v['host'] ?? v['server'] ?? '').toString().trim();
-    final port = v['port'] is num ? (v['port'] as num).toInt() : int.tryParse('${v['port']}') ?? 0;
+    final port = v['port'] is num
+        ? (v['port'] as num).toInt()
+        : int.tryParse('${v['port']}') ?? 0;
     final secret = (v['secret'] ?? '').toString().trim().toLowerCase();
-    if (!_validHost(host) || port <= 0 || port > 65535 || !_validSecret(secret)) return null;
+    if (!_validHost(host) || port <= 0 || port > 65535 || !_validSecret(secret))
+      return null;
     return MtProxy(host: host, port: port, secret: secret);
   }
 
@@ -66,7 +73,9 @@ class MtProxy {
         final i = kv.indexOf('=');
         if (i <= 0) continue;
         try {
-          params[Uri.decodeComponent(kv.substring(0, i))] = Uri.decodeComponent(kv.substring(i + 1));
+          params[Uri.decodeComponent(kv.substring(0, i))] = Uri.decodeComponent(
+            kv.substring(i + 1),
+          );
         } catch (_) {
           params[kv.substring(0, i)] = kv.substring(i + 1);
         }
@@ -87,14 +96,25 @@ class MtProxy {
   }
 
   static bool _validHost(String h) =>
-      h.isNotEmpty && h.length <= 255 && !h.contains(RegExp(r'\s')) && !h.contains('/');
+      h.isNotEmpty &&
+      h.length <= 255 &&
+      !h.contains(RegExp(r'\s')) &&
+      !h.contains('/');
 
   static bool _validSecret(String s) =>
-      s.length >= 32 && s.length <= 256 && s.length.isEven && RegExp(r'^[0-9a-f]+$').hasMatch(s);
+      s.length >= 32 &&
+      s.length <= 256 &&
+      s.length.isEven &&
+      RegExp(r'^[0-9a-f]+$').hasMatch(s);
 }
 
 class ProxyTestResult {
-  ProxyTestResult({required this.proxy, required this.ok, required this.ms, this.error = ''});
+  ProxyTestResult({
+    required this.proxy,
+    required this.ok,
+    required this.ms,
+    this.error = '',
+  });
 
   final MtProxy proxy;
   final bool ok;
@@ -113,12 +133,10 @@ class DirectStep {
   String state = 'wait';
 }
 
-/// 自动网络路由控制器（与音乐项目同思路：优先直连，连不上自动免代理，静默完成）：
-/// - 启动时一律先走**直连**（不把上次缓存的代理直接套到账号）；
-/// - 监听账号的 TDLib 连接状态：持续连接中 / 等待网络约 4.5 秒仍连不上，
-///   后台静默拉取公开 MTProxy 节点，用 `testProxy` 实测并选最快线路，
-///   通过 `addProxy` / `enableProxy` 应用到账号，全程不弹窗、不需要用户操作；
-/// - 已登录账号在登录就绪后自动补应用当前线路；下次启动重新从直连开始；
+/// 自动网络路由控制器（免代理线路：启动直接复用上次可用 MTProxy，缺失或失效时静默测速切换）：
+/// - 启动不再先尝试直连：已保存可用线路直接复用，没有缓存则立刻后台测速公共 MTProxy 节点；
+/// - 监听账号连接状态：复用线路或新线路连接超时后，自动重新拉取并实测可用线路，全程不弹窗；
+/// - 已登录账号在登录就绪后自动补应用当前线路；下次启动直接复用最近一次可用线路；
 /// - 设置页只展示当前状态与诊断信息，可配置备用自定义节点（默认公共列表）。
 class DirectConnectController extends ChangeNotifier {
   DirectConnectController(this._state) {
@@ -169,14 +187,14 @@ class DirectConnectController extends ChangeNotifier {
   /// 最多测试的候选数量，避免一直测下去。
   static const int _maxCandidates = 18;
 
-  /// 本次启动是否已因直连不可用而切到免代理线路（不持久化：每次启动都重新优先直连）。
+  /// 本次启动是否已因直连不可用而切到免代理线路（兼容原自动路由状态；不持久化）。
   bool fallbackActive = false;
 
   /// 启动时正在复用上次可用线路（不持久化）：给代理握手留出更长时间，
   /// 超过上限仍未就绪才重新跑全网测速，避免把正在连接的缓存线路打断。
   bool _cachedActive = false;
 
-  /// 直连连续不健康多久后触发自动回退。
+  /// 免代理线路连接不健康多久后触发自动回退重测。
   static const Duration directGrace = Duration(milliseconds: 2200);
 
   /// 自动回退失败后的重试间隔。
@@ -210,38 +228,42 @@ class DirectConnectController extends ChangeNotifier {
   List<DirectStep> get steps => List.unmodifiable(_steps);
   List<ProxyTestResult> get results => List.unmodifiable(_results);
 
-  /// connecting / probing / direct / proxy / error
+  /// connecting / probing / proxy / error
   String get routeState {
-    if (fallbackActive) return 'proxy';
+    if (fallbackActive || (_cachedActive && best != null)) return 'proxy';
     if (_running) return 'probing';
     if (_phase == 'error') return 'error';
-    return 'direct';
+    return 'connecting';
   }
 
   String get statusText {
     if (fallbackActive) {
       if (best != null) {
         final ms = bestMs == null ? '' : ' · 约 $bestMs ms';
-        return '直连不可用，已自动启用免代理线路：${best!.display} · ${best!.protocolLabel}$ms';
+        return '已自动启用免代理线路：${best!.display} · ${best!.protocolLabel}$ms';
       }
       return '已自动启用免代理线路';
+    }
+    if (_cachedActive && best != null) {
+      final ms = bestMs == null ? '' : ' · 约 $bestMs ms';
+      return '正在复用上次可用免代理线路：${best!.display} · ${best!.protocolLabel}$ms';
     }
     if (_running) {
       switch (_phase) {
         case 'fetching':
-          return '直连不可用，正在后台获取公共 MTProxy 节点…';
+          return '正在后台获取公共 MTProxy 节点…';
         case 'testing':
-          return _total > 0 ? '直连不可用，正在后台实测免代理线路 $_tested/$_total…' : '直连不可用，正在后台实测免代理线路…';
+          return _total > 0 ? '正在后台实测免代理线路 $_tested/$_total…' : '正在后台实测免代理线路…';
         case 'applying':
-          return '直连不可用，正在后台启用免代理线路…';
+          return '正在后台启用免代理线路…';
         default:
-          return '直连不可用，正在后台切换免代理线路…';
+          return '正在后台切换免代理线路…';
       }
     }
     if (_phase == 'error') {
-      return '直连不可用，暂时没有可用的免代理线路${retryTimerActive ? '，稍后自动重试' : ''}';
+      return '暂时没有可用的免代理线路${retryTimerActive ? '，稍后自动重试' : ''}';
     }
-    return '优先直连：当前直接连接 Telegram；连不上时自动在后台启用免代理线路';
+    return '正在准备自动免代理线路';
   }
 
   bool get retryTimerActive => _retryTimer?.isActive ?? false;
@@ -250,7 +272,7 @@ class DirectConnectController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  // ─────────────── 自动路由：优先直连，失败静默回退 ───────────────
+  // ─────────────── 自动路由：复用缓存线路，失效静默重测 ───────────────
 
   /// 账号状态变化时调用（由 AppState._onAccountChanged 转发）。
   void onAccountChanged() {
@@ -259,10 +281,12 @@ class DirectConnectController extends ChangeNotifier {
     if (acc == null || acc.demo || acc.handle <= 0) return;
     if (acc.authState == 'closed' || acc.authState == 'error') return;
     final cs = acc.connectionState;
-    final healthy = cs == 'connectionStateReady' || cs == 'connectionStateUpdating';
-    final bad = cs == 'connectionStateConnecting' || cs == 'connectionStateWaitingForNetwork';
+    final healthy =
+        cs == 'connectionStateReady' || cs == 'connectionStateUpdating';
+    final bad =
+        cs == 'connectionStateConnecting' ||
+        cs == 'connectionStateWaitingForNetwork';
     if (healthy) {
-      _cachedActive = false;
       _cancelConnectTimer();
       _retryTimer?.cancel();
       _retryTimer = null;
@@ -277,9 +301,13 @@ class DirectConnectController extends ChangeNotifier {
       final cur = _state.account;
       if (cur == null || cur.demo || cur.handle <= 0) return;
       final c = cur.connectionState;
-      if (c != 'connectionStateConnecting' && c != 'connectionStateWaitingForNetwork') return;
+      if (c != 'connectionStateConnecting' &&
+          c != 'connectionStateWaitingForNetwork')
+        return;
       _cachedActive = false;
-      _state.core.log('auto route: route unavailable (${cur.key} $c), probing mtproxy silently');
+      _state.core.log(
+        'auto route: route unavailable (${cur.key} $c), probing mtproxy silently',
+      );
       unawaited(runCheck());
     });
   }
@@ -298,40 +326,32 @@ class DirectConnectController extends ChangeNotifier {
       final acc = _state.account;
       if (acc == null || acc.demo || acc.handle <= 0) return;
       final cs = acc.connectionState;
-      if (cs != 'connectionStateConnecting' && cs != 'connectionStateWaitingForNetwork') return;
+      if (cs != 'connectionStateConnecting' &&
+          cs != 'connectionStateWaitingForNetwork')
+        return;
       _state.core.log('auto route: retry mtproxy fallback');
       unawaited(runCheck());
     });
   }
 
-  /// 启动账号时强制恢复直连（清掉 TDLib 数据库里可能残留的上次代理启用状态）。
-  /// TDLib client 刚创建时偶发来不及响应 `disableProxy`，短延迟重试几次，确保不沿用旧代理。
-  Future<void> resetToDirect(TdAccount acc) async {
-    if (acc.demo || acc.handle <= 0) return;
-    String lastErr = '';
-    for (var attempt = 0; attempt < 3; attempt++) {
-      if (acc.handle <= 0 || acc.authState == 'closed') return;
-      try {
-        await acc.invoke('disableProxy', null, const Duration(seconds: 2));
-        _appliedKeys.remove(acc.key);
-        _state.core.log('auto route: start with direct (disableProxy ${acc.key}, attempt ${attempt + 1})');
-        return;
-      } catch (e) {
-        lastErr = '$e';
-        // 启动阶段的 TDLib 还没就绪时等一会再试；不改用任何代理，保持优先直连。
-        await Future<void>.delayed(Duration(milliseconds: 900 * (attempt + 1)));
-      }
-    }
-    _state.core.log('auto route: start direct reset failed ${acc.key}: $lastErr');
-  }
-
   /// 启动时复用上次验证可用的线路：Rust 端已从磁盘载入同一节点并在 start() 里直接连接，
-/// 这里只标记「正在复用缓存路线」，不要再发 enableProxy 触发一次重复重连。
+  /// 这里只标记「正在复用缓存路线」，不要再发 enableProxy 触发一次重复重连。
   void prepareCachedStart(TdAccount acc) {
     if (best == null || acc.demo || acc.handle <= 0) return;
     _cachedActive = true;
     _appliedKeys.add(acc.key);
     _state.core.log('auto route: reuse cached ${best!.display} for ${acc.key}');
+  }
+
+  /// 启动时没有可用缓存线路：不先等待直连，立刻在后台测速并启用免代理线路。
+  void startAutoRouteOnBoot(TdAccount acc) {
+    if (_disposed || _state.demo || acc.demo || acc.handle <= 0) return;
+    if (fallbackActive || _running) return;
+    _cachedActive = false;
+    _state.core.log(
+      'auto route: no cached proxy for ${acc.key}, probing mtproxy',
+    );
+    unawaited(runCheck());
   }
 
   /// 把当前已选中的免代理线路应用到指定账号（用于回退期间新启动/刚就绪的账号）。
@@ -415,7 +435,11 @@ class DirectConnectController extends ChangeNotifier {
         }
         final first = math.min(candidates.length, _maxCandidates);
         if (seedOnly) {
-          _finishStep(0, 'ok', '公共列表不可达，改用内置节点快照 ${candidates.length} 个，取前 $first 个测速');
+          _finishStep(
+            0,
+            'ok',
+            '公共列表不可达，改用内置节点快照 ${candidates.length} 个，取前 $first 个测速',
+          );
         } else {
           _finishStep(0, 'ok', '共 ${candidates.length} 个节点，取前 $first 个测速');
         }
@@ -441,7 +465,9 @@ class DirectConnectController extends ChangeNotifier {
         );
         final res = await Future.wait([
           for (var j = 0; j < batch.length; j++)
-            testers[j] != null ? _probeTdlib(testers[j]!, batch[j]) : _probeTcp(batch[j]),
+            testers[j] != null
+                ? _probeTdlib(testers[j]!, batch[j])
+                : _probeTcp(batch[j]),
         ]);
         if (token != _runToken) return;
         _results.addAll(res);
@@ -464,7 +490,11 @@ class DirectConnectController extends ChangeNotifier {
         _fail('未找到可用的免代理节点 · 公开节点可能暂时失效，请稍后重试或填写自定义 MTProxy');
         return;
       }
-      _finishStep(1, 'ok', '最快 ${fastest.proxy.display} · ${fastest.ms} ms · ${fastest.proxy.protocolLabel}');
+      _finishStep(
+        1,
+        'ok',
+        '最快 ${fastest.proxy.display} · ${fastest.ms} ms · ${fastest.proxy.protocolLabel}',
+      );
 
       // 3. 应用
       _phase = 'applying';
@@ -484,7 +514,7 @@ class DirectConnectController extends ChangeNotifier {
       } else {
         var applied = 0;
         final fails = <String>[];
-        // 优先直连失败后：对当前所有非演示账号尝试应用（未登录但有有效 api_id 的账号通常也可 addProxy）
+        // 对当前所有非演示账号尝试应用（未登录但有有效 api_id 的账号通常也可 addProxy）
         for (final acc in _state.accounts) {
           if (acc.demo || acc.handle <= 0) continue;
           try {
@@ -507,16 +537,26 @@ class DirectConnectController extends ChangeNotifier {
         _retryTimer = null;
         if (applied > 0) {
           _finishStep(2, 'ok', '已静默对 $applied 个账号启用免代理线路');
-          if (fails.isNotEmpty) _steps[2].detail += ' · ${fails.first} 登录就绪后自动补应用';
+          if (fails.isNotEmpty)
+            _steps[2].detail += ' · ${fails.first} 登录就绪后自动补应用';
         } else {
           _finishStep(2, 'ok', '线路已保存，账号登录就绪后自动应用');
-          _steps[2].detail = fails.isEmpty ? '暂无已登录账号，登录后自动应用' : '${fails.first}，登录就绪后自动应用';
+          _steps[2].detail = fails.isEmpty
+              ? '暂无已登录账号，登录后自动应用'
+              : '${fails.first}，登录就绪后自动应用';
         }
-        _state.core.log('auto route: switched to mtproxy ${best!.display} ${bestMs}ms applied=$applied fails=${fails.length}');
+        _state.core.log(
+          'auto route: switched to mtproxy ${best!.display} ${bestMs}ms applied=$applied fails=${fails.length}',
+        );
       }
       _phase = 'done';
-      _state.setSetting('direct_proxy_enabled', 'false'); // 自动路由不持久化启用状态，下次启动仍优先直连
-      _state.core.log('direct proxy done: ${best!.display} ${bestMs}ms results=$okCount/${_results.length}');
+      _state.setSetting(
+        'direct_proxy_enabled',
+        'false',
+      ); // 自动路由直接复用缓存线路，不依赖历史手动启用状态
+      _state.core.log(
+        'direct proxy done: ${best!.display} ${bestMs}ms results=$okCount/${_results.length}',
+      );
     } catch (e) {
       if (token == _runToken) _fail('免代理检测出错：$e');
     } finally {
@@ -571,7 +611,8 @@ class DirectConnectController extends ChangeNotifier {
   }
 
   /// 内置节点快照解析结果；所有远端列表都不可达时用它兜底。
-  static List<MtProxy> builtinSeeds() => parseCandidates([builtinSeedLinks.join('\n')]);
+  static List<MtProxy> builtinSeeds() =>
+      parseCandidates([builtinSeedLinks.join('\n')]);
 
   Future<List<MtProxy>> _fetchCandidates() async {
     // 所有镜像并发拉取，任意一个先返回可用候选就立即进入测速；
@@ -591,32 +632,46 @@ class DirectConnectController extends ChangeNotifier {
 
     cap = Timer(const Duration(seconds: 4), finish);
     for (final url in sources) {
-      unawaited(_httpGet(url).then((text) {
-        if (completer.isCompleted || text.trim().isEmpty) return;
-        texts.add(text);
-        if (parseCandidates([text]).isNotEmpty) {
-          // 首个可用源到达后再给其他快速镜像 220ms 合并结果，随后立刻开测。
-          settle ??= Timer(const Duration(milliseconds: 220), finish);
-        }
-      }).catchError((_) {}).whenComplete(() {
-        pending--;
-        if (pending <= 0) finish();
-      }));
+      unawaited(
+        _httpGet(url)
+            .then((text) {
+              if (completer.isCompleted || text.trim().isEmpty) return;
+              texts.add(text);
+              if (parseCandidates([text]).isNotEmpty) {
+                // 首个可用源到达后再给其他快速镜像 220ms 合并结果，随后立刻开测。
+                settle ??= Timer(const Duration(milliseconds: 220), finish);
+              }
+            })
+            .catchError((_) {})
+            .whenComplete(() {
+              pending--;
+              if (pending <= 0) finish();
+            }),
+      );
     }
     return completer.future;
   }
 
   Future<String> _httpGet(String url) async {
-    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 2200);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 2200);
     try {
-      final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(milliseconds: 2800));
-      req.headers.set(HttpHeaders.userAgentHeader, 'Nagigram/${AppVersion.display}');
+      final req = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(milliseconds: 2800));
+      req.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Nagigram/${AppVersion.display}',
+      );
       final res = await req.close().timeout(const Duration(milliseconds: 3500));
       if (res.statusCode != 200) {
         await res.drain<void>();
         throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
       }
-      return await res.transform(utf8.decoder).join().timeout(const Duration(milliseconds: 3500));
+      return await res
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(milliseconds: 3500));
     } finally {
       client.close(force: true);
     }
@@ -641,10 +696,11 @@ class DirectConnectController extends ChangeNotifier {
       _state.core.log('netprobe created slot=$i handle=$h');
     }
     final probe = _probes[index];
-    if (probe.handle <= 0 || probe.authState == 'closed' || probe.authState == 'error') {
+    if (probe.handle <= 0 ||
+        probe.authState == 'closed' ||
+        probe.authState == 'error') {
       final h = probe.startProbe();
       if (h <= 0) {
-
         _state.core.log('netprobe recreate failed: ${_state.core.lastError()}');
         return null;
       }
@@ -655,13 +711,14 @@ class DirectConnectController extends ChangeNotifier {
   Future<ProxyTestResult> _probeTdlib(TdAccount tester, MtProxy p) async {
     final sw = Stopwatch()..start();
     try {
-      final res = await tester.invoke(
-        'testProxy',
-        {'proxy': p.toTdlib(), 'dc_id': 2, 'timeout': 3.0},
-        const Duration(seconds: 5),
-      );
+      final res = await tester.invoke('testProxy', {
+        'proxy': p.toTdlib(),
+        'dc_id': 2,
+        'timeout': 3.0,
+      }, const Duration(seconds: 5));
       sw.stop();
-      if (res['@type'] == 'ok') return ProxyTestResult(proxy: p, ok: true, ms: sw.elapsedMilliseconds);
+      if (res['@type'] == 'ok')
+        return ProxyTestResult(proxy: p, ok: true, ms: sw.elapsedMilliseconds);
       return ProxyTestResult(
         proxy: p,
         ok: false,
@@ -670,7 +727,12 @@ class DirectConnectController extends ChangeNotifier {
       );
     } catch (e) {
       sw.stop();
-      return ProxyTestResult(proxy: p, ok: false, ms: sw.elapsedMilliseconds, error: '$e');
+      return ProxyTestResult(
+        proxy: p,
+        ok: false,
+        ms: sw.elapsedMilliseconds,
+        error: '$e',
+      );
     }
   }
 
@@ -678,13 +740,22 @@ class DirectConnectController extends ChangeNotifier {
   Future<ProxyTestResult> _probeTcp(MtProxy p) async {
     final sw = Stopwatch()..start();
     try {
-      final sock = await Socket.connect(p.host, p.port, timeout: const Duration(seconds: 3));
+      final sock = await Socket.connect(
+        p.host,
+        p.port,
+        timeout: const Duration(seconds: 3),
+      );
       sock.destroy();
       sw.stop();
       return ProxyTestResult(proxy: p, ok: true, ms: sw.elapsedMilliseconds);
     } catch (e) {
       sw.stop();
-      return ProxyTestResult(proxy: p, ok: false, ms: sw.elapsedMilliseconds, error: 'TCP 不可达');
+      return ProxyTestResult(
+        proxy: p,
+        ok: false,
+        ms: sw.elapsedMilliseconds,
+        error: 'TCP 不可达',
+      );
     }
   }
 
@@ -695,7 +766,11 @@ class DirectConnectController extends ChangeNotifier {
     if (acc.demo || acc.handle <= 0) return;
     int? existing;
     try {
-      final res = await acc.invoke('getProxies', null, const Duration(seconds: 6));
+      final res = await acc.invoke(
+        'getProxies',
+        null,
+        const Duration(seconds: 6),
+      );
       final list = res['proxies'];
       if (list is List) {
         for (final raw in list) {
@@ -714,9 +789,14 @@ class DirectConnectController extends ChangeNotifier {
       }
     } catch (_) {}
     if (existing != null) {
-      await acc.invokeChecked('enableProxy', {'proxy_id': existing}, const Duration(seconds: 9));
+      await acc.invokeChecked('enableProxy', {
+        'proxy_id': existing,
+      }, const Duration(seconds: 9));
     } else {
-      await acc.invokeChecked('addProxy', {'proxy': p.toTdlib(), 'enable': true}, const Duration(seconds: 9));
+      await acc.invokeChecked('addProxy', {
+        'proxy': p.toTdlib(),
+        'enable': true,
+      }, const Duration(seconds: 9));
     }
   }
 
@@ -724,7 +804,8 @@ class DirectConnectController extends ChangeNotifier {
   void maybeApplyOnReady() {
     if (!fallbackActive || _state.demo || best == null) return;
     for (final acc in _state.accounts) {
-      if (!acc.isReady || acc.handle <= 0 || _appliedKeys.contains(acc.key)) continue;
+      if (!acc.isReady || acc.handle <= 0 || _appliedKeys.contains(acc.key))
+        continue;
       _appliedKeys.add(acc.key);
       unawaited(applyActiveToAccount(acc));
     }
