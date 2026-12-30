@@ -9,7 +9,7 @@ use crate::json::{parse_json, Json};
 use crate::mtproto::proxy::ProxyConfig;
 use crate::mtproto::secret::{self, DhContext, SecretAction};
 use crate::mtproto::rpc::{
-    input_channel, input_peer_channel, input_peer_chat, input_peer_empty, input_peer_user, input_user, input_user_self,
+    input_channel, input_peer_channel, input_peer_chat, input_peer_empty, input_peer_self, input_peer_user, input_user, input_user_self,
     ClientIdentity, MtClient, RpcError, SavedAuth,
 };
 use crate::mtproto::schema::{bool_val, bytes, int, long, obj, object, schema, string, vec, TlObject, TlValue};
@@ -320,42 +320,16 @@ impl NativeAccount {
         self.emit_conn("connectionStateConnecting");
         if let Some(saved) = SavedAuth::load(&self.auth_path()) {
             // 启动直连给较短上限：网络被阻断时尽快放弃，把连接机会让给自动代理线路。
-            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), Duration::from_secs(4)) {
+            // 重连成功即对外报告 Ready，不再等待额外的 users.getUsers 校验；
+            // 若 auth key 已失效，首个 messages.getDialogs 会返回 401/420 并切回登录页。
+            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), Duration::from_secs(3)) {
                 Ok(client) => {
                     self.client = Some(client);
-                    // 先验证 auth key 是否仍有效，再对外报告 Ready，避免界面先亮后卡住。
-                    let req = obj("users.getUsers", vec![
-                        ("id", vec(vec![object(input_user_self())])),
-                    ]);
-                    let res = self.client.as_mut().unwrap().call_typed_timeout(&req, "Vector<User>", Duration::from_secs(4));
-                    match res {
-                        Ok(TlValue::Vector(items)) => {
-                            if let Some(TlValue::Object(u)) = items.first() {
-                                self.me_id = u.get_i64("id");
-                                self.pending_me = Some(u.clone());
-                                self.load_secret_chats();
-                                self.load_secret_files();
-                                self.emit_conn("connectionStateReady");
-                                self.emit_auth("authorizationStateReady");
-                                return;
-                            }
-                        }
-                        Err(e) if e.code == 401 || e.code == 420 => {
-                            let _ = fs::remove_file(self.auth_path());
-                            self.client = None;
-                            self.emit_auth("authorizationStateWaitPhoneNumber");
-                            return;
-                        }
-                        Err(e) => {
-                            self.client = None;
-                            self.emit_error_update(e.code, &e.message);
-                            self.emit_conn("connectionStateConnecting");
-                            return;
-                        }
-                        _ => {}
-                    }
-                    self.client = None;
-                    self.emit_conn("connectionStateConnecting");
+                    self.load_secret_chats();
+                    self.load_secret_files();
+                    self.emit_conn("connectionStateReady");
+                    self.emit_auth("authorizationStateReady");
+                    return;
                 }
                 Err(e) => {
                     self.emit_error_update(-1, &format!("连接 Telegram 失败：{e}"));
@@ -379,6 +353,14 @@ impl NativeAccount {
             }
             Err(e) => Err(RpcError::new(-1, format!("连接 Telegram 失败：{e}"))),
         }
+    }
+
+    /// 单次短超时 RPC：用于头像等非关键路径，超时立即返回，不重试、不阻塞会话与历史请求。
+    fn call_short(&mut self, request: &TlObject, timeout: Duration) -> Result<TlObject, RpcError> {
+        let client = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
+        let bytes = client.call_raw_timeout(request, timeout)?;
+        crate::mtproto::schema::deserialize_object(&bytes)
+            .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}")))
     }
 
     fn connect_login_dc(&mut self, dc: i32) -> Result<(), RpcError> {
@@ -615,29 +597,55 @@ impl NativeAccount {
     fn ingest_user(&mut self, user: &TlObject) -> Option<Json> {
         let id = user.get_i64("id");
         if id == 0 { return None; }
-        let access = user.get_i64("access_hash");
-        let td = user_to_td(user, self.me_id);
-        if id == self.me_id {
+        let is_min = user.get_bool("min");
+        let old = self.users.get(&id).cloned();
+        let incoming_access = user.get_i64("access_hash");
+        let access = if incoming_access != 0 {
+            incoming_access
+        } else {
+            old.as_ref().map(|r| r.access_hash).unwrap_or(0)
+        };
+        // min 用户缺少完整字段，不能用它覆盖已经拿到的完整用户与 access_hash；
+        // 否则后续 inputPeerUser 会因 access_hash 变成 0 而失效，历史与头像都会拿不到。
+        let raw = if is_min && old.is_some() { old.as_ref().unwrap().raw.clone() } else { user.clone() };
+        let td = user_to_td(&raw, self.me_id);
+        if id == self.me_id && !is_min {
             self.pending_me = Some(user.clone());
         }
-        self.users.insert(id, UserRec { id, access_hash: access, raw: user.clone() });
+        self.users.insert(id, UserRec { id, access_hash: access, raw });
         Some(td)
     }
 
     fn ingest_channel(&mut self, ch: &TlObject, pos: Option<(i32, bool)>) -> Option<ChatRec> {
         let cid = ch.get_i64("id");
         let chat_id = -1_000_000_000_000i64 - cid;
-        let is_channel = ch.get_bool("broadcast");
-        let title = ch.get_str("title");
-        let access = ch.get_i64("access_hash");
+        let is_min = ch.get_bool("min");
         let old = self.chats.get(&chat_id).cloned();
+        let is_channel = if is_min && old.is_some() {
+            old.as_ref().unwrap().is_channel
+        } else {
+            ch.get_bool("broadcast")
+        };
+        let raw_title = ch.get_str("title");
+        let title = if raw_title.is_empty() && old.is_some() {
+            old.as_ref().unwrap().title.clone()
+        } else {
+            raw_title
+        };
+        let incoming_access = ch.get_i64("access_hash");
+        let access = if incoming_access != 0 {
+            incoming_access
+        } else {
+            old.as_ref().map(|c| c.access_hash).unwrap_or(0)
+        };
+        let raw = if is_min && old.is_some() { old.as_ref().unwrap().raw.clone() } else { ch.clone() };
         let rec = ChatRec {
             id: chat_id,
             kind: 2,
             inner_id: cid,
             access_hash: access,
             title,
-            raw: ch.clone(),
+            raw,
             pinned: pos.map(|p| p.1).unwrap_or(old.as_ref().map(|c| c.pinned).unwrap_or(false)),
             unread: old.as_ref().map(|c| c.unread).unwrap_or(0),
             marked_unread: old.as_ref().map(|c| c.marked_unread).unwrap_or(false),
@@ -794,6 +802,10 @@ impl NativeAccount {
 
     fn peer_for_chat(&self, chat_id: i64) -> Option<TlObject> {
         if chat_id > 0 {
+            // 当前登录账号自身的会话（Saved Messages）使用 inputPeerSelf，不依赖 access_hash。
+            if chat_id == self.me_id {
+                return Some(input_peer_self());
+            }
             let rec = self.users.get(&chat_id)?;
             return Some(input_peer_user(rec.id, rec.access_hash));
         }
@@ -1300,7 +1312,8 @@ impl NativeAccount {
         let req = obj("users.getUsers", vec![("id", vec(vec![object(input_user_self())]))]);
         let res = {
             let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
-            c.call_typed(&req, "Vector<User")?
+            // 单次短超时：用户资料补全失败不应重试并阻塞会话列表等其他请求。
+            c.call_typed_timeout(&req, "Vector<User>", Duration::from_secs(5))?
         };
         if let TlValue::Vector(items) = res {
             if let Some(TlValue::Object(u)) = items.first() {
@@ -1323,7 +1336,16 @@ impl NativeAccount {
             ("limit", int(limit)),
             ("hash", long(0)),
         ]);
-        let res = self.call(call)?;
+        let res = match self.call(call) {
+            Ok(r) => r,
+            Err(e) if e.code == 401 || e.code == 420 => {
+                let _ = fs::remove_file(self.auth_path());
+                self.client = None;
+                self.emit_auth("authorizationStateWaitPhoneNumber");
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         if ctor_is(&res, "messages.dialogsNotModified") {
             return Ok(empty_ok());
         }
@@ -2599,7 +2621,8 @@ impl NativeAccount {
         ]);
         let res = {
             let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
-            c.call_typed(&req, "Vector<User")?
+            // 单次短超时：用户资料补全失败不应重试并阻塞会话列表等其他请求。
+            c.call_typed_timeout(&req, "Vector<User>", Duration::from_secs(5))?
         };
         if let TlValue::Vector(items) = res {
             if let Some(TlValue::Object(u)) = items.first() {
@@ -2732,7 +2755,10 @@ impl NativeAccount {
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
         let req_tl = obj("messages.getHistory", vec![
             ("peer", object(peer)),
-            ("offset_id", int(if from_msg > 0 { from_msg } else { i32::MAX })),
+            // 首屏（from_msg <= 0）必须传 offset_id=0 才会返回最新消息；
+            // 之前传 i32::MAX 会被服务端当成超出全部消息 ID 的游标，结果永远为空，
+            // 只有之后新推送的消息才会出现在界面里。
+            ("offset_id", int(if from_msg > 0 { from_msg } else { 0 })),
             ("offset_date", int(0)),
             ("add_offset", int(offset)),
             ("limit", int(limit)),
@@ -3088,11 +3114,16 @@ impl NativeAccount {
             self.identity.clone(),
             &saved,
             self.proxy.as_ref(),
-            Duration::from_secs(6),
+            Duration::from_secs(3),
         ) {
             Ok(c) => {
                 self.client = Some(c);
+                self.load_secret_chats();
+                self.load_secret_files();
                 self.emit_conn("connectionStateReady");
+                // 首启直连失败后由自动代理接管时，也必须补发授权就绪，
+                // 否则界面会停在“连接中”，不会开始加载会话列表。
+                self.emit_auth("authorizationStateReady");
             }
             Err(e) => {
                 self.emit_error_update(-1, &format!("通过代理连接 Telegram 失败：{e}"));
@@ -4458,6 +4489,10 @@ impl NativeAccount {
     }
 
     fn fetch_file_range(&mut self, info: &FileLoc, offset: i64, limit: i64) -> Result<Vec<u8>, RpcError> {
+        self.fetch_file_range_timeout(info, offset, limit, None)
+    }
+
+    fn fetch_file_range_timeout(&mut self, info: &FileLoc, offset: i64, limit: i64, timeout: Option<Duration>) -> Result<Vec<u8>, RpcError> {
         let mut data = Vec::with_capacity(limit.max(0) as usize);
         let mut off = offset;
         let end = offset + limit;
@@ -4470,13 +4505,13 @@ impl NativeAccount {
             ];
             if want < 512 * 1024 { fields.push(("precise", bool_val(true))); }
             let req = obj("upload.getFile", fields);
-            let res = match self.call(req.clone()) {
+            let res = match self.call_with_timeout(req.clone(), timeout) {
                 Ok(r) => r,
                 Err(e) => {
                     if let Some(dc) = file_migrate_dc(&e.message) {
                         // 头像/媒体常位于与账号主连接不同的 DC，首次请求会返回 FILE_MIGRATE_X，
                         // 需要导出当前 DC 授权并在目标 DC 上重试，而不是把错误直接抛给上层。
-                        self.call_on_media_dc(dc, &req)?
+                        self.call_on_media_dc_timeout(dc, &req, timeout)?
                     } else {
                         return Err(e);
                     }
@@ -4491,29 +4526,61 @@ impl NativeAccount {
         Ok(data)
     }
 
+    fn call_with_timeout(&mut self, request: TlObject, timeout: Option<Duration>) -> Result<TlObject, RpcError> {
+        match timeout {
+            Some(t) => {
+                let client = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
+                let bytes = client.call_raw_timeout(&request, t)?;
+                crate::mtproto::schema::deserialize_object(&bytes)
+                    .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}")))
+            }
+            None => self.call(request),
+        }
+    }
+
     fn call_on_media_dc(&mut self, dc: i32, request: &TlObject) -> Result<TlObject, RpcError> {
+        self.call_on_media_dc_timeout(dc, request, None)
+    }
+
+    fn call_on_media_dc_timeout(&mut self, dc: i32, request: &TlObject, timeout: Option<Duration>) -> Result<TlObject, RpcError> {
         if self.client.as_ref().map(|c| c.dc_id) == Some(dc) {
-            return self.call(request.clone());
+            return self.call_with_timeout(request.clone(), timeout);
         }
         if !self.media_clients.contains_key(&dc) {
-            let export = self.call(obj("auth.exportAuthorization", vec![("dc_id", int(dc))]))?;
+            let export = self.call_with_timeout(obj("auth.exportAuthorization", vec![("dc_id", int(dc))]), timeout)?;
             let auth_id = export.get_i64("id");
             let auth_bytes = export.get_bytes("bytes");
             if auth_bytes.is_empty() {
                 return Err(RpcError::new(401, format!("导出 DC{dc} 授权失败")));
             }
+            let connect_timeout = timeout.unwrap_or(Duration::from_secs(6)).min(Duration::from_secs(6));
             let (mut media, _saved) = MtClient::connect(
-                dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(6),
+                dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), connect_timeout,
             ).map_err(|e| RpcError::new(-1, e))?;
             let import = obj("auth.importAuthorization", vec![
                 ("id", long(auth_id)),
                 ("bytes", bytes(auth_bytes)),
             ]);
-            media.call(&import).map_err(|e| RpcError::new(e.code, format!("导入 DC{dc} 授权失败：{}", e.message)))?;
+            let import_res = match timeout {
+                Some(t) => {
+                    let raw = media.call_raw_timeout(&import, t).map_err(|e| RpcError::new(e.code, format!("导入 DC{dc} 授权失败：{}", e.message)))?;
+                    crate::mtproto::schema::deserialize_object(&raw)
+                        .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}")))
+                }
+                None => media.call(&import).map_err(|e| RpcError::new(e.code, format!("导入 DC{dc} 授权失败：{}", e.message))),
+            };
+            import_res?;
             self.media_clients.insert(dc, media);
         }
         let res = match self.media_clients.get_mut(&dc) {
-            Some(media) => media.call(request),
+            Some(media) => match timeout {
+                Some(t) => match media.call_raw_timeout(request, t) {
+                    Ok(raw) => crate::mtproto::schema::deserialize_object(&raw)
+                        .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}"))),
+                    Err(e) => Err(e),
+                },
+                None => media.call(request),
+            },
             None => Err(RpcError::new(-1, format!("媒体连接 DC{dc} 不可用"))),
         };
         if let Err(ref e) = res {
@@ -4593,6 +4660,8 @@ impl NativeAccount {
         let synchronous = req.get("synchronous").and_then(|v| v.as_bool()).unwrap_or(true);
         let offset = req.get("offset").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
         let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(0);
+        // 头像等资料文件用 6 秒短超时，网络不佳时快速失败并让出 worker，不阻塞会话历史请求。
+        let profile_timeout = if self.profile_files.contains(&fid) { Some(Duration::from_secs(6)) } else { None };
         if !synchronous {
             if !info.path.exists() { let _ = Self::write_at(&info.path, 0, &[]); }
             if let Some(task) = self.stream_downloads.iter_mut().find(|t| t.fid == fid) {
@@ -4603,7 +4672,7 @@ impl NativeAccount {
             return Ok(Self::file_state_json(fid, &info, false));
         }
         if limit > 0 {
-            let data = self.fetch_file_range(&info, offset, limit)?;
+            let data = self.fetch_file_range_timeout(&info, offset, limit, profile_timeout)?;
             Self::write_at(&info.path, offset, &data)?;
             return Ok(Self::file_state_json(fid, &info, false));
         }
@@ -4616,12 +4685,12 @@ impl NativeAccount {
             }
         }
         let data = if info.size > 0 {
-            self.fetch_file_range(&info, 0, info.size)?
+            self.fetch_file_range_timeout(&info, 0, info.size, profile_timeout)?
         } else {
             let mut out = Vec::new();
             let mut off = 0i64;
             loop {
-                let chunk = self.fetch_file_range(&info, off, 512 * 1024)?;
+                let chunk = self.fetch_file_range_timeout(&info, off, 512 * 1024, profile_timeout)?;
                 if chunk.is_empty() { break; }
                 off += chunk.len() as i64;
                 out.extend_from_slice(&chunk);
@@ -4629,6 +4698,11 @@ impl NativeAccount {
             }
             out
         };
+        // 账号目录下的 files/ 可能尚未创建；全量同步下载必须自己补建父目录，
+// 否则头像等首次下载会在写入阶段 ENOENT，界面一直停留在字母占位头像。
+        if let Some(parent) = info.path.parent() {
+            fs::create_dir_all(parent).map_err(|e| RpcError::new(-1, format!("创建文件目录失败：{e}")))?;
+        }
         fs::write(&info.path, &data).map_err(|e| RpcError::new(-1, format!("写入文件失败：{e}")))?;
         let mut done = info.clone();
         if done.size <= 0 { done.size = data.len() as i64; }
@@ -5271,19 +5345,24 @@ impl NativeAccount {
             let input = if uid == self.me_id { input_user_self() } else { input_user(uid, hash) };
             // 优先用 users.getFullUser 取完整 Photo 对象（含 access_hash、file_reference、
             // 各档 sizes），不依赖 photos.getUserPhotos 的隐私/列表接口，头像更稳定。
+            // 头像解析走 4 秒单次短超时，失败或超时快速跳过，避免堵住单线程 worker 让会话打开变慢。
             let full_call = obj("users.getFullUser", vec![("id", object(input.clone()))]);
-            if let Ok(res) = self.call(full_call) {
-                if let Some(full) = res.get_obj("full_user") {
-                    let photo = full
-                        .get_obj("profile_photo")
-                        .or_else(|| full.get_obj("personal_photo"));
-                    if let Some(photo) = photo {
-                        if ctor_is(photo, "photo") {
-                            self.register_photo_object(photo, fid);
-                            if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }
+            match self.call_short(&full_call, Duration::from_secs(4)) {
+                Ok(res) => {
+                    if let Some(full) = res.get_obj("full_user") {
+                        let photo = full
+                            .get_obj("profile_photo")
+                            .or_else(|| full.get_obj("personal_photo"));
+                        if let Some(photo) = photo {
+                            if ctor_is(photo, "photo") {
+                                self.register_photo_object(photo, fid);
+                                if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }
+                            }
                         }
                     }
                 }
+                Err(e) if e.code == -1 => return None,
+                Err(_) => {}
             }
             let call = obj("photos.getUserPhotos", vec![
                 ("user_id", object(input)),
@@ -5291,7 +5370,7 @@ impl NativeAccount {
                 ("max_id", long(0)),
                 ("limit", int(20)),
             ]);
-            if let Ok(res) = self.call(call) {
+            if let Ok(res) = self.call_short(&call, Duration::from_secs(4)) {
                 let photos = res.get_vec("photos").unwrap_or(&[]);
                 let mut chosen: Option<TlObject> = None;
                 for x in photos {
@@ -5325,7 +5404,7 @@ impl NativeAccount {
             } else {
                 obj("messages.getFullChat", vec![("chat_id", long(inner))])
             };
-            if let Ok(res) = self.call(call) {
+            if let Ok(res) = self.call_short(&call, Duration::from_secs(4)) {
                 if let Some(photo) = res.get_obj("full_chat").and_then(|f| f.get_obj("chat_photo")).cloned() {
                     self.register_photo_object(&photo, fid);
                     if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }

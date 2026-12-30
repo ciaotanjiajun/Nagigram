@@ -221,7 +221,7 @@ class _ChatsPageState extends State<ChatsPage> {
 
   void _openCreatedChat(int id) {
     if (_archiveOpen) setState(() => _archiveOpen = false);
-    widget.account.openChat(id);
+    // 会话历史由 ChatView.initState 统一加载，这里只切换选中会话，避免同一会话重复请求。
     widget.onSelect(id);
   }
 
@@ -893,8 +893,8 @@ class _ChatsPageState extends State<ChatsPage> {
                         if (_listCtrl.hasClients) {
                           _savedListOffset = _listCtrl.offset;
                         }
+                        // 仅切换选中的会话；历史消息由 ChatView 打开时加载一次。
                         widget.onSelect(chat.id);
-                        acc.openChat(chat.id);
                       },
                       onLongPress: () => _showChatActions(acc, chat),
                     );

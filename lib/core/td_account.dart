@@ -152,6 +152,8 @@ class TdAccount extends ChangeNotifier {
   bool mePhotoRequested = false;
   /// 头像下载失败后的冷却时间，避免列表重建时反复请求同一张失败的头像。
   final Map<int, DateTime> _avatarFailAt = {};
+  final List<TgChat> _avatarQueue = [];
+  bool _avatarPumpRunning = false;
   DateTime? _meAvatarFailAt;
   static const Duration _avatarRetryCooldown = Duration(seconds: 15);
   String tdVersion = '';
@@ -2277,6 +2279,8 @@ class TdAccount extends ChangeNotifier {
   // ─────────────── media: avatars ───────────────
 
   /// 静默下载会话头像（chatPhotoInfo.small）；失败不提示，等网络恢复后再重试。
+  /// 会话头像统一排队串行下载：列表一次显示多个会话时，只让一个头像请求占用 Rust worker，
+  /// 避免并发头像 RPC 排在用户点击打开的会话历史前面造成“打开会话空白、连接很慢”。
   Future<void> downloadAvatar(TgChat chat) async {
     if (demo ||
         chat.photoFileId <= 0 ||
@@ -2288,6 +2292,29 @@ class TdAccount extends ChangeNotifier {
     if (failedAt != null && DateTime.now().difference(failedAt) < _avatarRetryCooldown) return;
     chat.photoRequested = true;
     chat.photoLoading = true;
+    if (!_avatarQueue.contains(chat)) _avatarQueue.add(chat);
+    _pumpAvatarQueue();
+  }
+
+  void _pumpAvatarQueue() {
+    if (_avatarPumpRunning || _disposed) return;
+    _avatarPumpRunning = true;
+    unawaited(_runAvatarQueue());
+  }
+
+  Future<void> _runAvatarQueue() async {
+    try {
+      while (!_disposed && _avatarQueue.isNotEmpty) {
+        final chat = _avatarQueue.removeAt(0);
+        await _downloadAvatarNow(chat);
+      }
+    } finally {
+      _avatarPumpRunning = false;
+      if (!_disposed && _avatarQueue.isNotEmpty) _pumpAvatarQueue();
+    }
+  }
+
+  Future<void> _downloadAvatarNow(TgChat chat) async {
     final fid = chat.photoFileId;
     var ok = false;
     try {

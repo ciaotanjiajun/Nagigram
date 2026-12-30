@@ -131,7 +131,7 @@ List<String> _pathDataList(String xml) => RegExp('android:pathData="([^"]+)"')
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('1024 图标保留官方光学相对位置，尺寸在 48%–50% 且视觉质心不偏重', () async {
+  test('1024 图标小幅左移修正偏右，尺寸在 48%–50% 且视觉质心居中', () async {
     final metrics = await measureIcon('assets/app_icon.png');
     expect(metrics.width, 1024);
     expect(metrics.height, 1024);
@@ -143,12 +143,12 @@ void main() {
     expect(widthRatio, inInclusiveRange(0.48, 0.50));
     expect(longestRatio, inInclusiveRange(0.48, 0.50));
     expect(heightRatio, inInclusiveRange(0.38, 0.42));
-    // Telegram 官方路径相对圆心略向左偏，用于平衡右侧主翼的视觉重量；
-    // 外接框中心约 47.9%，实际着色质心约 51.7%，两者都落在光学校正 2.5% 内。
-    expect(metrics.centerX, inInclusiveRange(0.475, 0.485));
+    // 官方路径右侧主翼视觉重量更大，实测把整组左移画布 1.5% 修正偏右观感：
+// 外接框中心约 46.4%，未加权像素质心约 50.85%，加权视觉质心约 51.35%。
+    expect(metrics.centerX, inInclusiveRange(0.46, 0.47));
     expect((metrics.centerY - 0.5).abs(), lessThanOrEqualTo(0.006));
-    expect((metrics.centroidX - 0.5).abs(), lessThanOrEqualTo(0.025));
-    expect((metrics.centroidY - 0.5).abs(), lessThanOrEqualTo(0.025));
+    expect((metrics.centroidX - 0.5).abs(), lessThanOrEqualTo(0.012));
+    expect((metrics.centroidY - 0.5).abs(), lessThanOrEqualTo(0.01));
     // 背景 #EADDFF 与前景主色 #625B71 保持不变。
     expect(metrics.backgroundPixels, greaterThan(1024 * 1024 ~/ 2));
     expect(metrics.foregroundPixels, greaterThan(1024 * 1024 ~/ 20));
@@ -167,13 +167,13 @@ void main() {
       final ty = _attr(xml, 'translateY');
       expect(sx, closeTo(sy, 0.0001), reason: '只允许整组等比缩放');
       // 108dp 前景层只有中央 72dp 可见，前景按 72/108 缩小后才能与母版同比例；
-      // 并且和母版一样绕画布圆心缩放，保留官方路径略向左偏的光学相对位置。
+      // 并且和母版一样在绕画布圆心缩放的基础上左移 3.6 个 viewBox 单位修正视觉偏右。
       expect(sx, closeTo(0.895 * 72 / 108, 0.001));
-      expect(tx, closeTo(120 * (1 - sx), 0.01));
+      expect(tx, closeTo(120 * (1 - sx) - 3.6, 0.01));
       expect(ty, closeTo(120 * (1 - sy), 0.01));
       final visibleCenterX = (sx * officialPlaneCenter.x + tx - 40) / 160;
       final visibleCenterY = (sy * officialPlaneCenter.y + ty - 40) / 160;
-      expect(visibleCenterX, inInclusiveRange(0.47, 0.49));
+      expect(visibleCenterX, inInclusiveRange(0.45, 0.465));
       expect(visibleCenterY, inInclusiveRange(0.49, 0.52));
       // 108dp 画布的安全区为直径 66dp 的圆，缩放后前景最远点不能超出 33dp 半径。
       expect(sx * officialMaxRadius * 108 / 240, lessThanOrEqualTo(33.0));
@@ -203,11 +203,21 @@ void main() {
       frame.image.dispose();
     }
     final legacy = await measureIcon('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png');
-    expect((legacy.centerX - 0.48).abs(), lessThanOrEqualTo(0.015));
+    expect((legacy.centerX - 0.464).abs(), lessThanOrEqualTo(0.015));
     expect((legacy.centerY - 0.5).abs(), lessThanOrEqualTo(0.015));
     final ico = File('windows/runner/resources/app_icon.ico');
     expect(ico.existsSync(), isTrue);
     expect(ico.readAsBytesSync().sublist(0, 4), [0, 0, 1, 0]);
     expect(File('../_setup/build/icon_master/icon_master.png').existsSync(), isTrue);
+  });
+
+  test('Android 通知栏小图标使用与软件图标相同的纸飞机路径', () {
+    final xml = File('android/app/src/main/res/drawable/ic_notification.xml')
+        .readAsStringSync();
+    expect(xml, contains('android:viewportWidth="24"'));
+    expect(xml, contains('android:viewportHeight="24"'));
+    expect(_pathDataList(xml), [officialFold, officialTail, officialWing]);
+    expect(xml, isNot(contains('M2.01,21L23,12')));
+    expect(xml, contains('android:fillColor="#FFFFFFFF"'));
   });
 }
