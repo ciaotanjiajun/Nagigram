@@ -404,6 +404,10 @@ impl NativeAccount {
         if self.client.is_none() { return; }
         let poll_res = self.client.as_mut().unwrap().poll_once(Duration::from_millis(1));
         if let Err(e) = poll_res {
+            if Self::is_reconnectable_error(&e) {
+                let _ = self.reconnect_client();
+                return;
+            }
             self.emit_error_update(e.code, &e.message);
         }
         let updates = match self.client.as_mut() {
@@ -551,6 +555,17 @@ impl NativeAccount {
                     }
                 }
             }
+            "updateUserStatus" => {
+                let uid = u.get_i64("user_id");
+                if let Some(status) = u.get_obj("status") {
+                    let me_id = self.me_id;
+                    if let Some(rec) = self.users.get_mut(&uid) {
+                        rec.raw.set("status", TlValue::Object(status.clone()));
+                        let td = user_to_td(&rec.raw, me_id);
+                        emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                    }
+                }
+            }
             "updateTranscribedAudio" => {
                 let chat_id = u.get_obj("peer").map(peer_chat_id).unwrap_or(0);
                 let msg_id = u.get_i32("msg_id");
@@ -676,12 +691,8 @@ impl NativeAccount {
     }
 
     fn chat_json(&self, rec: &ChatRec) -> Json {
-        let photo = match rec.kind {
-            2 => photo_profile_td(rec.raw.get_obj("photo")),
-            1 => photo_profile_td(rec.raw.get_obj("photo")),
-            3 => photo_profile_td(rec.raw.get_obj("photo")),
-            _ => Json::Null,
-        };
+        // 私聊的 ChatRec.raw 是 User，群组/频道是 Chat/Channel，头像都在 photo 字段。
+        let photo = photo_profile_td(rec.raw.get_obj("photo"));
         let typ = match rec.kind {
             2 => Json::obj(vec![
                 ("@type", "chatTypeSupergroup".into()),
@@ -1191,13 +1202,63 @@ fn j_arr<'a>(v: &'a Json, key: &str) -> &'a [Json] {
 }
 
 impl NativeAccount {
+    fn is_reconnectable_error(e: &RpcError) -> bool {
+        if e.code != -1 { return false; }
+        let m = e.message.as_str();
+        m.contains("发送失败")
+            || m.contains("读取失败")
+            || m.contains("连接已关闭")
+            || m.contains("Broken pipe")
+            || m.contains("轮询失败")
+            || m.contains("解密失败")
+            || m.contains("连接重置")
+            || m.contains("connection reset")
+    }
+
+    /// 移动网络切换或服务端回收空闲连接后，用已保存的 auth key 建立新会话。
+    fn reconnect_client(&mut self) -> Result<(), RpcError> {
+        let saved = self
+            .current_saved()
+            .ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
+        self.client = None;
+        self.emit_conn("connectionStateConnecting");
+        let client = MtClient::reconnect(
+            saved.dc_id,
+            self.api_id,
+            self.identity.clone(),
+            &saved,
+            self.proxy.as_ref(),
+            Duration::from_secs(12),
+        )
+        .map_err(|e| RpcError::new(-1, format!("重新连接 Telegram 失败：{e}")))?;
+        self.client = Some(client);
+        self.emit_conn("connectionStateReady");
+        Ok(())
+    }
+
     fn call(&mut self, request: TlObject) -> Result<TlObject, RpcError> {
-        let r = {
-            let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
-            c.call(&request)?
-        };
-        self.handle_common_result(&r);
-        Ok(r)
+        let mut last_err: Option<RpcError> = None;
+        for attempt in 0..3 {
+            let res = {
+                let c = match self.client.as_mut() {
+                    Some(c) => c,
+                    None => return Err(RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试")),
+                };
+                c.call(&request)
+            };
+            match res {
+                Ok(r) => {
+                    self.handle_common_result(&r);
+                    return Ok(r);
+                }
+                Err(e) if attempt < 2 && Self::is_reconnectable_error(&e) => {
+                    last_err = Some(e);
+                    self.reconnect_client()?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| RpcError::new(-1, "请求重试次数过多")))
     }
 
     fn get_me(&mut self) -> Result<Json, RpcError> {
@@ -2550,20 +2611,36 @@ impl NativeAccount {
     fn get_contacts(&mut self) -> Result<Json, RpcError> {
         let req = obj("contacts.getContacts", vec![("hash", long(0))]);
         let res = self.call(req)?;
+        // contacts.Contacts.users 可能夹带非联系人用户（例如来自其他缓存），
+        // 必须按 contacts 向量里的 user_id 过滤，否则联系人页会多出并不在通讯录里的会话。
+        let contact_ids: HashSet<i64> = res
+            .get_vec("contacts")
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|v| match v {
+                TlValue::Object(c) if ctor_is(c, "contact") => {
+                    let id = c.get_i64("user_id");
+                    (id > 0).then_some(id)
+                }
+                _ => None,
+            })
+            .collect();
         let mut users = Vec::new();
+        let mut user_ids = Vec::new();
         for v in res.get_vec("users").unwrap_or(&[]) {
             if let TlValue::Object(u) = v {
-                let td = self.ingest_user(u).unwrap_or(Json::Null);
-                users.push(td);
+                let uid = u.get_i64("id");
+                if uid <= 0 || !contact_ids.contains(&uid) { continue; }
+                if let Some(td) = self.ingest_user(u) {
+                    user_ids.push(Json::from(uid));
+                    users.push(td);
+                }
             }
-        }
-        for u in self.users.values() {
-            if u.raw.get_bool("contact") || u.id == self.me_id { continue; }
         }
         Ok(Json::obj(vec![
             ("@type", "users".into()),
             ("total_count", users.len().into()),
-            ("user_ids", Json::Arr(vec![])),
+            ("user_ids", Json::Arr(user_ids)),
             ("users", Json::Arr(users)),
         ]))
     }
@@ -4987,23 +5064,57 @@ impl NativeAccount {
         if !ctor_is(photo, "photo") { return None; }
         let id = photo.get_i64("id");
         let fid = if fallback_id > 0 { fallback_id } else { id };
-        let mut size = 0i64;
+        let mut chosen_size = 0i64;
+        let mut chosen_type = String::new();
+        let mut best_score = i32::MIN;
         for s in photo.get_vec("sizes").unwrap_or(&[]) {
             if let TlValue::Object(so) = s {
+                if ctor_is(so, "photoSizeEmpty") { continue; }
+                let typ = so.get_str("type");
+                if typ.is_empty() { continue; }
                 let sz = if ctor_is(so, "photoSizeProgressive") {
                     so.get_vec("sizes").and_then(|v| v.last()).map(|v| match v { TlValue::Int(x) => *x as i64, _ => 0 }).unwrap_or(0)
                 } else { so.get_i32("size") as i64 };
-                size = size.max(sz);
+                // 头像优先取约 320px 档位，避免下载原图，也避免 thumb_size 为空导致 FILE_REFERENCE 失败。
+                let score = match typ.as_str() {
+                    "m" => 100,
+                    "x" => 90,
+                    "y" => 80,
+                    "w" => 70,
+                    "c" => 60,
+                    "b" => 50,
+                    "a" => 40,
+                    "s" => 30,
+                    _ => 10,
+                };
+                if score > best_score || (score == best_score && sz > chosen_size) {
+                    best_score = score;
+                    chosen_size = sz;
+                    chosen_type = typ;
+                }
             }
         }
+        if chosen_type.is_empty() {
+            for s in photo.get_vec("sizes").unwrap_or(&[]) {
+                if let TlValue::Object(so) = s {
+                    let typ = so.get_str("type");
+                    if !typ.is_empty() {
+                        chosen_type = typ;
+                        chosen_size = so.get_i32("size") as i64;
+                        break;
+                    }
+                }
+            }
+        }
+        if chosen_type.is_empty() { return None; }
         let loc = obj("inputPhotoFileLocation", vec![
             ("id", long(id)),
             ("access_hash", long(photo.get_i64("access_hash"))),
             ("file_reference", bytes(photo.get_bytes("file_reference"))),
-            ("thumb_size", string("")),
+            ("thumb_size", string(chosen_type)),
         ]);
         let path = self.file_path_for(fid, ".jpg");
-        self.files.insert(fid, FileLoc { location: loc, size, path, kind: 0, decrypt: None });
+        self.files.insert(fid, FileLoc { location: loc, size: chosen_size, path, kind: 0, decrypt: None });
         Some(fid)
     }
 

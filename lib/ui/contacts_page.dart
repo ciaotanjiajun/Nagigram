@@ -180,6 +180,26 @@ class _ContactsPageState extends State<ContactsPage> {
               ),
             ),
             const Divider(height: 1),
+            if (acc.contactsError != null && contacts.isNotEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                color: scheme.errorContainer.withValues(alpha: 0.45),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        acc.contactsError!,
+                        style: TextStyle(fontSize: 12, color: scheme.error),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => acc.loadContacts(force: true),
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
               child: loading
                   ? const Center(child: CircularProgressIndicator())
@@ -246,6 +266,7 @@ class _ContactsPageState extends State<ContactsPage> {
                                 const Divider(height: 1, indent: 72),
                             itemBuilder: (context, index) {
                               final chat = contacts[index];
+                              final statusText = acc.contactStatusText(chat.id);
                               if (chat.photoFileId > 0 &&
                                   chat.photoPath.isEmpty &&
                                   !chat.photoRequested &&
@@ -273,6 +294,17 @@ class _ContactsPageState extends State<ContactsPage> {
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
+                                subtitle: statusText.isEmpty
+                                    ? null
+                                    : Text(
+                                        statusText,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
                                 onTap: () => _open(chat),
                                 trailing: PopupMenuButton<String>(
                                   popUpAnimationStyle:

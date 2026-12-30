@@ -692,6 +692,28 @@ pub fn message_to_td(msg: &TlObject, me_id: i64) -> Json {
     obj
 }
 
+/// Telegram TL `User.status` → TDLib 风格的 `UserStatus`，供联系人页显示最近上线时间。
+pub fn user_status_to_td(u: &TlObject) -> Json {
+    let Some(st) = u.get_obj("status") else {
+        return Json::obj(vec![("@type", "userStatusEmpty".into())]);
+    };
+    let name = schema().ctor_name(st.ctor).unwrap_or("");
+    match name {
+        "userStatusOnline" => Json::obj(vec![
+            ("@type", "userStatusOnline".into()),
+            ("expires", st.get_i32("expires").into()),
+        ]),
+        "userStatusOffline" => Json::obj(vec![
+            ("@type", "userStatusOffline".into()),
+            ("was_online", st.get_i32("was_online").into()),
+        ]),
+        "userStatusRecently" => Json::obj(vec![("@type", "userStatusRecently".into())]),
+        "userStatusLastWeek" => Json::obj(vec![("@type", "userStatusLastWeek".into())]),
+        "userStatusLastMonth" => Json::obj(vec![("@type", "userStatusLastMonth".into())]),
+        _ => Json::obj(vec![("@type", "userStatusEmpty".into())]),
+    }
+}
+
 pub fn user_to_td(u: &TlObject, me_id: i64) -> Json {
     let id = u.get_i64("id");
     let first = u.get_str("first_name");
@@ -726,6 +748,7 @@ pub fn user_to_td(u: &TlObject, me_id: i64) -> Json {
         ("is_support", u.get_bool("support").into()),
         ("is_self", (id == me_id || u.get_bool("self")).into()),
         ("profile_photo", photo_profile_td(u.get_obj("photo"))),
+        ("status", user_status_to_td(u)),
         ("usernames", Json::obj(vec![
             ("@type", "usernames".into()),
             ("active_usernames", Json::Arr(if username.is_empty() { vec![] } else { vec![username.into()] })),

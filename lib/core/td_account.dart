@@ -171,6 +171,9 @@ class TdAccount extends ChangeNotifier {
   final Map<int, int> contactUserIds = <int, int>{};
   final Map<int, String> contactPhones = <int, String>{};
   final Map<int, String> contactUsernames = <int, String>{};
+
+  /// Telegram 用户 id → 联系人页副标题（在线 / 最近上线时间 / 最近曾上线）。
+  final Map<int, String> userStatusTexts = <int, String>{};
   final Map<int, String> _demoInviteLinks = <int, String>{};
   final Map<int, String> _demoDescriptions = <int, String>{};
   final Map<int, List<TgChatMember>> _demoExtraMembers =
@@ -655,6 +658,14 @@ class TdAccount extends ChangeNotifier {
       info.photoPath = '';
       info.photoRequested = false;
       info.photoLoading = false;
+    }
+    if (raw.containsKey('status')) {
+      final statusText = formatTdUserStatus(raw['status']);
+      if (statusText.isEmpty) {
+        userStatusTexts.remove(id);
+      } else {
+        userStatusTexts[id] = statusText;
+      }
     }
     if (notify) notifyListeners();
   }
@@ -1224,13 +1235,11 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  /// 真实账号通讯录为空或暂时拉取失败时，回退展示已有私聊会话，
-  /// 避免联系人页在未同步地址簿时一片空白。
-  Set<int> _privateChatFallbackIds() {
-    return chats.values
-        .where((c) => c.isPrivate && c.id != savedMessagesChatId)
-        .map((c) => c.id)
-        .toSet();
+  /// 联系人页副标题：当前私聊对应 Telegram 用户的上线状态文案。
+  String contactStatusText(int chatId) {
+    final uid = contactUserIds[chatId];
+    if (uid == null) return '';
+    return userStatusTexts[uid] ?? '';
   }
 
   /// 加载联系人：真实模式调 getContacts，再把每个用户映射到私聊会话。
@@ -1273,6 +1282,7 @@ class TdAccount extends ChangeNotifier {
         if (name.isNotEmpty) userNames[uid] = name;
         final phone = ((userRaw['phone_number'] as String?) ?? '').trim();
         final username = activeUsernameFromUser(userRaw);
+        userStatusTexts[uid] = formatTdUserStatus(userRaw['status']);
         try {
           final chatRaw = await invokeChecked('createPrivateChat', {
             'user_id': uid,
@@ -1290,7 +1300,6 @@ class TdAccount extends ChangeNotifier {
           // 单个联系人会话获取失败不影响其余联系人展示。
         }
       }
-      if (ids.isEmpty) ids.addAll(_privateChatFallbackIds());
       contactChatIds
         ..clear()
         ..addAll(ids);
@@ -1299,10 +1308,7 @@ class TdAccount extends ChangeNotifier {
         contactsError = '当前账号还没有已同步的 Telegram 联系人，可点右上角「新建」添加，或稍后下拉刷新';
       }
     } catch (e) {
-      final fallback = _privateChatFallbackIds();
-      contactChatIds
-        ..clear()
-        ..addAll(fallback);
+      // 拉取失败时不要用普通私聊会话冒充联系人；首次失败保持空列表，后续失败保留上次成功结果。
       contactsLoaded = true;
       contactsError = e.toString().replaceFirst('Exception: ', '');
     } finally {

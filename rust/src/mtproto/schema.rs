@@ -206,6 +206,15 @@ impl TlObject {
         self.get(name).is_some()
     }
 
+    /// 更新已有字段；字段缺失时追加。用于把 updateUserStatus 合并进 User 缓存。
+    pub fn set(&mut self, name: &str, value: TlValue) {
+        if let Some((_, v)) = self.fields.iter_mut().find(|(k, _)| k == name) {
+            *v = value;
+        } else {
+            self.fields.push((name.to_string(), value));
+        }
+    }
+
     pub fn get_obj(&self, name: &str) -> Option<&TlObject> {
         match self.get(name)? {
             TlValue::Object(o) => Some(o),

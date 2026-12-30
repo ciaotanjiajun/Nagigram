@@ -41,6 +41,37 @@ String linkPreviewText(dynamic raw) {
 }
 
 /// TDLib 对象 → 界面模型的轻量封装（不引入任何第三方依赖）。
+/// 把 TDLib 风格的 `UserStatus` 转成联系人页副标题文案。
+String formatTdUserStatus(dynamic status, {DateTime? now}) {
+  if (status is! Map) return '';
+  switch (status['@type']) {
+    case 'userStatusOnline':
+      return '在线';
+    case 'userStatusRecently':
+      return '最近曾上线';
+    case 'userStatusLastWeek':
+      return '最近一周内曾上线';
+    case 'userStatusLastMonth':
+      return '最近一月内曾上线';
+    case 'userStatusOffline':
+      final raw = status['was_online'];
+      final epoch = raw is num ? raw.toInt() : 0;
+      if (epoch <= 0) return '';
+      final dt = DateTime.fromMillisecondsSinceEpoch(epoch * 1000);
+      final current = now ?? DateTime.now();
+      String two(int value) => value.toString().padLeft(2, '0');
+      if (dt.year == current.year &&
+          dt.month == current.month &&
+          dt.day == current.day) {
+        return '最近上线于 ${two(dt.hour)}:${two(dt.minute)}';
+      }
+      final year = dt.year.toString().padLeft(4, '0').substring(2);
+      return '最近上线于 ${dt.month}/${dt.day}/$year';
+    default:
+      return '';
+  }
+}
+
 class TgChat {
   TgChat({
     required this.id,
