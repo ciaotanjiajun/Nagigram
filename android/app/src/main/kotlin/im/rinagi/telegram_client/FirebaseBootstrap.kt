@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import org.json.JSONObject
+import java.io.File
 
 /// 运行时解析 assets/google-services.json 并手动初始化 Firebase。
 /// 这样未提供 Firebase 配置时仍可正常编译与使用其它功能；提供配置后重启即可启用 FCM。
@@ -18,9 +19,7 @@ object FirebaseBootstrap {
             return true
         }
         return try {
-            val raw = context.assets.open("google-services.json")
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
+            val raw = readConfig(context) ?: return false
             val root = JSONObject(raw)
             val projectInfo = root.optJSONObject("project_info") ?: return false
             val clients = root.optJSONArray("client") ?: return false
@@ -62,6 +61,35 @@ object FirebaseBootstrap {
             FirebaseApp.initializeApp(context, options)
             initialized = true
             true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /// 优先读取安装包内置配置，其次读取用户在应用内导入的配置。
+    private fun readConfig(context: Context): String? {
+        try {
+            return context.assets.open("google-services.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        } catch (_: Exception) {
+            // 安装包里没有配置时继续尝试应用目录里的导入文件。
+        }
+        return try {
+            val file = File(context.filesDir, "google-services.json")
+            if (file.exists()) file.readText(Charsets.UTF_8) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveImportedConfig(context: Context, raw: String): Boolean {
+        return try {
+            JSONObject(raw)
+            File(context.filesDir, "google-services.json").writeText(raw, Charsets.UTF_8)
+            initialized = false
+            FirebaseApp.getApps(context).forEach { it.delete() }
+            ensureInitialized(context)
         } catch (_: Exception) {
             false
         }

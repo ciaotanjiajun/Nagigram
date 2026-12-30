@@ -143,7 +143,10 @@ class _TelegramAppState extends State<TelegramApp> {
           dynamicColor: state.dynamicColor,
           systemAccent: _systemSeed,
         );
-        final Widget home = (acc == null || acc.authState != 'ready')
+        final Widget home = acc != null &&
+                (acc.authState == 'starting' || acc.authState == 'wait_tdlib')
+            ? const _StartupSplash()
+            : (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)
             : HomePage(key: ValueKey('home-${state.activeKey}'), state: state);
         return MaterialApp(
@@ -163,6 +166,52 @@ class _TelegramAppState extends State<TelegramApp> {
           home: home,
         );
       },
+    );
+  }
+}
+
+/// 启动恢复会话时的过渡页：在原生核心确认授权状态前不显示登录页，避免已登录用户每次启动看到登录界面闪一下。
+class _StartupSplash extends StatelessWidget {
+  const _StartupSplash();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: Image.asset(
+                'assets/app_icon.png',
+                width: 72,
+                height: 72,
+                fit: BoxFit.contain,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'Nagigram',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: scheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.4,
+                color: scheme.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

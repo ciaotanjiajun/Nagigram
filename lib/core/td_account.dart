@@ -866,9 +866,9 @@ class TdAccount extends ChangeNotifier {
     });
   }
 
-  Future<void> checkCode(String code) async {
-    await invokeChecked('checkAuthenticationCode', {'code': code});
-  }
+  Future<void> checkCode(String code) async {
+    await invokeChecked('checkAuthenticationCode', {'code': code});
+  }
   Future<void> registerUser(String firstName, String lastName) async {
     final f = firstName.trim();
     if (f.isEmpty) throw Exception('请输入名字');
@@ -2295,10 +2295,14 @@ class TdAccount extends ChangeNotifier {
       final local = res['local'];
       final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
       final done = local is Map && local['is_downloading_completed'] == true;
-      if (done && path.isNotEmpty && File(path).existsSync())
+      if (done && path.isNotEmpty && File(path).existsSync()) {
         chat.photoPath = path;
-    } catch (_) {
-      // 头像加载失败保持首字母占位，不打扰用户
+      } else {
+        _core.log('avatar chat ${chat.id} fid=$fid 未完成 path=$path');
+      }
+    } catch (e) {
+      // 头像加载失败保持首字母占位，不打扰用户；日志留给排查跨 DC / 引用失效
+      _core.log('avatar chat ${chat.id} fid=$fid 下载失败: $e');
     } finally {
       if (chat.photoFileId == fid) chat.photoLoading = false;
       if (!_disposed) notifyListeners();
@@ -2325,10 +2329,14 @@ class TdAccount extends ChangeNotifier {
       final local = res['local'];
       final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
       final done = local is Map && local['is_downloading_completed'] == true;
-      if (done && path.isNotEmpty && File(path).existsSync())
+      if (done && path.isNotEmpty && File(path).existsSync()) {
         mePhotoPath = path;
-    } catch (_) {
+      } else {
+        _core.log('avatar me fid=$fid 未完成 path=$path');
+      }
+    } catch (e) {
       // 静默失败，保留首字母占位
+      _core.log('avatar me fid=$fid 下载失败: $e');
     } finally {
       if (mePhotoFileId == fid) mePhotoLoading = false;
       if (!_disposed) notifyListeners();

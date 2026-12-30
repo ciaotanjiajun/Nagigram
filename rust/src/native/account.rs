@@ -57,6 +57,8 @@ pub struct NativeAccount {
     pub account_dir: PathBuf,
     pub identity: ClientIdentity,
     pub client: Option<MtClient>,
+    /// 用户/文件所在 DC 与主 DC 不同时使用的媒体连接池。
+    pub media_clients: HashMap<i32, MtClient>,
     pub auth_state: String,
     pub phone: String,
     pub phone_code_hash: String,
@@ -163,6 +165,15 @@ fn now_secs() -> i32 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i32).unwrap_or(0)
 }
 
+fn file_migrate_dc(message: &str) -> Option<i32> {
+    let marker = "FILE_MIGRATE_";
+    let idx = message.find(marker)?;
+    let rest = &message[idx + marker.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() { return None; }
+    digits.parse::<i32>().ok().filter(|dc| (1..=5).contains(dc))
+}
+
 fn random_i64() -> i64 {
     let mut n = [0u8; 8];
     let _ = fs::File::open("/dev/urandom").and_then(|mut f| {
@@ -221,6 +232,7 @@ impl NativeAccount {
             account_dir,
             identity,
             client: None,
+            media_clients: HashMap::new(),
             auth_state: String::new(),
             phone: String::new(),
             phone_code_hash: String::new(),
@@ -2625,16 +2637,49 @@ impl NativeAccount {
                 _ => None,
             })
             .collect();
-        let mut users = Vec::new();
-        let mut user_ids = Vec::new();
+        // 先缓存本次返回的全部用户，再合并 contacts 向量与用户自身的 contact 标记。
+        // 部分账号的 contacts 向量会少列联系人，只按向量过滤会把真实联系人漏掉；
+        // 同时不能把 users 里夹带的非联系人会话放进来。
         for v in res.get_vec("users").unwrap_or(&[]) {
             if let TlValue::Object(u) = v {
-                let uid = u.get_i64("id");
-                if uid <= 0 || !contact_ids.contains(&uid) { continue; }
-                if let Some(td) = self.ingest_user(u) {
-                    user_ids.push(Json::from(uid));
-                    users.push(td);
+                if u.get_i64("id") > 0 {
+                    self.ingest_user(u);
                 }
+            }
+        }
+        let missing: Vec<i64> = contact_ids
+            .iter()
+            .copied()
+            .filter(|id| *id != self.me_id && !self.users.contains_key(id))
+            .collect();
+        for uid in missing {
+            let _ = self.fetch_user(uid, 0);
+        }
+        let mut out_ids: Vec<i64> = Vec::new();
+        let mut out_seen: HashSet<i64> = HashSet::new();
+        for uid in contact_ids.iter().copied() {
+            if uid != self.me_id && self.users.contains_key(&uid) && out_seen.insert(uid) {
+                out_ids.push(uid);
+            }
+        }
+        let mut flagged: Vec<i64> = self
+            .users
+            .values()
+            .filter(|u| u.id > 0 && u.id != self.me_id && u.raw.get_bool("contact"))
+            .map(|u| u.id)
+            .collect();
+        flagged.sort_unstable();
+        for uid in flagged {
+            if out_seen.insert(uid) {
+                out_ids.push(uid);
+            }
+        }
+        let mut users = Vec::new();
+        let mut user_ids = Vec::new();
+        for uid in out_ids {
+            if let Some(rec) = self.users.get(&uid) {
+                user_ids.push(Json::from(uid));
+                users.push(user_to_td(&rec.raw, self.me_id));
             }
         }
         Ok(Json::obj(vec![
@@ -4407,7 +4452,19 @@ impl NativeAccount {
                 ("limit", int(want)),
             ];
             if want < 512 * 1024 { fields.push(("precise", bool_val(true))); }
-            let res = self.call(obj("upload.getFile", fields))?;
+            let req = obj("upload.getFile", fields);
+            let res = match self.call(req.clone()) {
+                Ok(r) => r,
+                Err(e) => {
+                    if let Some(dc) = file_migrate_dc(&e.message) {
+                        // 头像/媒体常位于与账号主连接不同的 DC，首次请求会返回 FILE_MIGRATE_X，
+                        // 需要导出当前 DC 授权并在目标 DC 上重试，而不是把错误直接抛给上层。
+                        self.call_on_media_dc(dc, &req)?
+                    } else {
+                        return Err(e);
+                    }
+                }
+            };
             let chunk = res.get_bytes("bytes");
             if chunk.is_empty() { break; }
             off += chunk.len() as i64;
@@ -4415,6 +4472,39 @@ impl NativeAccount {
             if (chunk.len() as i32) < want { break; }
         }
         Ok(data)
+    }
+
+    fn call_on_media_dc(&mut self, dc: i32, request: &TlObject) -> Result<TlObject, RpcError> {
+        if self.client.as_ref().map(|c| c.dc_id) == Some(dc) {
+            return self.call(request.clone());
+        }
+        if !self.media_clients.contains_key(&dc) {
+            let export = self.call(obj("auth.exportAuthorization", vec![("dc_id", int(dc))]))?;
+            let auth_id = export.get_i64("id");
+            let auth_bytes = export.get_bytes("bytes");
+            if auth_bytes.is_empty() {
+                return Err(RpcError::new(401, format!("导出 DC{dc} 授权失败")));
+            }
+            let (mut media, _saved) = MtClient::connect(
+                dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(12),
+            ).map_err(|e| RpcError::new(-1, e))?;
+            let import = obj("auth.importAuthorization", vec![
+                ("id", long(auth_id)),
+                ("bytes", bytes(auth_bytes)),
+            ]);
+            media.call(&import).map_err(|e| RpcError::new(e.code, format!("导入 DC{dc} 授权失败：{}", e.message)))?;
+            self.media_clients.insert(dc, media);
+        }
+        let res = match self.media_clients.get_mut(&dc) {
+            Some(media) => media.call(request),
+            None => Err(RpcError::new(-1, format!("媒体连接 DC{dc} 不可用"))),
+        };
+        if let Err(ref e) = res {
+            if Self::is_reconnectable_error(e) {
+                self.media_clients.remove(&dc);
+            }
+        }
+        res
     }
 
     fn write_at(path: &PathBuf, offset: i64, data: &[u8]) -> Result<(), RpcError> {
@@ -5069,7 +5159,7 @@ impl NativeAccount {
         let mut best_score = i32::MIN;
         for s in photo.get_vec("sizes").unwrap_or(&[]) {
             if let TlValue::Object(so) = s {
-                if ctor_is(so, "photoSizeEmpty") { continue; }
+                if ctor_is(so, "photoSizeEmpty") || ctor_is(so, "photoStrippedSize") { continue; }
                 let typ = so.get_str("type");
                 if typ.is_empty() { continue; }
                 let sz = if ctor_is(so, "photoSizeProgressive") {
@@ -5097,10 +5187,13 @@ impl NativeAccount {
         if chosen_type.is_empty() {
             for s in photo.get_vec("sizes").unwrap_or(&[]) {
                 if let TlValue::Object(so) = s {
+                    if ctor_is(so, "photoSizeEmpty") || ctor_is(so, "photoStrippedSize") { continue; }
                     let typ = so.get_str("type");
                     if !typ.is_empty() {
                         chosen_type = typ;
-                        chosen_size = so.get_i32("size") as i64;
+                        chosen_size = if ctor_is(so, "photoSizeProgressive") {
+                            so.get_vec("sizes").and_then(|v| v.last()).map(|v| match v { TlValue::Int(x) => *x as i64, _ => 0 }).unwrap_or(0)
+                        } else { so.get_i32("size") as i64 };
                         break;
                     }
                 }
@@ -5132,16 +5225,41 @@ impl NativeAccount {
                 }
             }
         }
+        if target_user.is_none() {
+            for rec in self.chats.values() {
+                if rec.kind == 0 {
+                    if let Some(u) = self.users.get(&rec.inner_id) {
+                        if u.raw.get_obj("photo").map(|p| p.get_i64("photo_id")) == Some(fid) {
+                            target_user = Some((u.id, u.access_hash));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if let Some((uid, hash)) = target_user {
             let input = if uid == self.me_id { input_user_self() } else { input_user(uid, hash) };
             let call = obj("photos.getUserPhotos", vec![
                 ("user_id", object(input)),
                 ("offset", int(0)),
                 ("max_id", long(0)),
-                ("limit", int(1)),
+                ("limit", int(20)),
             ]);
             if let Ok(res) = self.call(call) {
-                if let Some(photo) = res.get_vec("photos").and_then(|v| v.iter().find_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None })) {
+                let photos = res.get_vec("photos").unwrap_or(&[]);
+                let mut chosen: Option<TlObject> = None;
+                for x in photos {
+                    if let TlValue::Object(o) = x {
+                        if o.get_i64("id") == fid {
+                            chosen = Some(o.clone());
+                            break;
+                        }
+                    }
+                }
+                if chosen.is_none() {
+                    chosen = photos.iter().find_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None });
+                }
+                if let Some(photo) = chosen {
                     self.register_photo_object(&photo, fid);
                     if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }
                 }

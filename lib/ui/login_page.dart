@@ -27,12 +27,9 @@ class _LoginPageState extends State<LoginPage> {
   bool _busy = false;
   String? _formError;
 
-  /// 登录方式选择：默认优先扫码登录（第三方 Telegram 客户端习惯流程）。
-  /// 用户主动点过「改用手机号登录」后，_phoneChosen = true，不再自动切回扫码。
+  /// 登录方式选择：默认手机号登录，扫码是用户主动选择的备选方式。
+  /// 用户从扫码页点「改用手机号登录」后，_phoneChosen = true，不再自动切回扫码。
   bool _phoneChosen = false;
-
-  /// 首次进入 wait_phone 时只自动发起一次扫码请求，避免反复触发。
-  bool _autoQrDone = false;
 
   @override
   void initState() {
@@ -179,7 +176,6 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _switchToQr() async {
     if (_busy) return;
     FocusScope.of(context).unfocus();
-    _autoQrDone = true;
     _phoneChosen = false;
     await _run(() => widget.state.startQrLogin());
   }
@@ -195,16 +191,6 @@ class _LoginPageState extends State<LoginPage> {
         final scheme = Theme.of(context).colorScheme;
         final errText = _formError ?? acc?.lastError;
         final compact = MediaQuery.sizeOf(context).width < 460;
-
-        // 未登录且已配置 API 凭据：TDLib 进入 wait_phone 后自动发起扫码登录，
-        // 不再把用户拦在手机号输入页；想用手机号可在扫码页点「改用手机号登录」。
-        if (step == 'phone' && (state.demo || state.hasApi) && !_phoneChosen && !_autoQrDone) {
-          _autoQrDone = true;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            _run(() => widget.state.startQrLogin());
-          });
-        }
 
         return Scaffold(
           body: Center(

@@ -356,6 +356,12 @@ class MainActivity : FlutterActivity() {
                     NagigramNotifications.setEnabled(this, enabled)
                     result.success(true)
                 }
+                "importGoogleServices" -> {
+                    val raw = call.argument<String>("json").orEmpty()
+                    val ok = raw.isNotBlank() &&
+                        FirebaseBootstrap.saveImportedConfig(this, raw.trim())
+                    result.success(ok)
+                }
                 "takeInitialNotificationChat" -> {
                     val chatId = pendingNotificationChatId
                     pendingNotificationChatId = null

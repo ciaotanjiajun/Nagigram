@@ -786,6 +786,65 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _showImportFcmDialog() async {
+    final ctrl = TextEditingController();
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('导入 Firebase 配置'),
+        content: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '在 Firebase 控制台为 Android 应用 im.rinagi.telegram_client 下载 google-services.json，把完整 JSON 粘贴到下面。还需在 my.telegram.org 为当前 api_id 上传 Firebase 服务账号密钥，Telegram 才会下发 FCM 推送。',
+                style: TextStyle(fontSize: 13, height: 1.45),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                minLines: 5,
+                maxLines: 9,
+                style: const TextStyle(fontSize: 12),
+                decoration: const InputDecoration(
+                  hintText: '{ "project_info": ... }',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('导入'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true) {
+      ctrl.dispose();
+      return;
+    }
+    final json = ctrl.text.trim();
+    ctrl.dispose();
+    final ok = await FcmBridge.instance.importGoogleServices(json);
+    if (!mounted) return;
+    if (!ok) {
+      _showFcmHint('配置无效：请确认粘贴的是完整 google-services.json，且包含包名 im.rinagi.telegram_client');
+      return;
+    }
+    await _syncFcm(requestPermission: true);
+    if (!mounted) return;
+    _showFcmHint('Firebase 配置已导入，正在注册推送令牌');
+  }
+
   String _fcmStatusLabel(bool enabled) {
     if (!_fcm.supported) return '仅 Android';
     if (!_fcm.configured) return '等待 Firebase 配置';
@@ -825,12 +884,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                               : Icons.cloud_outlined,
                           title: 'FCM 推送',
                           trailingText: _fcmStatusLabel(enabled),
-                          showChevron: _fcm.configured,
+                          showChevron: true,
                           onTap: () {
                             if (!_fcm.configured) {
-                              _showFcmHint(
-                                '请先把 Firebase 的 google-services.json 配置到安装包',
-                              );
+                              unawaited(_showImportFcmDialog());
                               return;
                             }
                             unawaited(_syncFcm(requestPermission: true));

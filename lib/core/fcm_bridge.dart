@@ -152,6 +152,18 @@ class FcmBridge {
     }
   }
 
+  Future<bool> importGoogleServices(String json) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('importGoogleServices', {
+            'json': json,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<String?> syncToken() async {
     if (!Platform.isAndroid) return null;
     final status = await refreshStatus();
