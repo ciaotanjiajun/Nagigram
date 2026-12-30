@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json::{parse_json, Json};
@@ -69,6 +69,8 @@ pub struct NativeAccount {
     pub chats: HashMap<i64, ChatRec>,
     pub pending_me: Option<TlObject>,
     pub files: HashMap<i64, FileLoc>,
+    /// 通过头像资料接口解析出的文件：失败后丢弃位置缓存，下次重新取最新 file_reference。
+    pub profile_files: HashSet<i64>,
     pub password_algo: Option<TlObject>,
     pub password_srp_id: i64,
     pub password_srp_b: Vec<u8>,
@@ -243,6 +245,7 @@ impl NativeAccount {
             chats: HashMap::new(),
             pending_me: None,
             files: HashMap::new(),
+            profile_files: HashSet::new(),
             password_algo: None,
             password_srp_id: 0,
             password_srp_b: Vec::new(),
@@ -316,15 +319,15 @@ impl NativeAccount {
     pub fn start(&mut self) {
         self.emit_conn("connectionStateConnecting");
         if let Some(saved) = SavedAuth::load(&self.auth_path()) {
-            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), Duration::from_secs(12)) {
+            // 启动直连给较短上限：网络被阻断时尽快放弃，把连接机会让给自动代理线路。
+            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), Duration::from_secs(4)) {
                 Ok(client) => {
                     self.client = Some(client);
-                    self.emit_conn("connectionStateReady");
-                    // 验证 auth key 是否仍有效
+                    // 先验证 auth key 是否仍有效，再对外报告 Ready，避免界面先亮后卡住。
                     let req = obj("users.getUsers", vec![
                         ("id", vec(vec![object(input_user_self())])),
                     ]);
-                    let res = self.client.as_mut().unwrap().call_typed(&req, "Vector<User>");
+                    let res = self.client.as_mut().unwrap().call_typed_timeout(&req, "Vector<User>", Duration::from_secs(4));
                     match res {
                         Ok(TlValue::Vector(items)) => {
                             if let Some(TlValue::Object(u)) = items.first() {
@@ -332,6 +335,7 @@ impl NativeAccount {
                                 self.pending_me = Some(u.clone());
                                 self.load_secret_chats();
                                 self.load_secret_files();
+                                self.emit_conn("connectionStateReady");
                                 self.emit_auth("authorizationStateReady");
                                 return;
                             }
@@ -343,13 +347,15 @@ impl NativeAccount {
                             return;
                         }
                         Err(e) => {
+                            self.client = None;
                             self.emit_error_update(e.code, &e.message);
                             self.emit_conn("connectionStateConnecting");
                             return;
                         }
                         _ => {}
                     }
-                    self.emit_auth("authorizationStateWaitPhoneNumber");
+                    self.client = None;
+                    self.emit_conn("connectionStateConnecting");
                 }
                 Err(e) => {
                     self.emit_error_update(-1, &format!("连接 Telegram 失败：{e}"));
@@ -365,7 +371,7 @@ impl NativeAccount {
         if self.client.is_some() {
             return Ok(());
         }
-        match MtClient::connect(2, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(15)) {
+        match MtClient::connect(2, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(8)) {
             Ok((client, _)) => {
                 self.client = Some(client);
                 self.emit_conn("connectionStateReady");
@@ -378,7 +384,7 @@ impl NativeAccount {
     fn connect_login_dc(&mut self, dc: i32) -> Result<(), RpcError> {
         let old = self.client.take();
         drop(old);
-        match MtClient::connect(dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(15)) {
+        match MtClient::connect(dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(8)) {
             Ok((client, _)) => {
                 self.client = Some(client);
                 self.emit_conn("connectionStateReady");
@@ -849,9 +855,19 @@ impl NativeAccount {
         self.start();
         loop {
             if stop.load(std::sync::atomic::Ordering::Relaxed) { break; }
+            // 先处理排队的调用，避免每次请求都额外等一个轮询间隔。
+            match rx.try_recv() {
+                Ok(line) => {
+                    let resp = self.handle_line(&line);
+                    self.emit_response(resp);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {}
+            }
             self.poll_updates();
             self.step_stream_downloads();
-            match rx.recv_timeout(Duration::from_millis(20)) {
+            match rx.recv_timeout(Duration::from_millis(8)) {
                 Ok(line) => {
                     let resp = self.handle_line(&line);
                     self.emit_response(resp);
@@ -1220,6 +1236,7 @@ impl NativeAccount {
         m.contains("发送失败")
             || m.contains("读取失败")
             || m.contains("连接已关闭")
+            || m.contains("等待响应超时")
             || m.contains("Broken pipe")
             || m.contains("轮询失败")
             || m.contains("解密失败")
@@ -1240,7 +1257,7 @@ impl NativeAccount {
             self.identity.clone(),
             &saved,
             self.proxy.as_ref(),
-            Duration::from_secs(12),
+            Duration::from_secs(6),
         )
         .map_err(|e| RpcError::new(-1, format!("重新连接 Telegram 失败：{e}")))?;
         self.client = Some(client);
@@ -3071,7 +3088,7 @@ impl NativeAccount {
             self.identity.clone(),
             &saved,
             self.proxy.as_ref(),
-            Duration::from_secs(12),
+            Duration::from_secs(6),
         ) {
             Ok(c) => {
                 self.client = Some(c);
@@ -4486,7 +4503,7 @@ impl NativeAccount {
                 return Err(RpcError::new(401, format!("导出 DC{dc} 授权失败")));
             }
             let (mut media, _saved) = MtClient::connect(
-                dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(12),
+                dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(6),
             ).map_err(|e| RpcError::new(-1, e))?;
             let import = obj("auth.importAuthorization", vec![
                 ("id", long(auth_id)),
@@ -4551,6 +4568,18 @@ impl NativeAccount {
     }
 
     fn download_file(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let fid = j_i64(req, "file_id");
+        let tracked_profile = self.profile_files.contains(&fid) || !self.files.contains_key(&fid);
+        let res = self.download_file_inner(req);
+        if res.is_err() && tracked_profile {
+            // 头像下载失败时清掉旧 location / file_reference，避免后续重试一直复用过期位置。
+            self.files.remove(&fid);
+            self.profile_files.remove(&fid);
+        }
+        res
+    }
+
+    fn download_file_inner(&mut self, req: &Json) -> Result<Json, RpcError> {
         let fid = j_i64(req, "file_id");
         if !self.files.contains_key(&fid) {
             let _ = self.resolve_profile_photo(fid);
@@ -5125,7 +5154,7 @@ impl NativeAccount {
     fn migrate_qr_token(&mut self, dc: i32, token: Vec<u8>) {
         let old_client = self.client.take();
         drop(old_client);
-        match MtClient::connect(dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(15)) {
+        match MtClient::connect(dc, self.api_id, self.identity.clone(), self.proxy.as_ref(), Duration::from_secs(8)) {
             Ok((mut client, _)) => {
                 let call = obj("auth.importLoginToken", vec![("token", bytes(token))]);
                 match client.call(&call) {
@@ -5208,6 +5237,7 @@ impl NativeAccount {
         ]);
         let path = self.file_path_for(fid, ".jpg");
         self.files.insert(fid, FileLoc { location: loc, size: chosen_size, path, kind: 0, decrypt: None });
+        self.profile_files.insert(fid);
         Some(fid)
     }
 
@@ -5239,6 +5269,22 @@ impl NativeAccount {
         }
         if let Some((uid, hash)) = target_user {
             let input = if uid == self.me_id { input_user_self() } else { input_user(uid, hash) };
+            // 优先用 users.getFullUser 取完整 Photo 对象（含 access_hash、file_reference、
+            // 各档 sizes），不依赖 photos.getUserPhotos 的隐私/列表接口，头像更稳定。
+            let full_call = obj("users.getFullUser", vec![("id", object(input.clone()))]);
+            if let Ok(res) = self.call(full_call) {
+                if let Some(full) = res.get_obj("full_user") {
+                    let photo = full
+                        .get_obj("profile_photo")
+                        .or_else(|| full.get_obj("personal_photo"));
+                    if let Some(photo) = photo {
+                        if ctor_is(photo, "photo") {
+                            self.register_photo_object(photo, fid);
+                            if let Some(f) = self.files.get(&fid) { return Some(f.clone()); }
+                        }
+                    }
+                }
+            }
             let call = obj("photos.getUserPhotos", vec![
                 ("user_id", object(input)),
                 ("offset", int(0)),

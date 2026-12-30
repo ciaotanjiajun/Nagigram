@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::auth::{
     auth_create_key, auth_step1, auth_step2, auth_step3, AuthFinished,
@@ -33,6 +33,7 @@ const CTOR_UPDATES: u32 = 0x74ae4240;
 const CTOR_UPDATES_COMBINED: u32 = 0x725b04c3;
 const CTOR_INVOKE_WITH_LAYER: u32 = 0xda9b0d0d;
 const CTOR_INIT_CONNECTION: u32 = 0xc1cd5ea9;
+const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone)]
 pub struct RpcError {
@@ -139,6 +140,7 @@ pub struct MtClient {
     pub identity: ClientIdentity,
     initialized: bool,
     pending_updates: VecDeque<Vec<u8>>,
+    rpc_timeout: Duration,
 }
 
 impl MtClient {
@@ -211,6 +213,7 @@ impl MtClient {
             identity,
             initialized: false,
             pending_updates: VecDeque::new(),
+            rpc_timeout: DEFAULT_RPC_TIMEOUT,
         };
         Ok((client, saved))
     }
@@ -245,6 +248,7 @@ impl MtClient {
             identity,
             initialized: false,
             pending_updates: VecDeque::new(),
+            rpc_timeout: DEFAULT_RPC_TIMEOUT,
         })
     }
 
@@ -299,6 +303,12 @@ impl MtClient {
 
     /// 发起 RPC 调用，返回原始结果字节（可能是 Object / Vector / Bool）。
     pub fn call_raw(&mut self, request: &TlObject) -> Result<Vec<u8>, RpcError> {
+        let timeout = self.rpc_timeout;
+        self.call_raw_timeout(request, timeout)
+    }
+
+    /// 带显式超时的 RPC 调用；默认超时用于常规请求，启动校验等场景可缩短等待。
+    pub fn call_raw_timeout(&mut self, request: &TlObject, timeout: Duration) -> Result<Vec<u8>, RpcError> {
         let call_bytes = serialize_tl(request)
             .map_err(|e| RpcError::new(-2, format!("TL 编码失败：{e}")))?;
         let mut wrapped = self.build_wrapped_call(&call_bytes);
@@ -307,7 +317,7 @@ impl MtClient {
             attempts += 1;
             let msg_id = self.send_body(&wrapped, true)?;
             self.initialized = true;
-            match self.wait_response(msg_id) {
+            match self.wait_response(msg_id, timeout) {
                 WaitOutcome::Result(bytes) => return Ok(bytes),
                 WaitOutcome::BadSalt(new_salt) => {
                     self.session.salt = new_salt;
@@ -344,6 +354,18 @@ impl MtClient {
             .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}")))
     }
 
+    /// 带显式超时的 typed 调用。
+    pub fn call_typed_timeout(&mut self, request: &TlObject, typ: &str, timeout: Duration) -> Result<super::schema::TlValue, RpcError> {
+        let bytes = self.call_raw_timeout(request, timeout)?;
+        super::schema::deserialize_typed(typ, &bytes)
+            .map_err(|e| RpcError::new(-1, format!("解析响应失败：{e}")))
+    }
+
+    /// 调整后续普通 RPC 的等待上限。
+    pub fn set_rpc_timeout(&mut self, timeout: Duration) {
+        self.rpc_timeout = timeout;
+    }
+
     /// 非阻塞地收一条服务端推送，处理服务消息并收集更新。返回是否有数据。
     pub fn poll_once(&mut self, timeout: Duration) -> Result<bool, RpcError> {
         let packet = match self.transport.recv_payload_timeout(Some(timeout)) {
@@ -363,10 +385,18 @@ impl MtClient {
         Ok(true)
     }
 
-    fn wait_response(&mut self, want_msg_id: i64) -> WaitOutcome {
+    fn wait_response(&mut self, want_msg_id: i64, timeout: Duration) -> WaitOutcome {
+        let deadline = Instant::now() + timeout;
         loop {
-            let packet = match self.transport.recv_payload() {
-                Ok(p) => p,
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return WaitOutcome::Error(RpcError::new(-1, "等待响应超时"));
+            }
+            // 分片等待而不是无限阻塞：链路丢包或移动网络切换时能及时返回并触发重连。
+            let slice = remaining.min(Duration::from_millis(250));
+            let packet = match self.transport.recv_payload_timeout(Some(slice)) {
+                Ok(Some(p)) => p,
+                Ok(None) => continue,
                 Err(e) => {
                     return WaitOutcome::Error(RpcError::new(-1, format!("读取失败：{e}")))
                 }

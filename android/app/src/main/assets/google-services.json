@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "914017095046",
+    "project_id": "nagigram-57848",
+    "storage_bucket": "nagigram-57848.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:914017095046:android:7b3039ef28a9e6070d3007",
+        "android_client_info": {
+          "package_name": "im.rinagi.telegram_client"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBje-Bz33MCXFRLr2RdTllF_Z8JyP3yrVw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

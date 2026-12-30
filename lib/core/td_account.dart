@@ -150,6 +150,10 @@ class TdAccount extends ChangeNotifier {
   String mePhotoPath = '';
   bool mePhotoLoading = false;
   bool mePhotoRequested = false;
+  /// 头像下载失败后的冷却时间，避免列表重建时反复请求同一张失败的头像。
+  final Map<int, DateTime> _avatarFailAt = {};
+  DateTime? _meAvatarFailAt;
+  static const Duration _avatarRetryCooldown = Duration(seconds: 15);
   String tdVersion = '';
 
   /// 演示模式下内置示例图片的本地路径（由 AppState 从 assets 复制到数据目录）
@@ -2280,9 +2284,12 @@ class TdAccount extends ChangeNotifier {
         chat.photoLoading)
       return;
     if (chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) return;
+    final failedAt = _avatarFailAt[chat.id];
+    if (failedAt != null && DateTime.now().difference(failedAt) < _avatarRetryCooldown) return;
     chat.photoRequested = true;
     chat.photoLoading = true;
     final fid = chat.photoFileId;
+    var ok = false;
     try {
       final res = await invokeChecked('downloadFile', {
         'file_id': fid,
@@ -2297,6 +2304,8 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         chat.photoPath = path;
+        ok = true;
+        _avatarFailAt.remove(chat.id);
       } else {
         _core.log('avatar chat ${chat.id} fid=$fid 未完成 path=$path');
       }
@@ -2304,7 +2313,14 @@ class TdAccount extends ChangeNotifier {
       // 头像加载失败保持首字母占位，不打扰用户；日志留给排查跨 DC / 引用失效
       _core.log('avatar chat ${chat.id} fid=$fid 下载失败: $e');
     } finally {
-      if (chat.photoFileId == fid) chat.photoLoading = false;
+      if (chat.photoFileId == fid) {
+        chat.photoLoading = false;
+        if (!ok) {
+          // 网络恢复或文件引用刷新后允许再次尝试，而不是永久停留在占位字母。
+          chat.photoRequested = false;
+          _avatarFailAt[chat.id] = DateTime.now();
+        }
+      }
       if (!_disposed) notifyListeners();
     }
   }
@@ -2314,9 +2330,12 @@ class TdAccount extends ChangeNotifier {
     if (demo || mePhotoFileId <= 0 || mePhotoRequested || mePhotoLoading)
       return;
     if (mePhotoPath.isNotEmpty && File(mePhotoPath).existsSync()) return;
+    final failedAt = _meAvatarFailAt;
+    if (failedAt != null && DateTime.now().difference(failedAt) < _avatarRetryCooldown) return;
     mePhotoRequested = true;
     mePhotoLoading = true;
     final fid = mePhotoFileId;
+    var ok = false;
     try {
       final res = await invokeChecked('downloadFile', {
         'file_id': fid,
@@ -2331,6 +2350,8 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         mePhotoPath = path;
+        ok = true;
+        _meAvatarFailAt = null;
       } else {
         _core.log('avatar me fid=$fid 未完成 path=$path');
       }
@@ -2338,7 +2359,13 @@ class TdAccount extends ChangeNotifier {
       // 静默失败，保留首字母占位
       _core.log('avatar me fid=$fid 下载失败: $e');
     } finally {
-      if (mePhotoFileId == fid) mePhotoLoading = false;
+      if (mePhotoFileId == fid) {
+        mePhotoLoading = false;
+        if (!ok) {
+          mePhotoRequested = false;
+          _meAvatarFailAt = DateTime.now();
+        }
+      }
       if (!_disposed) notifyListeners();
     }
   }

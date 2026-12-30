@@ -464,7 +464,6 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final acc = widget.account;
     final current = _sessions.where((s) => s['is_current'] == true).firstOrNull;
     final others = _sessions.where((s) => s['is_current'] != true).toList();
     return Scaffold(

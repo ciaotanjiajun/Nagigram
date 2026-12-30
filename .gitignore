@@ -62,5 +62,4 @@ app.*.map.json
 /windows/flutter/ephemeral/
 **/ephemeral/
 
-# Nagigram FCM 配置：由 configure_fcm.ps1 写入，不入库
-/android/app/src/main/assets/google-services.json
+# FCM 客户端配置随应用打包并入库；Firebase 服务账号私钥不要放进仓库。

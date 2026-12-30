@@ -173,7 +173,7 @@ class DirectConnectController extends ChangeNotifier {
   bool fallbackActive = false;
 
   /// 直连连续不健康多久后触发自动回退。
-  static const Duration directGrace = Duration(milliseconds: 4500);
+  static const Duration directGrace = Duration(milliseconds: 3000);
 
   /// 自动回退失败后的重试间隔。
   static const Duration retryInterval = Duration(seconds: 25);
@@ -195,7 +195,7 @@ class DirectConnectController extends ChangeNotifier {
   List<DirectStep> _steps = [];
   List<ProxyTestResult> _results = [];
 
-  TdAccount? _probe;
+  final List<TdAccount> _probes = [];
   final Set<String> _appliedKeys = {};
 
   bool get running => _running;
@@ -404,14 +404,20 @@ class DirectConnectController extends ChangeNotifier {
       _steps[1].detail = '0/$_total';
       _notify();
 
-      final tester = _resolveTester();
       ProxyTestResult? fastest;
       var okCount = 0;
       for (var i = 0; i < _total; i += _batch) {
         if (token != _runToken) return;
         final end = math.min(i + _batch, _total);
         final batch = candidates.sublist(i, end);
-        final res = await Future.wait(batch.map((p) => tester != null ? _probeTdlib(tester, p) : _probeTcp(p)));
+        final testers = List<TdAccount?>.generate(
+          batch.length,
+          (j) => _testerFor((i + j) % _batch),
+        );
+        final res = await Future.wait([
+          for (var j = 0; j < batch.length; j++)
+            testers[j] != null ? _probeTdlib(testers[j]!, batch[j]) : _probeTcp(batch[j]),
+        ]);
         if (token != _runToken) return;
         _results.addAll(res);
         _tested = _results.length;
@@ -558,23 +564,31 @@ class DirectConnectController extends ChangeNotifier {
 
   // ─────────────── testProxy ───────────────
 
-  TdAccount? _resolveTester() {
-    final cur = _state.account;
-    if (cur != null && !cur.demo && cur.handle > 0 && cur.authState != 'closed' && cur.authState != 'error') {
-      return cur;
+  TdAccount? _testerFor(int slot) {
+    // 测速一律用独立的临时账号线程池：不占用已登录账号正在启动/重连的线程，
+    // 4 个并发槽位让同一批的 4 个代理真正并行握手测速。
+    final index = slot.abs() % _batch;
+    while (_probes.length <= index) {
+      final i = _probes.length;
+      final probe = TdAccount(_state.core)..key = '_netprobe_$i';
+      final h = probe.startProbe();
+      if (h <= 0) {
+        _state.core.log('netprobe create failed: ${_state.core.lastError()}');
+        return null;
+      }
+      _probes.add(probe);
+      _state.registerProbe(probe);
+      _state.core.log('netprobe created slot=$i handle=$h');
     }
-    final existing = _probe;
-    if (existing != null && existing.handle > 0) return existing;
-    // 演示/尚未登录：用一个临时 TDLib client 做真实的 testProxy（不需要登录）
-    final probe = TdAccount(_state.core)..key = '_netprobe';
-    final h = probe.startProbe();
-    if (h <= 0) {
-      _state.core.log('netprobe create failed: ${_state.core.lastError()}');
-      return null;
+    final probe = _probes[index];
+    if (probe.handle <= 0 || probe.authState == 'closed' || probe.authState == 'error') {
+      final h = probe.startProbe();
+      if (h <= 0) {
+
+        _state.core.log('netprobe recreate failed: ${_state.core.lastError()}');
+        return null;
+      }
     }
-    _probe = probe;
-    _state.registerProbe(probe);
-    _state.core.log('netprobe created handle=$h');
     return probe;
   }
 
@@ -663,6 +677,10 @@ class DirectConnectController extends ChangeNotifier {
     _cancelConnectTimer();
     _retryTimer?.cancel();
     _retryTimer = null;
+    for (final p in _probes) {
+      if (p.handle > 0) p.disposeAccount();
+    }
+    _probes.clear();
     super.dispose();
   }
 }
