@@ -139,11 +139,19 @@ pub struct StreamTask {
 }
 
 #[derive(Clone)]
+pub struct SecretFileCrypto {
+    pub key: [u8; 32],
+    pub iv: [u8; 32],
+    pub cipher_size: i64,
+}
+
+#[derive(Clone)]
 pub struct FileLoc {
     pub location: TlObject,
     pub size: i64,
     pub path: PathBuf,
     pub kind: i32,
+    pub decrypt: Option<SecretFileCrypto>,
 }
 
 fn now_secs() -> i32 {
@@ -272,6 +280,7 @@ impl NativeAccount {
                                 self.me_id = u.get_i64("id");
                                 self.pending_me = Some(u.clone());
                                 self.load_secret_chats();
+                                self.load_secret_files();
                                 self.emit_auth("authorizationStateReady");
                                 return;
                             }
@@ -993,6 +1002,7 @@ impl NativeAccount {
         }
         self.save_session();
         self.load_secret_chats();
+        self.load_secret_files();
         self.emit_conn("connectionStateReady");
         self.emit_auth("authorizationStateReady");
         Ok(())
@@ -1364,6 +1374,60 @@ impl NativeAccount {
         }
     }
 
+    fn secret_files_path(&self) -> PathBuf {
+        self.account_dir.join("secret_files.json")
+    }
+
+    fn save_secret_files(&self) {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        for (fid, info) in &self.files {
+            let Some(c) = &info.decrypt else { continue };
+            let access_hash = info.location.get_i64("access_hash");
+            fields.push((fid.to_string(), Json::obj(vec![
+                ("access_hash", access_hash.into()),
+                ("size", info.size.into()),
+                ("cipher_size", c.cipher_size.into()),
+                ("key", base64_encode(&c.key).into()),
+                ("iv", base64_encode(&c.iv).into()),
+                ("path", info.path.to_string_lossy().to_string().into()),
+            ])));
+        }
+        let data = Json::obj_owned(fields).to_json_string();
+        let tmp = self.account_dir.join("secret_files.json.tmp");
+        if fs::write(&tmp, data).is_ok() { let _ = fs::rename(&tmp, self.secret_files_path()); }
+    }
+
+    fn load_secret_files(&mut self) {
+        let Ok(text) = fs::read_to_string(self.secret_files_path()) else { return };
+        let Ok(val) = parse_json(&text) else { return };
+        let Some(entries) = val.as_obj() else { return };
+        for (key, value) in entries {
+            let Ok(fid) = key.parse::<i64>() else { continue };
+            let access_hash = value.get("access_hash").and_then(|v| v.as_i64()).unwrap_or(0);
+            let size = value.get("size").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cipher_size = value.get("cipher_size").and_then(|v| v.as_i64()).unwrap_or(0);
+            let key_bytes = base64_decode(&value.text_of("key"));
+            let iv_bytes = base64_decode(&value.text_of("iv"));
+            let path = value.text_of("path");
+            if key_bytes.len() < 32 || iv_bytes.len() < 32 || fid == 0 { continue; }
+            let mut k = [0u8; 32];
+            let mut v = [0u8; 32];
+            k.copy_from_slice(&key_bytes[..32]);
+            v.copy_from_slice(&iv_bytes[..32]);
+            let location = obj("inputEncryptedFileLocation", vec![
+                ("id", long(fid)),
+                ("access_hash", long(access_hash)),
+            ]);
+            self.files.insert(fid, FileLoc {
+                location,
+                size,
+                path: PathBuf::from(path),
+                kind: 1,
+                decrypt: Some(SecretFileCrypto { key: k, iv: v, cipher_size }),
+            });
+        }
+    }
+
     fn load_secret_chats(&mut self) {
         if !self.secret_chats.is_empty() { return; }
         let Ok(data) = fs::read(self.secret_state_path()) else { return };
@@ -1648,6 +1712,14 @@ impl NativeAccount {
     }
 
     fn append_secret_message(&mut self, sid: i32, out: bool, text: &str, date: i32) -> Json {
+        self.append_secret_core(sid, out, text, None, None, date)
+    }
+
+    fn append_secret_media(&mut self, sid: i32, out: bool, media: &TlObject, caption: &str, local_path: Option<&str>, date: i32) -> Json {
+        self.append_secret_core(sid, out, caption, Some(media), local_path, date)
+    }
+
+    fn append_secret_core(&mut self, sid: i32, out: bool, text: &str, media: Option<&TlObject>, local_path: Option<&str>, date: i32) -> Json {
         let Some(st) = self.secret_chats.get_mut(&sid) else { return Json::Null };
         let msg_id = st.next_msg_id.max(1);
         st.next_msg_id = msg_id + 1;
@@ -1655,16 +1727,19 @@ impl NativeAccount {
         let user_id = st.user_id;
         let cid = Self::secret_chat_id(sid);
         let sender = if out { self.me_id } else { user_id };
-        let m = obj("message", vec![
+        let mut fields: Vec<(&str, TlValue)> = vec![
             ("id", int(msg_id)),
             ("peer_id", object(obj("peerUser", vec![("user_id", long(user_id))]))),
             ("from_id", object(obj("peerUser", vec![("user_id", long(sender))]))),
             ("date", int(date)),
             ("message", string(text.to_string())),
             ("out", bool_val(out)),
-        ]);
+        ];
+        if let Some(m) = media { fields.push(("media", object(m.clone()))); }
+        let m = obj("message", fields);
         let mut jm = message_to_td(&m, self.me_id);
         jm.set("chat_id", cid.into());
+        if let Some(path) = local_path { Self::patch_local_media(&mut jm, path); }
         self.secret_history.entry(sid).or_default().push(jm.clone());
         if self.secret_history.get(&sid).map(|h| h.len()).unwrap_or(0) > 5000 {
             if let Some(h) = self.secret_history.get_mut(&sid) {
@@ -1687,10 +1762,314 @@ impl NativeAccount {
         jm
     }
 
+    fn patch_local_file(mut file: Json, path: &str) -> Json {
+        file.set("local", crate::native::convert::local_file_json(path, false, true));
+        file
+    }
+
+    fn patch_nested_local(content: &mut Json, outer: &str, inner: &str, path: &str) {
+        let Some(mut box_obj) = content.remove(outer) else { return };
+        if let Some(f) = box_obj.remove(inner) {
+            box_obj.set(inner, Self::patch_local_file(f, path));
+        }
+        content.set(outer, box_obj);
+    }
+
+    fn patch_local_media(jm: &mut Json, path: &str) {
+        let Some(mut content) = jm.remove("content") else { return };
+        let ctype = content.text_of("@type");
+        match ctype.as_str() {
+            "messagePhoto" => {
+                if let Some(mut photo) = content.remove("photo") {
+                    if let Some(Json::Arr(list)) = photo.remove("sizes") {
+                        let sizes = list.into_iter().map(|mut item| {
+                            if let Some(f) = item.remove("photo") {
+                                item.set("photo", Self::patch_local_file(f, path));
+                            }
+                            item
+                        }).collect();
+                        photo.set("sizes", Json::Arr(sizes));
+                    }
+                    content.set("photo", photo);
+                }
+            }
+            "messageDocument" => Self::patch_nested_local(&mut content, "document", "document", path),
+            "messageVideo" => Self::patch_nested_local(&mut content, "video", "video", path),
+            "messageAnimation" => Self::patch_nested_local(&mut content, "animation", "animation", path),
+            "messageVoiceNote" => Self::patch_nested_local(&mut content, "voice_note", "voice", path),
+            "messageAudio" => Self::patch_nested_local(&mut content, "audio", "audio", path),
+            _ => {}
+        }
+        jm.set("content", content);
+    }
+
+    fn secret_media_to_tl(fid: i64, access_hash: i64, media: &secret::SecretMedia) -> Option<TlObject> {
+        match media {
+            secret::SecretMedia::Photo { w, h, size, .. } => {
+                let size_i32 = (*size).clamp(0, i32::MAX as i64) as i32;
+                let ps = obj("photoSize", vec![
+                    ("type", string("y")),
+                    ("w", int((*w).max(1))),
+                    ("h", int((*h).max(1))),
+                    ("size", int(size_i32)),
+                ]);
+                let photo = obj("photo", vec![
+                    ("id", long(fid)),
+                    ("access_hash", long(access_hash)),
+                    ("file_reference", bytes(vec![])),
+                    ("date", int(now_secs())),
+                    ("sizes", vec(vec![object(ps)])),
+                    ("dc_id", int(0)),
+                ]);
+                Some(obj("messageMediaPhoto", vec![("photo", object(photo))]))
+            }
+            secret::SecretMedia::Document { mime, size, attrs, .. } => {
+                let mut tl_attrs = Vec::new();
+                let mut has_name = false;
+                for attr in attrs {
+                    match attr {
+                        secret::SecretMediaAttr::FileName(name) => {
+                            has_name = true;
+                            tl_attrs.push(object(obj("documentAttributeFilename", vec![("file_name", string(name.clone()))])));
+                        }
+                        secret::SecretMediaAttr::Video { duration, w, h } => {
+                            let mut vf: Vec<(&str, TlValue)> = vec![
+                                ("duration", TlValue::Double(*duration as f64)),
+                                ("w", int(*w)),
+                                ("h", int(*h)),
+                            ];
+                            vf.push(("supports_streaming", bool_val(true)));
+                            tl_attrs.push(object(obj("documentAttributeVideo", vf)));
+                        }
+                        secret::SecretMediaAttr::Audio { voice, duration, title, performer } => {
+                            let mut af: Vec<(&str, TlValue)> = vec![("duration", int(*duration))];
+                            if *voice { af.push(("voice", bool_val(true))); }
+                            if !title.is_empty() { af.push(("title", string(title.clone()))); }
+                            if !performer.is_empty() { af.push(("performer", string(performer.clone()))); }
+                            tl_attrs.push(object(obj("documentAttributeAudio", af)));
+                        }
+                        secret::SecretMediaAttr::ImageSize { w, h } => {
+                            tl_attrs.push(object(obj("documentAttributeImageSize", vec![("w", int(*w)), ("h", int(*h))])));
+                        }
+                        secret::SecretMediaAttr::Other => {}
+                    }
+                }
+                if !has_name {
+                    tl_attrs.insert(0, object(obj("documentAttributeFilename", vec![("file_name", string("file"))])));
+                }
+                let doc = obj("document", vec![
+                    ("id", long(fid)),
+                    ("access_hash", long(access_hash)),
+                    ("file_reference", bytes(vec![])),
+                    ("date", int(now_secs())),
+                    ("mime_type", string(mime.clone())),
+                    ("size", long(*size)),
+                    ("dc_id", int(0)),
+                    ("attributes", vec(tl_attrs)),
+                ]);
+                Some(obj("messageMediaDocument", vec![("document", object(doc))]))
+            }
+            secret::SecretMedia::Unsupported => None,
+        }
+    }
+
+    fn register_secret_media_file(&mut self, fid: i64, access_hash: i64, cipher_size: i64, media: &secret::SecretMedia) -> bool {
+        let (size, key, iv, path, kind) = match media {
+            secret::SecretMedia::Photo { size, key, iv, .. } => {
+                (size.clone(), key, iv, self.file_path_for(fid, ".jpg"), 0)
+            }
+            secret::SecretMedia::Document { mime, size, key, iv, attrs, .. } => {
+                let name = attrs.iter().find_map(|a| match a {
+                    secret::SecretMediaAttr::FileName(n) => Some(n.clone()),
+                    _ => None,
+                }).unwrap_or_default();
+                let ext = ext_for_mime(mime, &name);
+                (size.clone(), key, iv, self.file_path_for(fid, &ext), 1)
+            }
+            secret::SecretMedia::Unsupported => return false,
+        };
+        if key.len() < 32 || iv.len() < 32 { return false; }
+        let mut k = [0u8; 32];
+        let mut v = [0u8; 32];
+        k.copy_from_slice(&key[..32]);
+        v.copy_from_slice(&iv[..32]);
+        let location = obj("inputEncryptedFileLocation", vec![
+            ("id", long(fid)),
+            ("access_hash", long(access_hash)),
+        ]);
+        self.files.insert(fid, FileLoc {
+            location,
+            size,
+            path,
+            kind,
+            decrypt: Some(SecretFileCrypto { key: k, iv: v, cipher_size }),
+        });
+        self.save_secret_files();
+        true
+    }
+
+    fn upload_encrypted_file(&mut self, ciphertext: &[u8], key_fp: i32) -> Result<TlObject, RpcError> {
+        if ciphertext.is_empty() { return Err(RpcError::new(400, "加密文件为空")); }
+        if ciphertext.len() > 2 * 1024 * 1024 * 1024 {
+            return Err(RpcError::new(400, "文件过大"));
+        }
+        let part_size = 512 * 1024usize;
+        let parts = (ciphertext.len() + part_size - 1) / part_size;
+        let mut file_id = random_i64().abs();
+        if file_id == 0 { file_id = 1; }
+        let big = ciphertext.len() >= 10 * 1024 * 1024;
+        for (idx, chunk) in ciphertext.chunks(part_size).enumerate() {
+            let call = if big {
+                obj("upload.saveBigFilePart", vec![
+                    ("file_id", long(file_id)),
+                    ("file_part", int(idx as i32)),
+                    ("file_total_parts", int(parts as i32)),
+                    ("bytes", bytes(chunk.to_vec())),
+                ])
+            } else {
+                obj("upload.saveFilePart", vec![
+                    ("file_id", long(file_id)),
+                    ("file_part", int(idx as i32)),
+                    ("bytes", bytes(chunk.to_vec())),
+                ])
+            };
+            let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
+            c.call_typed(&call, "Bool")?;
+        }
+        if big {
+            Ok(obj("inputEncryptedFileBigUploaded", vec![
+                ("id", long(file_id)),
+                ("parts", int(parts as i32)),
+                ("key_fingerprint", int(key_fp)),
+            ]))
+        } else {
+            let digest = secret::md5(ciphertext);
+            let mut md5_hex = String::with_capacity(32);
+            for b in digest { md5_hex.push_str(&format!("{b:02x}")); }
+            Ok(obj("inputEncryptedFileUploaded", vec![
+                ("id", long(file_id)),
+                ("parts", int(parts as i32)),
+                ("md5_checksum", string(md5_hex)),
+                ("key_fingerprint", int(key_fp)),
+            ]))
+        }
+    }
+
+    fn send_secret_media(&mut self, sid: i32, content: &Json) -> Result<Json, RpcError> {
+        let ctype = content.text_of("@type");
+        let (caption, _) = Self::caption_of(content);
+        let Some(st) = self.secret_chats.get(&sid).cloned() else {
+            return Err(RpcError::new(400, "私密聊天尚未建立，等待对方确认"));
+        };
+        let (media, local_path, input_file) = match ctype.as_str() {
+            "inputMessagePhoto" => {
+                let photo = content.get("photo").ok_or_else(|| RpcError::new(400, "缺少图片"))?;
+                let file_obj = photo.get("photo").unwrap_or(photo);
+                let path = Self::local_input_path(file_obj);
+                if path.is_empty() { return Err(RpcError::new(400, "缺少本地图片路径")); }
+                let data = fs::read(&path).map_err(|e| RpcError::new(400, format!("读取本地文件失败：{e}")))?;
+                if data.is_empty() { return Err(RpcError::new(400, "文件为空")); }
+                let (key, iv, cipher) = secret::file_encrypt(&data);
+                let fp = secret::file_key_fingerprint(&key, &iv);
+                let input_file = self.upload_encrypted_file(&cipher, fp)?;
+                let w = photo.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let h = photo.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let media = secret::SecretMedia::Photo {
+                    w, h, size: data.len() as i64,
+                    key: key.to_vec(), iv: iv.to_vec(), caption: caption.clone(),
+                };
+                (media, path, input_file)
+            }
+            "inputMessageVideo" | "inputMessageVoiceNote" | "inputMessageAudio" | "inputMessageDocument" => {
+                let inner_key = match ctype.as_str() {
+                    "inputMessageVideo" => "video",
+                    "inputMessageVoiceNote" => "voice_note",
+                    "inputMessageAudio" => "audio",
+                    _ => "document",
+                };
+                let inner = content.get(inner_key).ok_or_else(|| RpcError::new(400, "缺少媒体对象"))?;
+                let file_obj = match ctype.as_str() {
+                    "inputMessageVideo" => inner.get("video"),
+                    "inputMessageVoiceNote" => inner.get("voice_note"),
+                    "inputMessageAudio" => inner.get("audio"),
+                    _ => inner.get("document"),
+                }.unwrap_or(inner);
+                let path = Self::local_input_path(file_obj);
+                if path.is_empty() { return Err(RpcError::new(400, "缺少本地文件路径")); }
+                let data = fs::read(&path).map_err(|e| RpcError::new(400, format!("读取本地文件失败：{e}")))?;
+                if data.is_empty() { return Err(RpcError::new(400, "文件为空")); }
+                let pb = PathBuf::from(&path);
+                let fname = pb.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file.bin".into());
+                let mime = match ctype.as_str() {
+                    "inputMessageVideo" => "video/mp4".to_string(),
+                    "inputMessageVoiceNote" => "audio/ogg".to_string(),
+                    "inputMessageAudio" => "audio/mpeg".to_string(),
+                    _ => "application/octet-stream".to_string(),
+                };
+                let mut attrs = vec![secret::SecretMediaAttr::FileName(fname)];
+                match ctype.as_str() {
+                    "inputMessageVideo" => {
+                        let dur = inner.get("duration").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let w = inner.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let h = inner.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        attrs.push(secret::SecretMediaAttr::Video { duration: dur, w, h });
+                    }
+                    "inputMessageVoiceNote" => {
+                        let dur = inner.get("duration").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                        attrs.push(secret::SecretMediaAttr::Audio { voice: true, duration: dur, title: String::new(), performer: String::new() });
+                    }
+                    "inputMessageAudio" => {
+                        let dur = inner.get("duration").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                        let title = inner.text_of("title");
+                        let performer = inner.text_of("performer");
+                        attrs.push(secret::SecretMediaAttr::Audio { voice: false, duration: dur, title, performer });
+                    }
+                    _ => {}
+                }
+                let (key, iv, cipher) = secret::file_encrypt(&data);
+                let fp = secret::file_key_fingerprint(&key, &iv);
+                let input_file = self.upload_encrypted_file(&cipher, fp)?;
+                let media = secret::SecretMedia::Document {
+                    mime, size: data.len() as i64,
+                    key: key.to_vec(), iv: iv.to_vec(), attrs, caption: caption.clone(),
+                };
+                (media, path, input_file)
+            }
+            _ => return Err(RpcError::new(400, "私密聊天暂不支持该消息类型")),
+        };
+        let in_wire = st.wire_in_seq_no();
+        let out_wire = st.wire_out_seq_no();
+        let rid = random_i64();
+        let plain = secret::serialize_layer_media(in_wire, out_wire, rid, st.ttl, &caption, &media);
+        let blob = secret::encrypt_message(&st.auth_key, &plain, st.admin)
+            .map_err(|e| RpcError::new(500, format!("加密消息失败：{e}")))?;
+        let file_id = input_file.get_i64("id");
+        let call = obj("messages.sendEncryptedFile", vec![
+            ("peer", object(Self::input_encrypted_chat(sid, st.access_hash))),
+            ("random_id", long(rid)),
+            ("data", bytes(blob.clone())),
+            ("file", object(input_file)),
+        ]);
+        let res = self.call(call)?;
+        let date = res.get_i32("date");
+        let date = if date > 0 { date } else { now_secs() };
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.out_seq_no += 1;
+            cur.ttr -= 1;
+        }
+        self.secret_sent.entry(sid).or_default().push_back((out_wire, blob));
+        if let Some(q) = self.secret_sent.get_mut(&sid) {
+            while q.len() > 128 { q.pop_front(); }
+        }
+        let media_tl = Self::secret_media_to_tl(file_id, 0, &media)
+            .ok_or_else(|| RpcError::new(500, "无法构造私密媒体消息"))?;
+        Ok(self.append_secret_media(sid, true, &media_tl, &caption, Some(&local_path), date))
+    }
+
     fn send_secret_text(&mut self, sid: i32, content: &Json) -> Result<Json, RpcError> {
         let ctype = content.text_of("@type");
         if ctype != "inputMessageText" {
-            return Err(RpcError::new(400, "私密聊天暂仅支持文本消息"));
+            return self.send_secret_media(sid, content);
         }
         let text = content.get("text").map(|x| x.text_of("text")).unwrap_or_default();
         if text.as_bytes().len() > 512 * 1024 {
@@ -1754,6 +2133,7 @@ impl NativeAccount {
         let sid = em.get_i32("chat_id");
         let date = em.get_i32("date");
         let data = em.get_bytes("bytes");
+        let enc_file = em.get_obj("file").cloned();
         let Some(st) = self.secret_chats.get(&sid).cloned() else { return };
         let Ok(plain) = secret::decrypt_message(&st.auth_key, &data, st.admin) else { return };
         let Ok(parsed) = secret::parse_secret_plaintext(&plain) else { return };
@@ -1823,10 +2203,41 @@ impl NativeAccount {
                 SecretAction::Noop => {}
             }
         }
-        if let Some(text) = parsed.text {
-            let _ = self.append_secret_message(sid, false, &text, if date > 0 { date } else { now_secs() });
-        } else {
-            self.save_secret_chats();
+        let msg_date = if date > 0 { date } else { now_secs() };
+        let mut caption = parsed.text.clone().unwrap_or_default();
+        if caption.is_empty() {
+            if let Some(media) = &parsed.media {
+                match media {
+                    secret::SecretMedia::Photo { caption: c, .. } | secret::SecretMedia::Document { caption: c, .. } => {
+                        caption = c.clone();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut handled_media = false;
+        if let Some(media) = &parsed.media {
+            if !matches!(media, secret::SecretMedia::Unsupported) {
+                if let Some(ef) = enc_file.as_ref().filter(|f| ctor_is(f, "encryptedFile")) {
+                    let fid = ef.get_i64("id");
+                    let access_hash = ef.get_i64("access_hash");
+                    let cipher_size = ef.get_i64("size");
+                    if fid > 0 && self.register_secret_media_file(fid, access_hash, cipher_size, media) {
+                        if let Some(media_tl) = Self::secret_media_to_tl(fid, access_hash, media) {
+                            let _ = self.append_secret_media(sid, false, &media_tl, &caption, None, msg_date);
+                            handled_media = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !handled_media {
+            if let Some(text) = parsed.text {
+                let text = if text.is_empty() && parsed.media.is_some() { "【加密媒体消息】".to_string() } else { text };
+                let _ = self.append_secret_message(sid, false, &text, msg_date);
+            } else {
+                self.save_secret_chats();
+            }
         }
     }
 
@@ -3468,7 +3879,7 @@ impl NativeAccount {
                             ("thumb_size", string("")),
                         ]);
                         let path = self.file_path_for(id, ".jpg");
-                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size, path, kind: 0 });
+                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size, path, kind: 0, decrypt: None });
                     }
                 }
             }
@@ -3488,7 +3899,7 @@ impl NativeAccount {
                         ]);
                         let dsize = doc.get_i64("size");
                         let path = self.file_path_for(id, &ext);
-                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size: dsize, path, kind: 1 });
+                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size: dsize, path, kind: 1, decrypt: None });
                     }
                 }
             }
@@ -3533,6 +3944,40 @@ impl NativeAccount {
         Ok(())
     }
 
+    fn download_secret_file(&mut self, fid: i64, info: &FileLoc, crypto: &SecretFileCrypto) -> Result<Json, RpcError> {
+        let mut cipher = Vec::new();
+        if crypto.cipher_size > 0 {
+            let mut off = 0i64;
+            while off < crypto.cipher_size {
+                let want = (crypto.cipher_size - off).min(512 * 1024);
+                let chunk = self.fetch_file_range(info, off, want)?;
+                if chunk.is_empty() { break; }
+                off += chunk.len() as i64;
+                cipher.extend_from_slice(&chunk);
+                if (chunk.len() as i64) < want { break; }
+            }
+        } else {
+            let mut off = 0i64;
+            loop {
+                let chunk = self.fetch_file_range(info, off, 512 * 1024)?;
+                if chunk.is_empty() { break; }
+                off += chunk.len() as i64;
+                cipher.extend_from_slice(&chunk);
+                if chunk.len() < 512 * 1024 { break; }
+            }
+        }
+        let plain_size = if info.size > 0 { info.size as usize } else { cipher.len() };
+        let data = secret::file_decrypt(&cipher, &crypto.key, &crypto.iv, plain_size)
+            .map_err(|e| RpcError::new(400, format!("解密私密文件失败：{e}")))?;
+        if let Some(parent) = info.path.parent() { let _ = fs::create_dir_all(parent); }
+        fs::write(&info.path, &data).map_err(|e| RpcError::new(-1, format!("写入本地文件失败：{e}")))?;
+        let mut done = info.clone();
+        if done.size <= 0 { done.size = data.len() as i64; }
+        if let Some(f) = self.files.get_mut(&fid) { if f.size <= 0 { f.size = data.len() as i64; } }
+        self.stream_downloads.retain(|t| t.fid != fid);
+        Ok(Self::file_state_json(fid, &done, true))
+    }
+
     fn download_file(&mut self, req: &Json) -> Result<Json, RpcError> {
         let fid = j_i64(req, "file_id");
         if !self.files.contains_key(&fid) {
@@ -3541,6 +3986,9 @@ impl NativeAccount {
         let Some(info) = self.files.get(&fid).cloned() else {
             return Err(RpcError::new(404, "文件位置尚未缓存，请重新加载消息"));
         };
+        if let Some(crypto) = info.decrypt.clone() {
+            return self.download_secret_file(fid, &info, &crypto);
+        }
         let synchronous = req.get("synchronous").and_then(|v| v.as_bool()).unwrap_or(true);
         let offset = req.get("offset").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
         let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -4150,7 +4598,7 @@ impl NativeAccount {
             ("thumb_size", string("")),
         ]);
         let path = self.file_path_for(fid, ".jpg");
-        self.files.insert(fid, FileLoc { location: loc, size, path, kind: 0 });
+        self.files.insert(fid, FileLoc { location: loc, size, path, kind: 0, decrypt: None });
         Some(fid)
     }
 
