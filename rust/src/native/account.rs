@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json::{parse_json, Json};
 use crate::mtproto::proxy::ProxyConfig;
+use crate::mtproto::secret::{self, DhContext, SecretAction};
 use crate::mtproto::rpc::{
     input_channel, input_peer_channel, input_peer_chat, input_peer_empty, input_peer_user, input_user, input_user_self,
     ClientIdentity, MtClient, RpcError, SavedAuth,
@@ -79,6 +80,46 @@ pub struct NativeAccount {
     pub proxies: Vec<LocalProxyEntry>,
     pub next_proxy_id: i32,
     pub proxy: Option<ProxyConfig>,
+    pub secret_chats: HashMap<i32, SecretChatState>,
+    pub pending_secrets: HashMap<i32, PendingSecret>,
+    pub secret_history: HashMap<i32, Vec<Json>>,
+    pub secret_sent: HashMap<i32, VecDeque<(i32, Vec<u8>)>>,
+    pub dh_config: Option<(u32, Vec<u8>, i32)>,
+}
+
+#[derive(Clone)]
+pub struct SecretChatState {
+    pub id: i32,
+    pub access_hash: i64,
+    pub user_id: i64,
+    pub title: String,
+    pub auth_key: [u8; 256],
+    pub admin: bool,
+    pub in_seq_no: i32,
+    pub out_seq_no: i32,
+    pub layer: i32,
+    pub ttl: i32,
+    pub ttr: i32,
+    pub updated_at: i64,
+    pub next_msg_id: i32,
+}
+
+impl SecretChatState {
+    fn wire_in_seq_no(&self) -> i32 {
+        self.in_seq_no * 2 + if self.admin { 0 } else { 1 }
+    }
+    fn wire_out_seq_no(&self) -> i32 {
+        self.out_seq_no * 2 + if self.admin { 1 } else { 0 }
+    }
+}
+
+#[derive(Clone)]
+pub struct PendingSecret {
+    pub id: i32,
+    pub access_hash: i64,
+    pub user_id: i64,
+    pub title: String,
+    pub ctx: DhContext,
 }
 
 #[derive(Clone)]
@@ -156,6 +197,11 @@ impl NativeAccount {
             proxies: Vec::new(),
             next_proxy_id: 1,
             proxy: None,
+            secret_chats: HashMap::new(),
+            pending_secrets: HashMap::new(),
+            secret_history: HashMap::new(),
+            secret_sent: HashMap::new(),
+            dh_config: None,
         }
     }
 
@@ -225,6 +271,7 @@ impl NativeAccount {
                             if let Some(TlValue::Object(u)) = items.first() {
                                 self.me_id = u.get_i64("id");
                                 self.pending_me = Some(u.clone());
+                                self.load_secret_chats();
                                 self.emit_auth("authorizationStateReady");
                                 return;
                             }
@@ -460,6 +507,12 @@ impl NativeAccount {
                 };
                 self.emit_speech_result(chat_id, msg_id, result);
             }
+            "updateEncryption" => {
+                if let Some(chat) = u.get_obj("chat") { self.handle_encryption_update(chat); }
+            }
+            "updateNewEncryptedMessage" => {
+                if let Some(msg) = u.get_obj("message") { self.handle_new_encrypted_message(msg); }
+            }
             "updateChannelTooLong" | "updateNewChannel" => {}
             "updateChannel" => {
                 if let Some(ch) = u.get_obj("channel") {
@@ -570,6 +623,7 @@ impl NativeAccount {
         let photo = match rec.kind {
             2 => photo_profile_td(rec.raw.get_obj("photo")),
             1 => photo_profile_td(rec.raw.get_obj("photo")),
+            3 => photo_profile_td(rec.raw.get_obj("photo")),
             _ => Json::Null,
         };
         let typ = match rec.kind {
@@ -581,6 +635,11 @@ impl NativeAccount {
             1 => Json::obj(vec![
                 ("@type", "chatTypeBasicGroup".into()),
                 ("basic_group_id", rec.inner_id.into()),
+            ]),
+            3 => Json::obj(vec![
+                ("@type", "chatTypeSecret".into()),
+                ("secret_chat_id", rec.inner_id.into()),
+                ("user_id", rec.raw.get_i64("id").into()),
             ]),
             _ => Json::obj(vec![
                 ("@type", "chatTypePrivate".into()),
@@ -654,6 +713,9 @@ impl NativeAccount {
             return Some(input_peer_user(rec.id, rec.access_hash));
         }
         let rec = self.chats.get(&chat_id)?;
+        if rec.kind == 3 {
+            return None;
+        }
         if rec.kind == 2 {
             Some(input_peer_channel(rec.inner_id, rec.access_hash))
         } else {
@@ -766,7 +828,7 @@ impl NativeAccount {
             "removeContacts" => self.remove_contacts(req),
             "addChatToList" => self.add_chat_to_list(req),
             "createNewSupergroupChat" => self.create_new_supergroup(req),
-            "createNewSecretChat" => Err(RpcError::new(404, "当前自研协议层尚未实现私密聊天")),
+            "createNewSecretChat" => self.create_new_secret_chat(req),
             "getUserPrivacySettingRules" => self.get_privacy_rules(req),
             "setUserPrivacySettingRules" => self.set_privacy_rules(req),
             "searchMessages" => self.search_messages(req),
@@ -926,6 +988,7 @@ impl NativeAccount {
             self.pending_me = Some(user.clone());
         }
         self.save_session();
+        self.load_secret_chats();
         self.emit_conn("connectionStateReady");
         self.emit_auth("authorizationStateReady");
         Ok(())
@@ -1201,11 +1264,566 @@ impl NativeAccount {
                 }
             }
         }
+        let secret_recs: Vec<ChatRec> = self.chats.values().filter(|c| c.kind == 3).cloned().collect();
+        for rec in secret_recs {
+            if !changed.iter().any(|c| c.id == rec.id) {
+                changed.push(rec);
+            }
+        }
         for rec in changed {
             self.send_chat_update(&rec);
         }
         self.handle_common_result(&res);
         Ok(empty_ok())
+    }
+
+    fn secret_id_from_chat_id(chat_id: i64) -> Option<i32> {
+        if chat_id < -2_000_000_000_000i64 {
+            Some((-2_000_000_000_000i64 - chat_id) as i32)
+        } else {
+            None
+        }
+    }
+
+    fn secret_chat_id(sid: i32) -> i64 {
+        -2_000_000_000_000i64 - sid as i64
+    }
+
+    fn secret_state_path(&self) -> PathBuf {
+        self.account_dir.join("secret_chats.bin")
+    }
+
+    fn save_secret_chats(&self) {
+        let path = self.secret_state_path();
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"NGSEC1\0\0");
+        let mut list: Vec<&SecretChatState> = self.secret_chats.values().collect();
+        list.sort_by_key(|s| s.id);
+        buf.extend_from_slice(&(list.len() as u32).to_le_bytes());
+        for st in list {
+            buf.extend_from_slice(&st.id.to_le_bytes());
+            buf.extend_from_slice(&st.access_hash.to_le_bytes());
+            buf.extend_from_slice(&st.user_id.to_le_bytes());
+            buf.extend_from_slice(&st.auth_key);
+            buf.push(if st.admin { 1 } else { 0 });
+            buf.extend_from_slice(&st.in_seq_no.to_le_bytes());
+            buf.extend_from_slice(&st.out_seq_no.to_le_bytes());
+            buf.extend_from_slice(&st.layer.to_le_bytes());
+            buf.extend_from_slice(&st.ttl.to_le_bytes());
+            buf.extend_from_slice(&st.ttr.to_le_bytes());
+            buf.extend_from_slice(&st.updated_at.to_le_bytes());
+            buf.extend_from_slice(&st.next_msg_id.to_le_bytes());
+            let title = st.title.as_bytes();
+            buf.extend_from_slice(&(title.len() as u32).to_le_bytes());
+            buf.extend_from_slice(title);
+        }
+        let tmp = self.account_dir.join("secret_chats.bin.tmp");
+        if fs::write(&tmp, &buf).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+
+    fn secret_history_path(&self) -> PathBuf {
+        self.account_dir.join("secret_history.json")
+    }
+
+    fn save_secret_history(&self) {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        for (sid, list) in &self.secret_history {
+            fields.push((sid.to_string(), Json::Arr(list.clone())));
+        }
+        let data = Json::obj_owned(fields).to_json_string();
+        let tmp = self.account_dir.join("secret_history.json.tmp");
+        if fs::write(&tmp, data).is_ok() {
+            let _ = fs::rename(&tmp, self.secret_history_path());
+        }
+    }
+
+    fn load_secret_history(&mut self) {
+        let Ok(text) = fs::read_to_string(self.secret_history_path()) else { return };
+        let Ok(val) = parse_json(&text) else { return };
+        let Some(entries) = val.as_obj() else { return };
+        for (key, value) in entries {
+            let Ok(sid) = key.parse::<i32>() else { continue };
+            if !self.secret_chats.contains_key(&sid) { continue; }
+            let Some(list) = value.as_arr() else { continue };
+            self.secret_history.insert(sid, list.to_vec());
+            let cid = Self::secret_chat_id(sid);
+            if let Some(rec) = self.chats.get_mut(&cid) {
+                if let Some(last) = list.last() {
+                    rec.last_message = Some(last.clone());
+                    rec.last_date = last.get("date").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    rec.last_message_id = last.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    if rec.order == 0 { rec.order = rec.last_date as i64; }
+                }
+            }
+        }
+    }
+
+    fn load_secret_chats(&mut self) {
+        if !self.secret_chats.is_empty() { return; }
+        let Ok(data) = fs::read(self.secret_state_path()) else { return };
+        if data.len() < 8 || &data[..8] != b"NGSEC1\0\0" { return; }
+        let mut pos = 8usize;
+        let read_u32 = |data: &[u8], pos: &mut usize| -> Option<u32> {
+            let b = data.get(*pos..*pos + 4)?;
+            *pos += 4;
+            Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let read_i32 = |data: &[u8], pos: &mut usize| -> Option<i32> { read_u32(data, pos).map(|v| v as i32) };
+        let read_i64 = |data: &[u8], pos: &mut usize| -> Option<i64> {
+            let b = data.get(*pos..*pos + 8)?;
+            *pos += 8;
+            let mut a = [0u8; 8];
+            a.copy_from_slice(b);
+            Some(i64::from_le_bytes(a))
+        };
+        let Some(count) = read_u32(&data, &mut pos) else { return };
+        if count > 100000 { return; }
+        let mut loaded = Vec::new();
+        for _ in 0..count {
+            let Some(id) = read_i32(&data, &mut pos) else { return };
+            let Some(access_hash) = read_i64(&data, &mut pos) else { return };
+            let Some(user_id) = read_i64(&data, &mut pos) else { return };
+            let Some(key_slice) = data.get(pos..pos + 256) else { return };
+            pos += 256;
+            let mut auth_key = [0u8; 256];
+            auth_key.copy_from_slice(key_slice);
+            let Some(&admin_b) = data.get(pos) else { return };
+            pos += 1;
+            let (Some(in_seq_no), Some(out_seq_no), Some(layer), Some(ttl), Some(ttr), Some(updated_at), Some(next_msg_id)) = (
+                read_i32(&data, &mut pos), read_i32(&data, &mut pos), read_i32(&data, &mut pos),
+                read_i32(&data, &mut pos), read_i32(&data, &mut pos), read_i64(&data, &mut pos),
+                read_i32(&data, &mut pos),
+            ) else { return };
+            let Some(title_len) = read_u32(&data, &mut pos) else { return };
+            let Some(title_slice) = data.get(pos..pos + title_len as usize) else { return };
+            pos += title_len as usize;
+            let title = String::from_utf8_lossy(title_slice).to_string();
+            loaded.push(SecretChatState {
+                id,
+                access_hash,
+                user_id,
+                title,
+                auth_key,
+                admin: admin_b != 0,
+                in_seq_no,
+                out_seq_no,
+                layer,
+                ttl,
+                ttr,
+                updated_at,
+                next_msg_id,
+            });
+        }
+        for st in loaded {
+            let rec = self.make_secret_chat_rec(st.id, st.access_hash, st.user_id, &st.title, st.updated_at, None);
+            self.chats.insert(rec.id, rec);
+            self.secret_chats.insert(st.id, st);
+        }
+        self.load_secret_history();
+    }
+
+    fn make_secret_chat_rec(&self, sid: i32, access_hash: i64, user_id: i64, title: &str, order: i64, last_message: Option<Json>) -> ChatRec {
+        let title = if title.trim().is_empty() { "私密聊天".to_string() } else { title.trim().to_string() };
+        let raw = self.users.get(&user_id).map(|u| u.raw.clone()).unwrap_or_else(|| {
+            obj("user", vec![
+                ("id", long(user_id)),
+                ("access_hash", long(0)),
+                ("first_name", string(title.clone())),
+            ])
+        });
+        let last_date = last_message.as_ref().and_then(|m| m.get("date")).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let last_id = last_message.as_ref().and_then(|m| m.get("id")).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        ChatRec {
+            id: Self::secret_chat_id(sid),
+            kind: 3,
+            inner_id: sid as i64,
+            access_hash,
+            title,
+            raw,
+            pinned: false,
+            unread: 0,
+            marked_unread: false,
+            archived: false,
+            order,
+            last_message,
+            last_date,
+            last_message_id: last_id,
+            is_channel: false,
+            muted_until: 0,
+        }
+    }
+
+    fn ensure_dh_config(&mut self) -> Result<(u32, Vec<u8>, i32), RpcError> {
+        let cached = self.dh_config.clone();
+        let version = cached.as_ref().map(|c| c.2).unwrap_or(0);
+        let call = obj("messages.getDhConfig", vec![
+            ("version", int(version)),
+            ("random_length", int(0)),
+        ]);
+        let res = self.call(call)?;
+        match schema().ctor_name(res.ctor).unwrap_or("") {
+            "messages.dhConfig" => {
+                let g = res.get_i32("g").max(2) as u32;
+                let p = res.get_bytes("p");
+                let v = res.get_i32("version");
+                if p.is_empty() { return Err(RpcError::new(500, "服务器返回的 DH 参数为空")); }
+                self.dh_config = Some((g, p.clone(), v));
+                Ok((g, p, v))
+            }
+            "messages.dhConfigNotModified" => cached.ok_or_else(|| RpcError::new(500, "DH 参数未返回")),
+            _ => Err(RpcError::new(500, "获取 DH 参数失败")),
+        }
+    }
+
+    fn user_title_for(&mut self, user_id: i64) -> String {
+        if let Some(u) = self.users.get(&user_id) {
+            let name = format!("{} {}", u.raw.get_str("first_name"), u.raw.get_str("last_name")).trim().to_string();
+            if !name.is_empty() { return name; }
+            let username = u.raw.get_str("username");
+            if !username.is_empty() { return username; }
+        }
+        "私密聊天".to_string()
+    }
+
+    fn input_encrypted_chat(sid: i32, access_hash: i64) -> TlObject {
+        obj("inputEncryptedChat", vec![
+            ("chat_id", int(sid)),
+            ("access_hash", long(access_hash)),
+        ])
+    }
+
+    fn create_new_secret_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        if user_id <= 0 || user_id == self.me_id {
+            return Err(RpcError::new(400, "无法与该用户创建私密聊天"));
+        }
+        let access = match self.users.get(&user_id) {
+            Some(u) => u.access_hash,
+            None => {
+                let fetched = self.fetch_user(user_id, 0)?;
+                fetched.map(|u| u.get_i64("access_hash")).unwrap_or(0)
+            }
+        };
+        let (g, p, _v) = self.ensure_dh_config()?;
+        let ctx = DhContext::generate(g, &p).map_err(|e| RpcError::new(500, format!("生成 DH 密钥失败：{e}")))?;
+        let random_id = random_i64() as i32;
+        let call = obj("messages.requestEncryption", vec![
+            ("user_id", object(input_user(user_id, access))),
+            ("random_id", int(random_id)),
+            ("g_a", bytes(ctx.public_value.clone())),
+        ]);
+        let res = self.call(call)?;
+        let name = schema().ctor_name(res.ctor).unwrap_or("");
+        if name != "encryptedChatWaiting" {
+            return Err(RpcError::new(500, format!("创建私密聊天返回异常状态：{name}")));
+        }
+        let sid = res.get_i32("id");
+        let s_acc = res.get_i64("access_hash");
+        if sid <= 0 {
+            return Err(RpcError::new(500, "私密聊天标识无效"));
+        }
+        let title = self.user_title_for(user_id);
+        self.pending_secrets.insert(sid, PendingSecret {
+            id: sid,
+            access_hash: s_acc,
+            user_id,
+            title: title.clone(),
+            ctx,
+        });
+        let rec = self.make_secret_chat_rec(sid, s_acc, user_id, &title, now_secs() as i64, None);
+        self.chats.insert(rec.id, rec.clone());
+        self.send_chat_update(&rec);
+        Ok(self.chat_json(&rec))
+    }
+
+    fn notify_secret_layer(&mut self, sid: i32, access_hash: i64, auth_key: &[u8; 256], admin: bool) -> Result<(), RpcError> {
+        let rid = random_i64();
+        let plain = secret::serialize_layer8_service(rid, SecretAction::NotifyLayer(secret::DEFAULT_LAYER));
+        let blob = secret::encrypt_message(auth_key, &plain, admin).map_err(|e| RpcError::new(500, format!("加密会话层通知失败：{e}")))?;
+        let call = obj("messages.sendEncryptedService", vec![
+            ("peer", object(Self::input_encrypted_chat(sid, access_hash))),
+            ("random_id", long(rid)),
+            ("data", bytes(blob)),
+        ]);
+        let _ = self.call(call)?;
+        Ok(())
+    }
+
+    fn handle_encryption_update(&mut self, chat: &TlObject) {
+        let name = schema().ctor_name(chat.ctor).unwrap_or("");
+        match name {
+            "encryptedChatRequested" => {
+                let sid = chat.get_i32("id");
+                let access_hash = chat.get_i64("access_hash");
+                let admin_id = chat.get_i64("admin_id");
+                let g_a = chat.get_bytes("g_a");
+                let Ok((g, p, _v)) = self.ensure_dh_config() else { return };
+                let Ok(ctx) = DhContext::generate(g, &p) else { return };
+                let Ok(auth_key) = ctx.shared_with(&g_a) else { return };
+                let fp = secret::key_fingerprint(&auth_key);
+                let call = obj("messages.acceptEncryption", vec![
+                    ("peer", object(Self::input_encrypted_chat(sid, access_hash))),
+                    ("g_b", bytes(ctx.public_value.clone())),
+                    ("key_fingerprint", long(fp)),
+                ]);
+                if self.call(call).is_err() { return; }
+                let title = self.user_title_for(admin_id);
+                let st = SecretChatState {
+                    id: sid,
+                    access_hash,
+                    user_id: admin_id,
+                    title: title.clone(),
+                    auth_key,
+                    admin: false,
+                    in_seq_no: 0,
+                    out_seq_no: 0,
+                    layer: secret::DEFAULT_LAYER,
+                    ttl: 0,
+                    ttr: 100,
+                    updated_at: now_secs() as i64,
+                    next_msg_id: 1,
+                };
+                self.secret_chats.insert(sid, st);
+                let rec = self.make_secret_chat_rec(sid, access_hash, admin_id, &title, now_secs() as i64, None);
+                self.chats.insert(rec.id, rec.clone());
+                self.save_secret_chats();
+                self.send_chat_update(&rec);
+                let _ = self.notify_secret_layer(sid, access_hash, &auth_key, false);
+            }
+            "encryptedChat" => {
+                let sid = chat.get_i32("id");
+                let Some(pending) = self.pending_secrets.remove(&sid) else { return };
+                let g_a_or_b = chat.get_bytes("g_a_or_b");
+                let Ok(auth_key) = pending.ctx.shared_with(&g_a_or_b) else { return };
+                let fp = secret::key_fingerprint(&auth_key);
+                if fp != chat.get_i64("key_fingerprint") {
+                    let _ = self.call(obj("messages.discardEncryption", vec![
+                        ("chat_id", int(sid)),
+                        ("delete_history", bool_val(false)),
+                    ]));
+                    return;
+                }
+                let access_hash = chat.get_i64("access_hash");
+                let st = SecretChatState {
+                    id: sid,
+                    access_hash,
+                    user_id: pending.user_id,
+                    title: pending.title.clone(),
+                    auth_key,
+                    admin: true,
+                    in_seq_no: 0,
+                    out_seq_no: 0,
+                    layer: secret::DEFAULT_LAYER,
+                    ttl: 0,
+                    ttr: 100,
+                    updated_at: now_secs() as i64,
+                    next_msg_id: 1,
+                };
+                self.secret_chats.insert(sid, st);
+                let rec = self.make_secret_chat_rec(sid, access_hash, pending.user_id, &pending.title, now_secs() as i64, None);
+                self.chats.insert(rec.id, rec.clone());
+                self.save_secret_chats();
+                self.send_chat_update(&rec);
+                let _ = self.notify_secret_layer(sid, access_hash, &auth_key, true);
+            }
+            "encryptedChatDiscarded" => {
+                let sid = chat.get_i32("id");
+                self.pending_secrets.remove(&sid);
+                if let Some(st) = self.secret_chats.remove(&sid) {
+                    self.chats.remove(&Self::secret_chat_id(st.id));
+                    self.secret_history.remove(&sid);
+                    self.secret_sent.remove(&sid);
+                    self.save_secret_chats();
+                    self.save_secret_history();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn append_secret_message(&mut self, sid: i32, out: bool, text: &str, date: i32) -> Json {
+        let Some(st) = self.secret_chats.get_mut(&sid) else { return Json::Null };
+        let msg_id = st.next_msg_id.max(1);
+        st.next_msg_id = msg_id + 1;
+        st.updated_at = now_secs() as i64;
+        let user_id = st.user_id;
+        let cid = Self::secret_chat_id(sid);
+        let sender = if out { self.me_id } else { user_id };
+        let m = obj("message", vec![
+            ("id", int(msg_id)),
+            ("peer_id", object(obj("peerUser", vec![("user_id", long(user_id))]))),
+            ("from_id", object(obj("peerUser", vec![("user_id", long(sender))]))),
+            ("date", int(date)),
+            ("message", string(text.to_string())),
+            ("out", bool_val(out)),
+        ]);
+        let mut jm = message_to_td(&m, self.me_id);
+        jm.set("chat_id", cid.into());
+        self.secret_history.entry(sid).or_default().push(jm.clone());
+        if self.secret_history.get(&sid).map(|h| h.len()).unwrap_or(0) > 5000 {
+            if let Some(h) = self.secret_history.get_mut(&sid) {
+                let drop = h.len() - 5000;
+                h.drain(..drop);
+            }
+        }
+        self.save_secret_history();
+        if let Some(rec) = self.chats.get_mut(&cid) {
+            rec.last_message = Some(jm.clone());
+            rec.last_date = date;
+            rec.last_message_id = msg_id;
+            rec.order = date as i64;
+        }
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateNewMessage".into()),
+            ("message", jm.clone()),
+        ]));
+        self.save_secret_chats();
+        jm
+    }
+
+    fn send_secret_text(&mut self, sid: i32, content: &Json) -> Result<Json, RpcError> {
+        let ctype = content.text_of("@type");
+        if ctype != "inputMessageText" {
+            return Err(RpcError::new(400, "私密聊天暂仅支持文本消息"));
+        }
+        let text = content.get("text").map(|x| x.text_of("text")).unwrap_or_default();
+        if text.as_bytes().len() > 512 * 1024 {
+            return Err(RpcError::new(400, "消息内容过长"));
+        }
+        let Some(st) = self.secret_chats.get(&sid).cloned() else {
+            return Err(RpcError::new(400, "私密聊天尚未建立，等待对方确认"));
+        };
+        let in_wire = st.wire_in_seq_no();
+        let out_wire = st.wire_out_seq_no();
+        let rid = random_i64();
+        let plain = secret::serialize_layer_text(in_wire, out_wire, rid, st.ttl, &text);
+        let blob = secret::encrypt_message(&st.auth_key, &plain, st.admin)
+            .map_err(|e| RpcError::new(500, format!("加密消息失败：{e}")))?;
+        let call = obj("messages.sendEncrypted", vec![
+            ("peer", object(Self::input_encrypted_chat(sid, st.access_hash))),
+            ("random_id", long(rid)),
+            ("data", bytes(blob.clone())),
+        ]);
+        let res = self.call(call)?;
+        let date = res.get_i32("date");
+        let date = if date > 0 { date } else { now_secs() };
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.out_seq_no += 1;
+            cur.ttr -= 1;
+        }
+        self.secret_sent.entry(sid).or_default().push_back((out_wire, blob));
+        if let Some(q) = self.secret_sent.get_mut(&sid) {
+            while q.len() > 128 { q.pop_front(); }
+        }
+        Ok(self.append_secret_message(sid, true, &text, date))
+    }
+
+    fn send_secret_service(&mut self, sid: i32, action: SecretAction) -> Result<(), RpcError> {
+        let Some(st) = self.secret_chats.get(&sid).cloned() else { return Ok(()) };
+        let in_wire = st.wire_in_seq_no();
+        let out_wire = st.wire_out_seq_no();
+        let rid = random_i64();
+        let plain = secret::serialize_layer_service(in_wire, out_wire, rid, action);
+        let blob = secret::encrypt_message(&st.auth_key, &plain, st.admin)
+            .map_err(|e| RpcError::new(500, format!("加密服务消息失败：{e}")))?;
+        let call = obj("messages.sendEncryptedService", vec![
+            ("peer", object(Self::input_encrypted_chat(sid, st.access_hash))),
+            ("random_id", long(rid)),
+            ("data", bytes(blob.clone())),
+        ]);
+        let _ = self.call(call)?;
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.out_seq_no += 1;
+            cur.ttr -= 1;
+        }
+        self.secret_sent.entry(sid).or_default().push_back((out_wire, blob));
+        if let Some(q) = self.secret_sent.get_mut(&sid) {
+            while q.len() > 128 { q.pop_front(); }
+        }
+        self.save_secret_chats();
+        Ok(())
+    }
+
+    fn handle_new_encrypted_message(&mut self, em: &TlObject) {
+        let sid = em.get_i32("chat_id");
+        let date = em.get_i32("date");
+        let data = em.get_bytes("bytes");
+        let Some(st) = self.secret_chats.get(&sid).cloned() else { return };
+        let Ok(plain) = secret::decrypt_message(&st.auth_key, &data, st.admin) else { return };
+        let Ok(parsed) = secret::parse_secret_plaintext(&plain) else { return };
+        let expected = st.wire_in_seq_no();
+        let mut resend: Option<(i32, i32)> = None;
+        if parsed.layer > 0 && parsed.out_seq_no > expected {
+            resend = Some((expected, parsed.out_seq_no - 2));
+        }
+        let mut updated = st.clone();
+        if parsed.layer > 0 {
+            updated.in_seq_no += 1;
+            if parsed.layer > updated.layer {
+                updated.layer = parsed.layer;
+            }
+        }
+        updated.ttr -= 1;
+        updated.updated_at = now_secs() as i64;
+        if let Some(SecretAction::SetTtl(ttl)) = &parsed.action {
+            updated.ttl = *ttl;
+        }
+        if let Some(SecretAction::NotifyLayer(layer)) = &parsed.action {
+            if *layer > 0 { updated.layer = *layer; }
+        }
+        self.secret_chats.insert(sid, updated);
+
+        if let Some((start, end)) = resend {
+            let blobs: Vec<Vec<u8>> = self.secret_sent.get(&sid).map(|q| {
+                q.iter().filter(|(seq, _)| *seq >= start && *seq <= end).map(|(_, b)| b.clone()).collect()
+            }).unwrap_or_default();
+            if !blobs.is_empty() {
+                for blob in blobs {
+                    let call = obj("messages.sendEncryptedService", vec![
+                        ("peer", object(Self::input_encrypted_chat(sid, st.access_hash))),
+                        ("random_id", long(random_i64())),
+                        ("data", bytes(blob)),
+                    ]);
+                    let _ = self.call(call);
+                }
+            }
+            let _ = self.send_secret_service(sid, SecretAction::Resend(start, end));
+        }
+        if let Some(action) = parsed.action.clone() {
+            match action {
+                SecretAction::Resend(start, end) => {
+                    let blobs: Vec<Vec<u8>> = self.secret_sent.get(&sid).map(|q| {
+                        q.iter().filter(|(seq, _)| *seq >= start && *seq <= end).map(|(_, b)| b.clone()).collect()
+                    }).unwrap_or_default();
+                    for blob in blobs {
+                        let call = obj("messages.sendEncrypted", vec![
+                            ("peer", object(Self::input_encrypted_chat(sid, st.access_hash))),
+                            ("random_id", long(random_i64())),
+                            ("data", bytes(blob)),
+                        ]);
+                        let _ = self.call(call);
+                    }
+                }
+                SecretAction::SetTtl(ttl) => {
+                    if let Some(cur) = self.secret_chats.get_mut(&sid) { cur.ttl = ttl; }
+                    self.save_secret_chats();
+                }
+                SecretAction::NotifyLayer(layer) => {
+                    if let Some(cur) = self.secret_chats.get_mut(&sid) {
+                        if layer > 0 { cur.layer = layer; }
+                    }
+                    self.save_secret_chats();
+                }
+                SecretAction::Noop => {}
+            }
+        }
+        if let Some(text) = parsed.text {
+            let _ = self.append_secret_message(sid, false, &text, if date > 0 { date } else { now_secs() });
+        } else {
+            self.save_secret_chats();
+        }
     }
 
     fn get_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
@@ -1314,6 +1932,23 @@ impl NativeAccount {
         let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 100) as i32;
         let from_msg = j_i64(req, "from_message_id") as i32;
         let offset = req.get("offset").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        if let Some(sid) = Self::secret_id_from_chat_id(chat_id) {
+            let hist = self.secret_history.get(&sid).cloned().unwrap_or_default();
+            let total = hist.len() as i32;
+            let mut filtered: Vec<Json> = hist.into_iter().filter(|m| {
+                let id = m.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                from_msg <= 0 || id < from_msg
+            }).collect();
+            let end = if offset < 0 { filtered.len().saturating_sub((-offset) as usize) } else { filtered.len() };
+            let start = end.saturating_sub(limit as usize);
+            let mut page: Vec<Json> = filtered.drain(start..end).collect();
+            page.reverse();
+            return Ok(Json::obj(vec![
+                ("@type", "messages".into()),
+                ("total_count", total.into()),
+                ("messages", Json::Arr(page)),
+            ]));
+        }
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
         let req_tl = obj("messages.getHistory", vec![
             ("peer", object(peer)),
@@ -1384,8 +2019,11 @@ fn tl_entities_from_td(list: Option<&[Json]>) -> Vec<TlValue> {
 impl NativeAccount {
     fn send_message(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
-        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
         let content = req.get("input_message_content").or_else(|| req.get("content")).ok_or_else(|| RpcError::new(400, "缺少消息内容"))?;
+        if let Some(sid) = Self::secret_id_from_chat_id(chat_id) {
+            return self.send_secret_text(sid, content);
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
         let ctype = content.text_of("@type");
         if ctype != "inputMessageText" {
             return self.send_media_from_content(chat_id, peer, content, req.get("reply_to"));
@@ -1470,6 +2108,9 @@ impl NativeAccount {
 
     fn view_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Ok(empty_ok());
+        }
         let max_id = req.get("message_ids").and_then(|v| v.as_arr()).and_then(|a| a.iter().filter_map(|x| x.as_i64()).max()).unwrap_or(0) as i32;
         if max_id <= 0 { return Ok(empty_ok()); }
         let req_tl = if chat_id < -1_000_000_000_000 {

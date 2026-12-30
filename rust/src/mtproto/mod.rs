@@ -4,6 +4,7 @@ pub mod auth;
 pub mod crypto;
 pub mod mtp;
 pub mod proxy;
+pub mod secret;
 pub mod rpc;
 pub mod schema;
 pub mod tl;
