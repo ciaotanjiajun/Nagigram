@@ -4,7 +4,7 @@
 
 use super::crypto::{
     aes_ige_decrypt, aes_ige_encrypt, factorize_pq, rsa_encrypt_hashed, sha1, sha1_many,
-    BigUint, RSA_FINGERPRINT_PROD, RSA_FINGERPRINT_TEST,
+    BigUint, RSA_FINGERPRINT_PROD, RSA_FINGERPRINT_PROD_OLD, RSA_FINGERPRINT_TEST,
 };
 use super::tl::{TlReader, TlWriter};
 
@@ -90,7 +90,13 @@ pub fn auth_step2(
     let fingerprint = fingerprints
         .iter()
         .copied()
-        .find(|fp| *fp == RSA_FINGERPRINT_PROD || *fp == RSA_FINGERPRINT_TEST)
+        .find(|fp| *fp == RSA_FINGERPRINT_PROD)
+        .or_else(|| {
+            fingerprints
+                .iter()
+                .copied()
+                .find(|fp| *fp == RSA_FINGERPRINT_PROD_OLD || *fp == RSA_FINGERPRINT_TEST)
+        })
         .ok_or_else(|| format!("没有匹配的服务器 RSA 公钥：{fingerprints:?}"))?;
 
     let p_bytes = BigUint::from_u64(p).to_be_bytes();

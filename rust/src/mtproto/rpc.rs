@@ -609,3 +609,36 @@ pub fn input_channel_from_chat(chat_id: i64, access_hash: i64) -> TlObject {
     )
 }
 
+
+#[cfg(test)]
+mod live_rpc_tests {
+    use super::*;
+    use crate::mtproto::schema::TlValue;
+
+    #[test]
+    #[ignore = "需要访问 Telegram 服务器的真实网络 RPC"]
+    fn live_help_nearest_dc() {
+        let identity = ClientIdentity {
+            device_model: "Nagigram Test".into(),
+            system_version: "Windows".into(),
+            app_version: "test".into(),
+            system_lang_code: "zh-hans".into(),
+            lang_pack: "android".into(),
+            lang_code: "zh".into(),
+        };
+        let (mut client, _saved) = MtClient::connect(2, 94575, identity, None, Duration::from_secs(15)).unwrap();
+        let req = obj("help.getNearestDc", vec![]);
+        let res = client.call(&req).unwrap();
+        println!("LIVE_RPC_OK ctor={:#x} fields={}", res.ctor, res.fields.len());
+        let req = obj("auth.sendCode", vec![
+            ("phone_number", crate::mtproto::schema::string("+100000000000000")),
+            ("api_id", crate::mtproto::schema::int(94575)),
+            ("api_hash", crate::mtproto::schema::string("a3406de8d171bb422bb6ddf3bbd800e2")),
+            ("settings", crate::mtproto::schema::object(obj("codeSettings", vec![]))),
+        ]);
+        match client.call(&req) {
+            Ok(o) => println!("SEND_CODE_OK ctor={:#x}", o.ctor),
+            Err(e) => println!("SEND_CODE_ERR code={} msg={}", e.code, e.message),
+        }
+    }
+}

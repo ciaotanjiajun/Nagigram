@@ -142,6 +142,8 @@ mod tests {
 struct AesCtr {
     aes: super::crypto::Aes256,
     counter: [u8; 16],
+    stream: [u8; 16],
+    pos: usize,
 }
 
 impl AesCtr {
@@ -153,27 +155,28 @@ impl AesCtr {
         Self {
             aes: super::crypto::Aes256::new(&k),
             counter: c,
+            stream: [0u8; 16],
+            pos: 16,
         }
     }
 
     fn apply(&mut self, data: &mut [u8]) {
-        let mut off = 0;
-        while off < data.len() {
-            let mut block = self.counter;
-            self.aes.encrypt_block(&mut block);
-            let n = (data.len() - off).min(16);
-            for i in 0..n {
-                data[off + i] ^= block[i];
-            }
-            off += n;
-            // 128 位大端计数器加一
-            for i in (0..16).rev() {
-                let (v, carry) = self.counter[i].overflowing_add(1);
-                self.counter[i] = v;
-                if !carry {
-                    break;
+        for b in data.iter_mut() {
+            if self.pos == 16 {
+                self.stream = self.counter;
+                self.aes.encrypt_block(&mut self.stream);
+                // 128 位大端计数器加一
+                for i in (0..16).rev() {
+                    let (v, carry) = self.counter[i].overflowing_add(1);
+                    self.counter[i] = v;
+                    if !carry {
+                        break;
+                    }
                 }
+                self.pos = 0;
             }
+            *b ^= self.stream[self.pos];
+            self.pos += 1;
         }
     }
 }
@@ -542,5 +545,26 @@ mod ctr_tests {
         assert_ne!(data, orig);
         b.apply(&mut data);
         assert_eq!(data, orig);
+    }
+
+    #[test]
+    fn aes_ctr_stream_survives_partial_chunk_boundaries() {
+        let key = [7u8; 32];
+        let iv = [9u8; 16];
+        let orig: Vec<u8> = (0..44).map(|i| i as u8).collect();
+        let mut one_shot = orig.clone();
+        AesCtr::new(&key, &iv).apply(&mut one_shot);
+        let mut chunked = orig.clone();
+        let mut c = AesCtr::new(&key, &iv);
+        let mut off = 0;
+        for len in [4usize, 40, 4, 16, 28] {
+            let end = (off + len).min(chunked.len());
+            c.apply(&mut chunked[off..end]);
+            off = end;
+            if off == chunked.len() {
+                break;
+            }
+        }
+        assert_eq!(chunked, one_shot);
     }
 }

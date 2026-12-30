@@ -31,7 +31,8 @@ pub fn pack_plain_message_now(body: &[u8]) -> Vec<u8> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     let secs = now.as_secs();
-    let msg_id = (((secs as i64) << 32) | ((now.subsec_nanos() as i64) << 2)) & !3i64;
+    let frac = ((now.subsec_nanos() as u64) << 32) / 1_000_000_000;
+    let msg_id = (((secs as i64) << 32) | ((frac & 0xffff_ffff) as i64)) & !3i64;
     let mut out = Vec::with_capacity(20 + body.len());
     out.extend_from_slice(&0i64.to_le_bytes());
     out.extend_from_slice(&msg_id.to_le_bytes());
@@ -188,7 +189,8 @@ impl EncryptedSession {
             .unwrap_or_default();
         let secs = (now.as_secs() as i64) + self.time_offset as i64;
         let nanos = now.subsec_nanos() as u64;
-        let mut msg_id = ((secs as u64) << 32) | (nanos << 2);
+        let frac = (nanos << 32) / 1_000_000_000;
+        let mut msg_id = ((secs as u64) << 32) | (frac & 0xffff_ffff);
         msg_id &= !3u64;
         if msg_id as i64 <= self.last_msg_id {
             msg_id = (self.last_msg_id + 4) as u64;

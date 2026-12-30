@@ -997,15 +997,20 @@ fn hex_decode(s: &str) -> Vec<u8> {
     out
 }
 
-pub const RSA_FINGERPRINT_PROD: i64 = -3414540481677951611;
+/// 当前 Telegram 正式环境 RSA 公钥指纹（配合 sha1+data+随机填充方案）。
+pub const RSA_FINGERPRINT_PROD: i64 = 847625836280919973;
+/// 历史旧版 RSA 公钥指纹（保留仅用于兼容旧响应顺序）。
+pub const RSA_FINGERPRINT_PROD_OLD: i64 = -3414540481677951611;
 pub const RSA_FINGERPRINT_TEST: i64 = -5595554452916591101;
 
-const RSA_PROD_N_HEX: &str = "e8bb3305c0b52c6cf2afdf7637313489e63e05268e5badb601af417786472e5f93b85438968e20e6729a301c0afc121bf7151f834436f7fda680847a66bf64accec78ee21c0b316f0edafe2f41908da7bd1f4a5107638eeb67040ace472a14f90d9f7c2b7def99688ba3073adb5750bb02964902a359fe745d8170e36876d4fd8a5d41b2a76cbff9a13267eb9580b2d06d10357448d20d9da2191cb5d8c93982961cdfdeda629e37f1fb09a0722027696032fe61ed663db7a37f6f263d370f69db53a0dc0a1748bdaaff6209d5645485e6e001d1953255757e4b8e42813347b11da6ab500fd0ace7e6dfa3736199ccaf9397ed0745a427dcfa6cd67bcb1acff3";
+const RSA_PROD_N_HEX: &str = "aeec36c8ffc109cb099624685b97815415657bd76d8c9c3e398103d7ad16c9bba6f525ed0412d7ae2c2de2b44e77d72cbf4b7438709a4e646a05c43427c7f184debf72947519680e651500890c6832796dd11f772c25ff8f576755afe055b0a3752c696eb7d8da0d8be1faf38c9bdd97ce0a77d3916230c4032167100edd0f9e7a3a9b602d04367b689536af0d64b613ccba7962939d3b57682beb6dae5b608130b2e52aca78ba023cf6ce806b1dc49c72cf928a7199d22e3d7ac84e47bc9427d0236945d10dbd15177bab413fbf0edfda09f014c7a7da088dde9759702ca760af2b8e4e97cc055c617bd74c3d97008635b98dc4d621b4891da9fb0473047927";
+const RSA_PROD_OLD_N_HEX: &str = "e8bb3305c0b52c6cf2afdf7637313489e63e05268e5badb601af417786472e5f93b85438968e20e6729a301c0afc121bf7151f834436f7fda680847a66bf64accec78ee21c0b316f0edafe2f41908da7bd1f4a5107638eeb67040ace472a14f90d9f7c2b7def99688ba3073adb5750bb02964902a359fe745d8170e36876d4fd8a5d41b2a76cbff9a13267eb9580b2d06d10357448d20d9da2191cb5d8c93982961cdfdeda629e37f1fb09a0722027696032fe61ed663db7a37f6f263d370f69db53a0dc0a1748bdaaff6209d5645485e6e001d1953255757e4b8e42813347b11da6ab500fd0ace7e6dfa3736199ccaf9397ed0745a427dcfa6cd67bcb1acff3";
 const RSA_TEST_N_HEX: &str = "c8c11d635691fac091dd9489aedced2932aa8a0bcefef05fa800892d9b52ed03200865c9e97211cb2ee6c7ae96d3fb0e15aeffd66019b44a08a240cfdd2868a85e1f54d6fa5deaa041f6941ddf302690d61dc476385c2fa655142353cb4e4b59f6e5b6584db76fe8b1370263246c010c93d011014113ebdf987d093f9d37c2be48352d69a1683f8f6e6c2167983c761e3ab169fde5daaa12123fa1beab621e4da5935e9c198f82f35eae583a99386d8110ea6bd1abb0f568759f62694419ea5f69847c43462abef858b4cb5edc84e7b9226cd7bd7e183aa974a712c079dde85b9dc063b8a5c08e8f859c0ee5dcd824c7807f20153361a7f63cfd2a433a1be7f5";
 
 fn rsa_key_for_fingerprint(fingerprint: i64) -> Option<BigUint> {
     let hex = match fingerprint {
         RSA_FINGERPRINT_PROD => RSA_PROD_N_HEX,
+        RSA_FINGERPRINT_PROD_OLD => RSA_PROD_OLD_N_HEX,
         RSA_FINGERPRINT_TEST => RSA_TEST_N_HEX,
         _ => return None,
     };
@@ -1023,15 +1028,32 @@ fn increment_be(bytes: &mut [u8]) {
 }
 
 /// MTProto auth key 交换专用 RSA 加密。
+/// 现行公钥配合 `sha1(data) || data || 随机填充` 方案；旧公钥保留旧版
+/// AES-IGE 方案仅用于离线向量和兼容。
 pub fn rsa_encrypt_hashed(
     data: &[u8],
     fingerprint: i64,
     random_224: &[u8; 224],
 ) -> Option<Vec<u8>> {
+    let n = rsa_key_for_fingerprint(fingerprint)?;
+    if fingerprint == RSA_FINGERPRINT_PROD {
+        if data.len() > 235 {
+            return None;
+        }
+        let mut pad_src = Vec::with_capacity(235);
+        pad_src.extend_from_slice(random_224);
+        pad_src.extend_from_slice(&sha256(random_224)[..11]);
+        let mut to_encrypt = Vec::with_capacity(255);
+        to_encrypt.extend_from_slice(&sha1(data));
+        to_encrypt.extend_from_slice(data);
+        to_encrypt.extend_from_slice(&pad_src[..235 - data.len()]);
+        let payload = BigUint::from_be_bytes(&to_encrypt);
+        let encrypted = payload.pow_mod(&[0x01, 0x00, 0x01], &n);
+        return Some(encrypted.to_be_bytes_padded(256));
+    }
     if data.len() > 144 {
         return None;
     }
-    let n = rsa_key_for_fingerprint(fingerprint)?;
     let mut data_with_padding = Vec::with_capacity(192);
     data_with_padding.extend_from_slice(data);
     data_with_padding.extend_from_slice(&random_224[..192 - data.len()]);
@@ -1151,6 +1173,8 @@ mod tests {
         let got = rsa_encrypt_hashed(&data, RSA_FINGERPRINT_TEST, &random).unwrap();
         let expect = hex("b610642a828b4a61fe32931815cae318d311660580f1e0df768f3140f4d37dfcfcac0c2870318de4ff2d2e0e9669bcfdc0bad06cadb1b59d9726b427368a9c7b4fc0d5e7b2e99fc571968705c03acf5341fd7021bef653fa77b3776ae430e366fc46d232459ebe128b08d80e049ae579a48b56ca93b520709468587c81af96666046e9ea85091d729e921e8d8a36f57b27644052dae7387c7f4131701d59cda75251dac66c94276280ef950d3c44c21e5a2454f7da7a6818cf23ae9c490b72b2170d7cbc24f8a93db739d76f2d241c78b80123faaff3e664f074d6375d794dbf2800a0b5bb48d54eceafedfb355bfbebd287d9023264e3b53627888250787a9e");
         assert_eq!(got, expect);
+        let got_new = rsa_encrypt_hashed(&data, RSA_FINGERPRINT_PROD, &random).unwrap();
+        let expect_new = hex("a1de1a607be0fbc2f2df0d7dbfd11bdcf9ddbf1b4c50f707d24f0e4b9acc20facf06b27329f5da7f8ebd54056c09d461584928dbb8a068b95d4fe8c4447887f68de5685c2a5e390f58799d73e861e08393f9b18d2e1624d30d66e5dee5281bef607fce12c1532f5c3dff302332d59fe71e90367ea5fc8c377c3a3154d27b18b997bf429b6a28e5939fd09a3242697258cc0ee2a658691de05b16ebd29c15691a8e4d0990249de18f9ecea67fae600db7aa9d4728f5033f2f9e00431dd12e26afb7d563db3ef19277d8614633f9896d15481fccb0b5b392efdbab3d73f3710298757207f210e764f9362f10cb8bfc462d145f8b5a1d286339a0557a9621e2b987");
+        assert_eq!(got_new, expect_new);
     }
 }
-
