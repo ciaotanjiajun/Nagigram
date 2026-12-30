@@ -43,14 +43,9 @@ class TelegramApp extends StatefulWidget {
 class _TelegramAppState extends State<TelegramApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Timer? _titleTimer;
-  Timer? _splashTimer;
-  bool _splashHold = false;
   Color? _systemSeed;
   bool _accentLoading = false;
   bool _accentLoaded = false;
-
-  /// 启动遮罩最短展示时长：即使内核对账很快，也先完整显示启动页，不直接跳到首页。
-  static const Duration startupSplashMinDuration = Duration(milliseconds: 900);
 
   void _ensureDynamicAccent(AppState state) {
     if (!state.dynamicColor || _accentLoaded || _accentLoading) return;
@@ -70,13 +65,6 @@ class _TelegramAppState extends State<TelegramApp> {
     super.initState();
     final state = widget.state;
     if (state == null) return;
-    if (state.accounts.isNotEmpty) {
-      _splashHold = true;
-      _splashTimer = Timer(startupSplashMinDuration, () {
-        if (!mounted) return;
-        setState(() => _splashHold = false);
-      });
-    }
     // 只有 Windows runner 需要运行时改标题；Linux 的标题由 GTK runner 设置，Android 无窗口标题。
     if (!Platform.isWindows) return;
     var tries = 0;
@@ -92,7 +80,6 @@ class _TelegramAppState extends State<TelegramApp> {
   @override
   void dispose() {
     _titleTimer?.cancel();
-    _splashTimer?.cancel();
     super.dispose();
   }
 
@@ -168,13 +155,8 @@ class _TelegramAppState extends State<TelegramApp> {
           dynamicColor: state.dynamicColor,
           systemAccent: _systemSeed,
         );
-        final hasSavedAccount = state.accounts.isNotEmpty || acc != null;
-        final restoring =
-            acc != null &&
-            (acc.authState == 'starting' || acc.authState == 'wait_tdlib');
-        final showStartupSplash =
-            acc != null && (restoring || (_splashHold && hasSavedAccount));
-        final Widget home = showStartupSplash
+        final Widget home = acc != null &&
+                (acc.authState == 'starting' || acc.authState == 'wait_tdlib')
             ? const _StartupSplash()
             : (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)

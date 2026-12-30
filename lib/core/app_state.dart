@@ -6,7 +6,6 @@ import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 
 import 'builtin_api.dart';
 import 'device_identity.dart';
-import 'direct_proxy.dart';
 import 'link_text.dart';
 import 'link_translation.dart';
 import 'language_detect.dart';
@@ -27,14 +26,8 @@ class AppState extends ChangeNotifier {
   /// 已添加的账号（顺序即切换列表顺序），持久化在 config 的 account_keys。
   final List<TdAccount> accounts = [];
 
-  /// 免代理直连控制器（内置 MTProxy：自动取公开节点 → testProxy 测速 → addProxy 应用）。
-  late final DirectConnectController direct;
-
   /// 应用内检查更新控制器。
   late final UpdateChecker updates;
-
-  /// 不在账号列表里的临时 TDLib client（仅用于 testProxy 测速，见 DirectConnectController）。
-  final List<TdAccount> _probes = [];
 
   /// 当前激活账号的 key，持久化在 config 的 active_account。
   String activeKey = 'main';
@@ -125,7 +118,6 @@ class AppState extends ChangeNotifier {
     );
     final state = AppState._(core, dataDir, core.getConfig());
     state.demo = isDemo;
-    state.direct = DirectConnectController(state);
     state.updates = UpdateChecker(
       updateDir: dataDir,
       channel: state.config['update_channel'],
@@ -203,17 +195,6 @@ class AppState extends ChangeNotifier {
         return;
       }
     }
-    for (final probe in _probes) {
-      if (probe.handle == handle) {
-        probe.handleEvent(data);
-        return;
-      }
-    }
-  }
-
-  /// 注册免代理测速用的临时 TDLib client，让它的事件也能被分发。
-  void registerProbe(TdAccount probe) {
-    _probes.add(probe);
   }
 
   /// 演示模式：把打包进 assets 的示例素材（图片 / 贴纸 / 语音）写到数据目录，
@@ -270,8 +251,6 @@ class AppState extends ChangeNotifier {
   }
 
   void _onAccountChanged() {
-    direct.onAccountChanged();
-    direct.maybeApplyOnReady();
     notifyListeners();
   }
 
@@ -290,19 +269,7 @@ class AppState extends ChangeNotifier {
     acc.start(apiId, apiHash, key);
     if (acc.handle <= 0) {
       acc.setInitError(core.lastError());
-    } else if (direct.fallbackActive && direct.best != null) {
-      // 本次启动已确认直连不可用并切到免代理：后续新账号直接复用当前线路
-      unawaited(direct.applyActiveToAccount(acc));
-    } else if (direct.best != null) {
-      // Rust 启动时已从磁盘读取同一代理并直接连接；这里只标记复用缓存路线，
-      // 避免再调用 enableProxy 重复触发一次代理重连。
-      direct.prepareCachedStart(acc);
-    } else {
-      // 没有可用缓存线路时不等待直连，立刻在后台测速并启用免代理线路
-      direct.startAutoRouteOnBoot(acc);
     }
-    // 启动即开始观察连接状态：复用线路或新线路长时间未就绪时自动重新测速切换
-    direct.onAccountChanged();
     notifyListeners();
     return acc;
   }
@@ -481,11 +448,6 @@ class AppState extends ChangeNotifier {
     core.stopPolling();
     updates.removeListener(_onUpdateChanged);
     updates.dispose();
-    direct.dispose();
-    for (final probe in _probes) {
-      probe.disposeAccount();
-    }
-    _probes.clear();
     for (final acc in accounts) {
       acc.removeListener(_onAccountChanged);
       acc.disposeAccount();

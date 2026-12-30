@@ -267,31 +267,11 @@ impl NativeAccount {
             secret_sent: HashMap::new(),
             dh_config: None,
         };
-        acc.load_saved_proxy();
         acc
     }
 
     fn proxy_path(&self) -> PathBuf {
         self.account_dir.join("mtproxy_proxy.txt")
-    }
-
-    fn load_saved_proxy(&mut self) {
-        let Ok(text) = fs::read_to_string(self.proxy_path()) else { return };
-        let mut lines = text.lines();
-        let host = lines.next().unwrap_or("").trim().to_string();
-        let port: u16 = lines.next().unwrap_or("").trim().parse().unwrap_or(0);
-        let secret = lines.next().unwrap_or("").trim().to_string();
-        let Ok(cfg) = ProxyConfig::parse(&host, port, &secret) else { return };
-        self.proxies.push(LocalProxyEntry {
-            id: self.next_proxy_id,
-            host: cfg.host.clone(),
-            port: cfg.port,
-            secret_hex: cfg.secret_hex.clone(),
-            is_enabled: true,
-            last_used_date: now_secs(),
-        });
-        self.next_proxy_id += 1;
-        self.proxy = Some(cfg);
     }
 
     fn save_proxy(&self) {
@@ -358,9 +338,8 @@ impl NativeAccount {
     pub fn start(&mut self) {
         self.emit_conn("connectionStateConnecting");
         if let Some(saved) = SavedAuth::load(&self.auth_path()) {
-            // 已保存上次可用线路：启动直接复用代理，不再每次先直连超时再全网测速。
-            // 无代理时直连只给较短上限，尽快把连接机会让给自动代理线路。
-            let connect_timeout = if self.proxy.is_some() { Duration::from_secs(3) } else { Duration::from_secs(2) };
+            // 直连 Telegram，不再自动读取上次的 MTProxy 线路。
+            let connect_timeout = Duration::from_secs(8);
             match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), connect_timeout) {
                 Ok(client) => {
                     self.client = Some(client);

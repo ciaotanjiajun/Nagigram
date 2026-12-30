@@ -270,18 +270,6 @@ class TdAccount extends ChangeNotifier {
     return handle;
   }
 
-  /// 免代理测速用的临时 TDLib client：不登录、不读写账号配置，仅用于 testProxy。
-  int startProbe() {
-    lastError = null;
-    handle = _core.accountCreate(
-      12345,
-      '0123456789abcdef0123456789abcdef',
-      '_netprobe',
-    );
-    if (handle <= 0) lastError = _core.lastError();
-    return handle;
-  }
-
   void setInitError(String msg) {
     lastError = msg;
     authState = 'error';
@@ -1001,9 +989,8 @@ class TdAccount extends ChangeNotifier {
       }, const Duration(seconds: 20));
       notifyListeners();
     } catch (e) {
-      // 直连不可用时 TDLib 会把请求排在网络恢复之后，Dart 侧可能先超时；
-      // 此时不要退出扫码页：后续静默切换到免代理线路后，TDLib 会推送
-      // authorizationStateWaitOtherDeviceConfirmation（含新二维码 link）。
+      // 请求可能因网络较慢而先超时，此时不要退出扫码页：
+      // 连接恢复后服务端仍会推送 authorizationStateWaitOtherDeviceConfirmation。
       if (e is TgApiException && e.code == 408) {
         _core.log(
           'qr request still pending (timeout), keep waiting for TDLib push state=$authState',
