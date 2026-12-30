@@ -498,7 +498,53 @@ enum WaitOutcome {
     Retry,
 }
 
+/// 解压 Telegram 的 gzip_packed 响应体，校验 GZIP 头与 ISIZE。
+fn gunzip(input: &[u8]) -> Result<Vec<u8>, String> {
+    if input.len() < 18 || input[0] != 0x1f || input[1] != 0x8b || input[2] != 8 {
+        return Err("不是有效的 GZIP 数据".into());
+    }
+    let flags = input[3];
+    let mut pos = 10usize;
+    if flags & 0x04 != 0 {
+        if pos + 2 > input.len() {
+            return Err("GZIP 扩展头被截断".into());
+        }
+        let xlen = u16::from_le_bytes([input[pos], input[pos + 1]]) as usize;
+        pos += 2 + xlen;
+    }
+    if flags & 0x08 != 0 {
+        while pos < input.len() && input[pos] != 0 {
+            pos += 1;
+        }
+        pos += 1;
+    }
+    if flags & 0x10 != 0 {
+        while pos < input.len() && input[pos] != 0 {
+            pos += 1;
+        }
+        pos += 1;
+    }
+    if flags & 0x02 != 0 {
+        pos += 2;
+    }
+    if pos + 8 > input.len() {
+        return Err("GZIP 数据被截断".into());
+    }
+    let deflate = &input[pos..input.len() - 8];
+    let out = miniz_oxide::inflate::decompress_to_vec(deflate)
+        .map_err(|e| format!("DEFLATE 解压失败：{e:?}"))?;
+    let expected = u32::from_le_bytes(input[input.len() - 4..].try_into().unwrap()) as usize;
+    if out.len() != expected {
+        return Err(format!("GZIP 长度校验失败：{} != {}", out.len(), expected));
+    }
+    Ok(out)
+}
+
 fn decode_rpc_result(result: &[u8]) -> Incoming {
+    decode_rpc_result_depth(result, 0)
+}
+
+fn decode_rpc_result_depth(result: &[u8], depth: u8) -> Incoming {
     let mut r = TlReader::new(result);
     let ctor = match r.read_u32() {
         Ok(v) => v,
@@ -513,7 +559,19 @@ fn decode_rpc_result(result: &[u8]) -> Incoming {
                 .unwrap_or_else(|_| "RPC_ERROR".into());
             Incoming::Error(RpcError::new(code, text))
         }
-        CTOR_GZIP_PACKED => Incoming::Error(RpcError::new(-1, "GZIP 响应暂未支持")),
+        CTOR_GZIP_PACKED => {
+            if depth >= 3 {
+                return Incoming::Error(RpcError::new(-1, "GZIP 嵌套层数过多"));
+            }
+            let packed = match r.read_bytes() {
+                Ok(b) => b,
+                Err(e) => return Incoming::Error(RpcError::new(-1, format!("读取 GZIP 响应失败：{e}"))),
+            };
+            match gunzip(&packed) {
+                Ok(inner) => decode_rpc_result_depth(&inner, depth + 1),
+                Err(e) => Incoming::Error(RpcError::new(-1, format!("GZIP 响应解压失败：{e}"))),
+            }
+        }
         _ => Incoming::Result(result.to_vec()),
     }
 }
@@ -609,6 +667,36 @@ pub fn input_channel_from_chat(chat_id: i64, access_hash: i64) -> TlObject {
     )
 }
 
+
+#[cfg(test)]
+mod gzip_tests {
+    use super::*;
+
+    fn sample_gzip() -> Vec<u8> {
+        let hex = "1f8b0800000000000203cb48cdc9c957c84b4ccf4c2f4acc05003c927a7f0e000000";
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn gunzip_standard_vector() {
+        assert_eq!(gunzip(&sample_gzip()).unwrap(), b"hello nagigram");
+    }
+
+    #[test]
+    fn decode_rpc_result_unwraps_gzip_packed() {
+        let packed = sample_gzip();
+        let mut w = TlWriter::new();
+        w.write_u32(CTOR_GZIP_PACKED);
+        w.write_bytes(&packed);
+        match decode_rpc_result(&w.into_bytes()) {
+            Incoming::Result(bytes) => assert_eq!(bytes, b"hello nagigram"),
+            _ => panic!("gzip_packed 应解包为 Result"),
+        }
+    }
+}
 
 #[cfg(test)]
 mod live_rpc_tests {
