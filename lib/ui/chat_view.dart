@@ -2135,13 +2135,38 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               Positioned.fill(
                 child: messages.isEmpty
                     ? Center(
-                        child: Text(
-                          '暂无消息，发一条打个招呼吧',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
+                        child: _openingChat
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '暂无消息，发一条打个招呼吧',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  if ((widget.account.lastError ?? '').trim().isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 8),
+                                      child: Text(
+                                        widget.account.lastError!.trim(),
+                                        textAlign: TextAlign.center,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: scheme.error,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                       )
                     : _reverseList
                     ? ListView.builder(

@@ -293,8 +293,11 @@ class AppState extends ChangeNotifier {
     } else if (direct.fallbackActive && direct.best != null) {
       // 本次启动已确认直连不可用并切到免代理：后续新账号直接复用当前线路
       unawaited(direct.applyActiveToAccount(acc));
+    } else if (direct.best != null) {
+      // 复用上次验证可用的代理线路：不再每次启动先直连超时、再重新拉列表测速。
+      unawaited(direct.applyCachedOnStart(acc));
     } else {
-      // 默认优先直连：清掉 TDLib 数据库里可能残留的上次代理启用状态
+      // 首次启动尚无可用线路才默认直连
       unawaited(direct.resetToDirect(acc));
     }
     // 启动即开始观察直连状态：连续 wait_phone 期间若 4.5 秒仍连不上，也会静默回退免代理

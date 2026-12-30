@@ -155,7 +155,7 @@ class TdAccount extends ChangeNotifier {
   final List<TgChat> _avatarQueue = [];
   bool _avatarPumpRunning = false;
   DateTime? _meAvatarFailAt;
-  static const Duration _avatarRetryCooldown = Duration(seconds: 15);
+  static const Duration _avatarRetryCooldown = Duration(seconds: 60);
   String tdVersion = '';
 
   /// 演示模式下内置示例图片的本地路径（由 AppState 从 assets 复制到数据目录）
@@ -211,8 +211,11 @@ class TdAccount extends ChangeNotifier {
 
   final Map<String, Completer<Map<String, dynamic>>> _pending = {};
   int _seq = 0;
-  bool _readyHandled = false;
+  bool _onReadyRunning = false;
+  bool _chatsLoaded = false;
+  Timer? _readyRetryTimer;
   bool _disposed = false;
+  int _avatarPaused = 0;
 
   bool get isReady => authState == 'ready';
 
@@ -287,6 +290,8 @@ class TdAccount extends ChangeNotifier {
 
   void disposeAccount() {
     _disposed = true;
+    _readyRetryTimer?.cancel();
+    _readyRetryTimer = null;
     final h = handle;
     handle = 0;
     for (final c in _pending.values) {
@@ -327,7 +332,7 @@ class TdAccount extends ChangeNotifier {
       return Future.error(TgApiException(rc, '本地核心请求发送失败 · 错误码 $rc'));
     }
     return completer.future.timeout(
-      timeout ?? const Duration(seconds: 30),
+      timeout ?? const Duration(seconds: 50),
       onTimeout: () {
         _pending.remove(extra);
         throw TgApiException(408, '请求超时：$method');
@@ -392,6 +397,8 @@ class TdAccount extends ChangeNotifier {
         if (st is Map && st['@type'] is String) {
           connectionState = st['@type'] as String;
           if (connectionState == 'connectionStateReady') {
+            _avatarFailAt.clear();
+            _meAvatarFailAt = null;
             for (final c in chats.values) {
               if (c.photoFileId > 0 && c.photoPath.isEmpty)
                 c.photoRequested = false;
@@ -800,43 +807,73 @@ class TdAccount extends ChangeNotifier {
         authState = t;
     }
     notifyListeners();
-    if (authState == 'ready' && !_readyHandled) {
-      _readyHandled = true;
-      unawaited(_onReady());
+    if (authState == 'ready') {
+      _kickReady();
     } else if (authState == 'wait_phone') {
-      _readyHandled = false;
+      _chatsLoaded = false;
+      _readyRetryTimer?.cancel();
+      _readyRetryTimer = null;
     }
   }
 
+  void _kickReady() {
+    if (_disposed || _onReadyRunning || authState != 'ready') return;
+    unawaited(_onReady());
+  }
+
+  void _scheduleReadyRetry() {
+    if (_disposed || _readyRetryTimer != null) return;
+    _readyRetryTimer = Timer(const Duration(seconds: 4), () {
+      _readyRetryTimer = null;
+      _kickReady();
+    });
+  }
+
   Future<void> _onReady() async {
+    if (_onReadyRunning || _disposed) return;
+    _onReadyRunning = true;
     lastError = null;
     notifyListeners();
     try {
-      final me = await invoke('getMe', null, const Duration(seconds: 15));
-      if (me['@type'] == 'user') {
-        meId = _int(me['id']);
-        final first = (me['first_name'] as String?) ?? '';
-        final last = (me['last_name'] as String?) ?? '';
-        meName = '$first $last'.trim();
-        mePhone = (me['phone_number'] as String?) ?? '';
-        final fid = photoFileIdFrom(me['profile_photo']);
-        if (fid != mePhotoFileId) {
-          mePhotoFileId = fid;
-          mePhotoPath = '';
-          mePhotoRequested = false;
-          mePhotoLoading = false;
+      // 先加载会话列表：Rust 端从 dialogs 返回的 self 用户直接识别当前账号，
+      // 随后 getMe 可立即命中缓存，不再排在一个 5 秒超时请求上。
+      if (!_chatsLoaded) {
+        try {
+          await invoke('loadChats', {
+            'chat_list': {'@type': 'chatListMain'},
+            'limit': 200,
+          }, const Duration(seconds: 50));
+          _chatsLoaded = true;
+        } catch (e) {
+          // 404 = 已全部加载，属正常；已有会话时也视为加载成功。
+          if (e is TgApiException && e.code == 404) _chatsLoaded = true;
+          if (chats.isNotEmpty) _chatsLoaded = true;
         }
       }
-    } catch (_) {}
-    try {
-      await invoke('loadChats', {
-        'chat_list': {'@type': 'chatListMain'},
-        'limit': 200,
-      }, const Duration(seconds: 20));
-    } catch (_) {
-      // 404 = 已全部加载，属正常
+      if (meId == 0) {
+        try {
+          final me = await invoke('getMe', null, const Duration(seconds: 30));
+          if (me['@type'] == 'user') {
+            meId = _int(me['id']);
+            final first = (me['first_name'] as String?) ?? '';
+            final last = (me['last_name'] as String?) ?? '';
+            meName = '$first $last'.trim();
+            mePhone = (me['phone_number'] as String?) ?? '';
+            final fid = photoFileIdFrom(me['profile_photo']);
+            if (fid != mePhotoFileId) {
+              mePhotoFileId = fid;
+              mePhotoPath = '';
+              mePhotoRequested = false;
+              mePhotoLoading = false;
+            }
+          }
+        } catch (_) {}
+      }
+      if (!_chatsLoaded || meId == 0) _scheduleReadyRetry();
+    } finally {
+      _onReadyRunning = false;
+      if (!_disposed) notifyListeners();
     }
-    if (!_disposed) notifyListeners();
   }
 
   // ─────────────── auth actions ───────────────
@@ -1023,6 +1060,7 @@ class TdAccount extends ChangeNotifier {
     final oldestId = list.first.id;
     if (oldestId <= 0) return false;
     _historyLoading.add(chatId);
+    _pauseAvatars();
     try {
       final res = await invokeChecked('getChatHistory', {
         'chat_id': chatId,
@@ -1030,7 +1068,7 @@ class TdAccount extends ChangeNotifier {
         'offset': 0,
         'limit': limit,
         'only_local': false,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       final rawMsgs = res['messages'];
       final before = list.length;
       if (rawMsgs is List) {
@@ -1050,6 +1088,7 @@ class TdAccount extends ChangeNotifier {
       return true;
     } finally {
       _historyLoading.remove(chatId);
+      _resumeAvatars();
     }
   }
 
@@ -1063,6 +1102,8 @@ class TdAccount extends ChangeNotifier {
       }
       return;
     }
+    _pauseAvatars();
+    try {
     try {
       final res = await invokeChecked('getChatHistory', {
         'chat_id': chatId,
@@ -1070,7 +1111,7 @@ class TdAccount extends ChangeNotifier {
         'offset': 0,
         'limit': 60,
         'only_local': false,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       final rawMsgs = res['messages'];
       if (rawMsgs is List) {
         for (final raw in rawMsgs.reversed) {
@@ -1116,32 +1157,40 @@ class TdAccount extends ChangeNotifier {
       lastError = e.toString();
       notifyListeners();
     }
+    } finally {
+      _resumeAvatars();
+    }
   }
 
   /// 打开会话并加载包含指定消息的一段历史，供 t.me/频道/帖子 链接定位。
   Future<void> openChatAtMessage(int chatId, int messageId) async {
     if (demo) return;
-    await openChat(chatId);
+    _pauseAvatars();
     try {
-      final res = await invokeChecked('getChatHistory', {
-        'chat_id': chatId,
-        'from_message_id': messageId,
-        'offset': 0,
-        'limit': 40,
-        'only_local': false,
-      }, const Duration(seconds: 25));
-      final rawMsgs = res['messages'];
-      if (rawMsgs is List) {
-        for (final raw in rawMsgs.reversed) {
-          if (raw is Map) {
-            _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+      await openChat(chatId);
+      try {
+        final res = await invokeChecked('getChatHistory', {
+          'chat_id': chatId,
+          'from_message_id': messageId,
+          'offset': 0,
+          'limit': 40,
+          'only_local': false,
+        }, const Duration(seconds: 50));
+        final rawMsgs = res['messages'];
+        if (rawMsgs is List) {
+          for (final raw in rawMsgs.reversed) {
+            if (raw is Map) {
+              _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+            }
           }
         }
+        notifyListeners();
+      } catch (e) {
+        lastError = e.toString();
+        notifyListeners();
       }
-      notifyListeners();
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
+    } finally {
+      _resumeAvatars();
     }
   }
 
@@ -1158,7 +1207,7 @@ class TdAccount extends ChangeNotifier {
       try {
         final raw = await invokeChecked('searchPublicChat', {
           'username': target.username!,
-        }, const Duration(seconds: 25));
+        }, const Duration(seconds: 50));
         if (raw['@type'] == 'chat' && raw['id'] is num) {
           final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
           chats[chat.id] = chat;
@@ -1202,7 +1251,7 @@ class TdAccount extends ChangeNotifier {
     try {
       final raw = await invokeChecked('searchPublicChat', {
         'username': clean,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       if (raw['@type'] == 'chat' && raw['id'] is num) {
         final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
         chats[chat.id] = chat;
@@ -1231,7 +1280,7 @@ class TdAccount extends ChangeNotifier {
           'encrypt': false,
         },
         'other_user_ids': <int>[],
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       _registeredPushToken = trimmed;
       pushRegistrationError = null;
       notifyListeners();
@@ -1272,7 +1321,7 @@ class TdAccount extends ChangeNotifier {
       final raw = await invokeChecked(
         'getContacts',
         null,
-        const Duration(seconds: 25),
+        const Duration(seconds: 50),
       );
       final users = raw['users'] is List ? raw['users'] as List : const [];
       final ids = <int>{};
@@ -1399,7 +1448,7 @@ class TdAccount extends ChangeNotifier {
       final chatRaw = await invokeChecked('createPrivateChat', {
         'user_id': userId,
         'force': true,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       if (chatRaw['@type'] != 'chat' || chatRaw['id'] is! num) {
         lastError = '联系人已导入，但打开会话失败';
         await loadContacts(force: true);
@@ -1445,7 +1494,7 @@ class TdAccount extends ChangeNotifier {
       }
       await invokeChecked('removeContacts', {
         'user_ids': [userId],
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       contactChatIds.remove(chatId);
       contactUserIds.remove(chatId);
       contactPhones.remove(chatId);
@@ -1705,7 +1754,7 @@ class TdAccount extends ChangeNotifier {
                 'filter': {'@type': 'supergroupMembersFilterRecent'},
                 'offset': 0,
                 'limit': 50,
-              }, const Duration(seconds: 25));
+              }, const Duration(seconds: 50));
               final rawMembers = res['members'];
               if (rawMembers is List) {
                 final lookup = await _loadMemberUsers(rawMembers);
@@ -1775,7 +1824,7 @@ class TdAccount extends ChangeNotifier {
         'expiration_date': 0,
         'member_limit': 0,
         'creates_join_request': false,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       final link = ((res['invite_link'] as String?) ?? '').trim();
       if (link.isEmpty) {
         lastError = '未能生成邀请链接';
@@ -1862,7 +1911,7 @@ class TdAccount extends ChangeNotifier {
     try {
       await invokeChecked('leaveChat', {
         'chat_id': chatId,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       chats.remove(chatId);
       messages.remove(chatId);
       notifyListeners();
@@ -2191,7 +2240,7 @@ class TdAccount extends ChangeNotifier {
     try {
       final raw = await invokeChecked('joinChatByInviteLink', {
         'invite_link': 'https://t.me/+$hash',
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       final type = raw['@type'];
       if (type == 'chatJoinResultSuccess') {
         final chatId = _int(raw['chat_id']);
@@ -2296,21 +2345,35 @@ class TdAccount extends ChangeNotifier {
     _pumpAvatarQueue();
   }
 
+  void _pauseAvatars() {
+    _avatarPaused++;
+  }
+
+  void _resumeAvatars() {
+    if (_avatarPaused > 0) _avatarPaused--;
+    if (_avatarPaused == 0 && !_disposed && _avatarQueue.isNotEmpty) {
+      _pumpAvatarQueue();
+    }
+  }
+
   void _pumpAvatarQueue() {
-    if (_avatarPumpRunning || _disposed) return;
+    if (_avatarPumpRunning || _disposed || _avatarPaused > 0) return;
     _avatarPumpRunning = true;
     unawaited(_runAvatarQueue());
   }
 
   Future<void> _runAvatarQueue() async {
     try {
-      while (!_disposed && _avatarQueue.isNotEmpty) {
+      while (!_disposed && _avatarPaused == 0 && _avatarQueue.isNotEmpty) {
         final chat = _avatarQueue.removeAt(0);
         await _downloadAvatarNow(chat);
       }
+      // 被用户打开会话/翻页抢占时保留队列，等关键请求结束后继续。
     } finally {
       _avatarPumpRunning = false;
-      if (!_disposed && _avatarQueue.isNotEmpty) _pumpAvatarQueue();
+      if (!_disposed && _avatarPaused == 0 && _avatarQueue.isNotEmpty) {
+        _pumpAvatarQueue();
+      }
     }
   }
 
@@ -2741,7 +2804,7 @@ class TdAccount extends ChangeNotifier {
       'chat_id': message.chatId,
       'message_id': message.id,
       'payload': payload,
-    }, const Duration(seconds: 25));
+    }, const Duration(seconds: 50));
     return TgCallbackAnswer.fromRaw(res);
   }
 
@@ -2756,7 +2819,7 @@ class TdAccount extends ChangeNotifier {
       final chatRaw = await invokeChecked('createPrivateChat', {
         'user_id': userId,
         'force': false,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       if (chatRaw['@type'] == 'chat' && chatRaw['id'] is num) {
         final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
         chats[chat.id] = chat;
@@ -3061,7 +3124,7 @@ class TdAccount extends ChangeNotifier {
       'offset': offset,
       'limit': limit,
       'synchronous': true,
-    }, const Duration(seconds: 25));
+    }, const Duration(seconds: 50));
     _applyVideoFileState(m, Map<String, dynamic>.from(res));
   }
 
@@ -4110,7 +4173,7 @@ class TdAccount extends ChangeNotifier {
     final resp = await invokeChecked(
       'sendMessage',
       payload,
-      const Duration(seconds: 25),
+      const Duration(seconds: 50),
     );
     if (resp['@type'] == 'message') {
       final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
@@ -4463,7 +4526,7 @@ class TdAccount extends ChangeNotifier {
     final resp = await invokeChecked(
       'sendMessage',
       payload,
-      const Duration(seconds: 25),
+      const Duration(seconds: 50),
     );
     if (resp['@type'] == 'message') {
       final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
@@ -4550,7 +4613,7 @@ class TdAccount extends ChangeNotifier {
       final chatRaw = await invokeChecked('createPrivateChat', {
         'user_id': uid,
         'force': false,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
       if (chatRaw['@type'] == 'chat' && chatRaw['id'] is num) {
         final chat = TgChat.fromRaw(Map<String, dynamic>.from(chatRaw));
         chats[chat.id] = chat;
@@ -4596,7 +4659,7 @@ class TdAccount extends ChangeNotifier {
         '@type': 'inputMessageText',
         'text': {'@type': 'formattedText', 'text': trimmed, 'entities': []},
       },
-    }, const Duration(seconds: 25));
+    }, const Duration(seconds: 50));
     if (resp['@type'] == 'message') {
       _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(resp)));
       notifyListeners();
@@ -4637,14 +4700,14 @@ class TdAccount extends ChangeNotifier {
         'chat_id': chatId,
         'message_ids': ids,
         'revoke': mine,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
     } catch (_) {
       if (!mine) rethrow;
       await invokeChecked('deleteMessages', {
         'chat_id': chatId,
         'message_ids': ids,
         'revoke': false,
-      }, const Duration(seconds: 25));
+      }, const Duration(seconds: 50));
     }
     messages[chatId]?.removeWhere((m) => ids.contains(m.id));
     notifyListeners();
@@ -4746,7 +4809,7 @@ class TdAccount extends ChangeNotifier {
       'options': null,
       'send_copy': false,
       'remove_caption': false,
-    }, const Duration(seconds: 25));
+    }, const Duration(seconds: 50));
     final batch = resp['messages'];
     if (batch is List) {
       for (final raw in batch) {

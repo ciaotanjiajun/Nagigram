@@ -161,6 +161,8 @@ pub struct FileLoc {
     pub path: PathBuf,
     pub kind: i32,
     pub decrypt: Option<SecretFileCrypto>,
+    /// 文件所在 DC；0 表示与主连接相同/未知，>0 时直接走对应媒体连接，减少一次 FILE_MIGRATE 往返。
+    pub dc_id: i32,
 }
 
 fn now_secs() -> i32 {
@@ -227,7 +229,7 @@ impl NativeAccount {
     pub fn new(handle: i64, api_id: i32, api_hash: String, data_dir: &str, account_key: &str, identity: ClientIdentity) -> Self {
         let account_dir = PathBuf::from(data_dir).join("accounts").join(account_key);
         let _ = fs::create_dir_all(&account_dir);
-        Self {
+        let mut acc = Self {
             handle,
             api_id,
             api_hash,
@@ -264,6 +266,43 @@ impl NativeAccount {
             secret_history: HashMap::new(),
             secret_sent: HashMap::new(),
             dh_config: None,
+        };
+        acc.load_saved_proxy();
+        acc
+    }
+
+    fn proxy_path(&self) -> PathBuf {
+        self.account_dir.join("mtproxy_proxy.txt")
+    }
+
+    fn load_saved_proxy(&mut self) {
+        let Ok(text) = fs::read_to_string(self.proxy_path()) else { return };
+        let mut lines = text.lines();
+        let host = lines.next().unwrap_or("").trim().to_string();
+        let port: u16 = lines.next().unwrap_or("").trim().parse().unwrap_or(0);
+        let secret = lines.next().unwrap_or("").trim().to_string();
+        let Ok(cfg) = ProxyConfig::parse(&host, port, &secret) else { return };
+        self.proxies.push(LocalProxyEntry {
+            id: self.next_proxy_id,
+            host: cfg.host.clone(),
+            port: cfg.port,
+            secret_hex: cfg.secret_hex.clone(),
+            is_enabled: true,
+            last_used_date: now_secs(),
+        });
+        self.next_proxy_id += 1;
+        self.proxy = Some(cfg);
+    }
+
+    fn save_proxy(&self) {
+        match self.proxy.as_ref() {
+            Some(p) => {
+                let text = format!("{}\n{}\n{}\n", p.host, p.port, p.secret_hex);
+                let _ = fs::write(self.proxy_path(), text);
+            }
+            None => {
+                let _ = fs::remove_file(self.proxy_path());
+            }
         }
     }
 
@@ -319,10 +358,10 @@ impl NativeAccount {
     pub fn start(&mut self) {
         self.emit_conn("connectionStateConnecting");
         if let Some(saved) = SavedAuth::load(&self.auth_path()) {
-            // 启动直连给较短上限：网络被阻断时尽快放弃，把连接机会让给自动代理线路。
-            // 重连成功即对外报告 Ready，不再等待额外的 users.getUsers 校验；
-            // 若 auth key 已失效，首个 messages.getDialogs 会返回 401/420 并切回登录页。
-            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), Duration::from_secs(3)) {
+            // 已保存上次可用线路：启动直接复用代理，不再每次先直连超时再全网测速。
+            // 无代理时直连只给较短上限，尽快把连接机会让给自动代理线路。
+            let connect_timeout = if self.proxy.is_some() { Duration::from_secs(5) } else { Duration::from_secs(3) };
+            match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), connect_timeout) {
                 Ok(client) => {
                     self.client = Some(client);
                     self.load_secret_chats();
@@ -608,9 +647,15 @@ impl NativeAccount {
         // min 用户缺少完整字段，不能用它覆盖已经拿到的完整用户与 access_hash；
         // 否则后续 inputPeerUser 会因 access_hash 变成 0 而失效，历史与头像都会拿不到。
         let raw = if is_min && old.is_some() { old.as_ref().unwrap().raw.clone() } else { user.clone() };
+        let is_self = id == self.me_id || user.get_bool("self");
+        if is_self && self.me_id == 0 {
+            // 会话列表返回的 User 自带 self 标志：无需额外 users.getUsers 就能确认当前登录账号，
+            // 避免「我的」页在账号信息请求超时后一直显示「未获取到账号信息」。
+            self.me_id = id;
+        }
         let td = user_to_td(&raw, self.me_id);
-        if id == self.me_id && !is_min {
-            self.pending_me = Some(user.clone());
+        if is_self && !is_min {
+            self.pending_me = Some(raw.clone());
         }
         self.users.insert(id, UserRec { id, access_hash: access, raw });
         Some(td)
@@ -1262,6 +1307,7 @@ impl NativeAccount {
             .current_saved()
             .ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
         self.client = None;
+        self.media_clients.clear();
         self.emit_conn("connectionStateConnecting");
         let client = MtClient::reconnect(
             saved.dc_id,
@@ -1269,7 +1315,7 @@ impl NativeAccount {
             self.identity.clone(),
             &saved,
             self.proxy.as_ref(),
-            Duration::from_secs(6),
+            Duration::from_secs(5),
         )
         .map_err(|e| RpcError::new(-1, format!("重新连接 Telegram 失败：{e}")))?;
         self.client = Some(client);
@@ -1279,7 +1325,9 @@ impl NativeAccount {
 
     fn call(&mut self, request: TlObject) -> Result<TlObject, RpcError> {
         let mut last_err: Option<RpcError> = None;
-        for attempt in 0..3 {
+        // 最多一次重连重试：两次超时 + 重连耗时仍要落在 Dart 侧调用超时之内，
+        // 避免 Dart 已放弃等待而 Rust 还在重试、把单线程 worker 堵住后续请求。
+        for attempt in 0..2 {
             let res = {
                 let c = match self.client.as_mut() {
                     Some(c) => c,
@@ -1292,7 +1340,7 @@ impl NativeAccount {
                     self.handle_common_result(&r);
                     return Ok(r);
                 }
-                Err(e) if attempt < 2 && Self::is_reconnectable_error(&e) => {
+                Err(e) if attempt == 0 && Self::is_reconnectable_error(&e) => {
                     last_err = Some(e);
                     self.reconnect_client()?;
                 }
@@ -1312,8 +1360,7 @@ impl NativeAccount {
         let req = obj("users.getUsers", vec![("id", vec(vec![object(input_user_self())]))]);
         let res = {
             let c = self.client.as_mut().ok_or_else(|| RpcError::new(401, "尚未连接 Telegram"))?;
-            // 单次短超时：用户资料补全失败不应重试并阻塞会话列表等其他请求。
-            c.call_typed_timeout(&req, "Vector<User>", Duration::from_secs(5))?
+            c.call_typed_timeout(&req, "Vector<User>", Duration::from_secs(12))?
         };
         if let TlValue::Vector(items) = res {
             if let Some(TlValue::Object(u)) = items.first() {
@@ -1584,6 +1631,7 @@ impl NativeAccount {
                 path: PathBuf::from(path),
                 kind: 1,
                 decrypt: Some(SecretFileCrypto { key: k, iv: v, cipher_size }),
+                dc_id: 0,
             });
         }
     }
@@ -2085,6 +2133,7 @@ impl NativeAccount {
             path,
             kind,
             decrypt: Some(SecretFileCrypto { key: k, iv: v, cipher_size }),
+            dc_id: 0,
         });
         self.save_secret_files();
         true
@@ -3101,20 +3150,24 @@ impl NativeAccount {
         ProxyConfig::parse(&server, port as u16, &secret).map_err(|e| RpcError::new(400, &e))
     }
 
-    fn trigger_proxy_reconnect(&mut self) {
-        let saved = match self.current_saved() {
+    fn trigger_proxy_reconnect(&mut self) -> Result<(), RpcError> {
+        // 首次直连失败时 self.client 还是 None，必须从磁盘的已存会话恢复，
+        // 否则自动代理/缓存代理切换会静默返回，界面永远停在“连接中”。
+        let saved = match self.current_saved().or_else(|| SavedAuth::load(&self.auth_path())) {
             Some(s) => s,
-            None => return,
+            None => return Ok(()),
         };
         self.client = None;
+        self.media_clients.clear();
         self.emit_conn("connectionStateConnecting");
+        let timeout = if self.proxy.is_some() { Duration::from_secs(5) } else { Duration::from_secs(3) };
         match MtClient::reconnect(
             saved.dc_id,
             self.api_id,
             self.identity.clone(),
             &saved,
             self.proxy.as_ref(),
-            Duration::from_secs(3),
+            timeout,
         ) {
             Ok(c) => {
                 self.client = Some(c);
@@ -3124,10 +3177,12 @@ impl NativeAccount {
                 // 首启直连失败后由自动代理接管时，也必须补发授权就绪，
                 // 否则界面会停在“连接中”，不会开始加载会话列表。
                 self.emit_auth("authorizationStateReady");
+                Ok(())
             }
             Err(e) => {
                 self.emit_error_update(-1, &format!("通过代理连接 Telegram 失败：{e}"));
                 self.emit_conn("connectionStateConnecting");
+                Err(RpcError::new(-1, format!("通过代理连接 Telegram 失败：{e}")))
             }
         }
     }
@@ -3169,13 +3224,22 @@ impl NativeAccount {
                 e.is_enabled = i == idx;
             }
             self.proxies[idx].last_used_date = now;
+            let same = self.same_proxy(&cfg);
+            let has_client = self.client.is_some();
             self.proxy = Some(cfg);
+            self.save_proxy();
+            if !(same && has_client) {
+                self.trigger_proxy_reconnect()?;
+            }
+        } else {
+            self.save_proxy();
         }
         let entry = self.proxies[idx].clone();
-        if enable {
-            self.trigger_proxy_reconnect();
-        }
         Ok(self.proxy_to_json(&entry))
+    }
+
+    fn same_proxy(&self, cfg: &ProxyConfig) -> bool {
+        self.proxy.as_ref().map(|p| p.host == cfg.host && p.port == cfg.port && p.secret_hex == cfg.secret_hex).unwrap_or(false)
     }
 
     fn enable_proxy(&mut self, req: &Json) -> Result<Json, RpcError> {
@@ -3191,8 +3255,13 @@ impl NativeAccount {
             e.is_enabled = i == idx;
             if i == idx { e.last_used_date = now; }
         }
+        let same = self.same_proxy(&cfg);
+        let has_client = self.client.is_some();
         self.proxy = Some(cfg);
-        self.trigger_proxy_reconnect();
+        self.save_proxy();
+        if !(same && has_client) {
+            self.trigger_proxy_reconnect()?;
+        }
         Ok(empty_ok())
     }
 
@@ -3202,7 +3271,8 @@ impl NativeAccount {
         }
         let had = self.proxy.take().is_some();
         if had {
-            self.trigger_proxy_reconnect();
+            self.save_proxy();
+            let _ = self.trigger_proxy_reconnect();
         }
         Ok(empty_ok())
     }
@@ -4454,7 +4524,8 @@ impl NativeAccount {
                             ("thumb_size", string("")),
                         ]);
                         let path = self.file_path_for(id, ".jpg");
-                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size, path, kind: 0, decrypt: None });
+                        let dc_id = photo.get_i32("dc_id");
+                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size, path, kind: 0, decrypt: None, dc_id });
                     }
                 }
             }
@@ -4474,7 +4545,8 @@ impl NativeAccount {
                         ]);
                         let dsize = doc.get_i64("size");
                         let path = self.file_path_for(id, &ext);
-                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size: dsize, path, kind: 1, decrypt: None });
+                        let dc_id = doc.get_i32("dc_id");
+                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size: dsize, path, kind: 1, decrypt: None, dc_id });
                     }
                 }
             }
@@ -4505,15 +4577,24 @@ impl NativeAccount {
             ];
             if want < 512 * 1024 { fields.push(("precise", bool_val(true))); }
             let req = obj("upload.getFile", fields);
-            let res = match self.call_with_timeout(req.clone(), timeout) {
-                Ok(r) => r,
-                Err(e) => {
-                    if let Some(dc) = file_migrate_dc(&e.message) {
-                        // 头像/媒体常位于与账号主连接不同的 DC，首次请求会返回 FILE_MIGRATE_X，
-                        // 需要导出当前 DC 授权并在目标 DC 上重试，而不是把错误直接抛给上层。
-                        self.call_on_media_dc_timeout(dc, &req, timeout)?
-                    } else {
-                        return Err(e);
+            let direct_dc = {
+                let main = self.client.as_ref().map(|c| c.dc_id).unwrap_or(0);
+                if info.dc_id > 0 && info.dc_id != main { Some(info.dc_id) } else { None }
+            };
+            let res = if let Some(dc) = direct_dc {
+                // 头像/媒体自带 dc_id：直接去对应 DC 下载，省掉主 DC 的 FILE_MIGRATE 往返与额外超时。
+                self.call_on_media_dc_timeout(dc, &req, timeout)?
+            } else {
+                match self.call_with_timeout(req.clone(), timeout) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if let Some(dc) = file_migrate_dc(&e.message) {
+                            // 头像/媒体常位于与账号主连接不同的 DC，首次请求会返回 FILE_MIGRATE_X，
+                            // 需要导出当前 DC 授权并在目标 DC 上重试，而不是把错误直接抛给上层。
+                            self.call_on_media_dc_timeout(dc, &req, timeout)?
+                        } else {
+                            return Err(e);
+                        }
                     }
                 }
             };
@@ -4660,8 +4741,8 @@ impl NativeAccount {
         let synchronous = req.get("synchronous").and_then(|v| v.as_bool()).unwrap_or(true);
         let offset = req.get("offset").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
         let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(0);
-        // 头像等资料文件用 6 秒短超时，网络不佳时快速失败并让出 worker，不阻塞会话历史请求。
-        let profile_timeout = if self.profile_files.contains(&fid) { Some(Duration::from_secs(6)) } else { None };
+        // 头像等资料文件使用较短超时，网络不佳时快速失败并让出 worker，不阻塞会话历史请求。
+        let profile_timeout = if self.profile_files.contains(&fid) { Some(Duration::from_secs(10)) } else { None };
         if !synchronous {
             if !info.path.exists() { let _ = Self::write_at(&info.path, 0, &[]); }
             if let Some(task) = self.stream_downloads.iter_mut().find(|t| t.fid == fid) {
@@ -5310,12 +5391,64 @@ impl NativeAccount {
             ("thumb_size", string(chosen_type)),
         ]);
         let path = self.file_path_for(fid, ".jpg");
-        self.files.insert(fid, FileLoc { location: loc, size: chosen_size, path, kind: 0, decrypt: None });
+        self.files.insert(fid, FileLoc { location: loc, size: chosen_size, path, kind: 0, decrypt: None, dc_id: 0 });
         self.profile_files.insert(fid);
         Some(fid)
     }
 
+    /// 从已缓存的用户/会话记录中定位头像所属 peer 与 DC，直接用
+    /// `inputPeerPhotoFileLocation` 下载，不再调用 users.getFullUser / getFullChannel 绕路。
+    fn photo_peer_for_fid(&self, fid: i64) -> Option<(TlObject, i32)> {
+        for u in self.users.values() {
+            if let Some(p) = u.raw.get_obj("photo") {
+                if p.get_i64("photo_id") == fid {
+                    let dc = p.get_i32("dc_id");
+                    let peer = if u.id == self.me_id { input_peer_self() } else { input_peer_user(u.id, u.access_hash) };
+                    return Some((peer, dc));
+                }
+            }
+        }
+        if let Some(u) = self.pending_me.as_ref() {
+            if let Some(p) = u.get_obj("photo") {
+                if p.get_i64("photo_id") == fid {
+                    return Some((input_peer_self(), p.get_i32("dc_id")));
+                }
+            }
+        }
+        for rec in self.chats.values() {
+            if let Some(p) = rec.raw.get_obj("photo") {
+                if p.get_i64("photo_id") == fid {
+                    let dc = p.get_i32("dc_id");
+                    let peer = match rec.kind {
+                        0 => {
+                            if rec.inner_id == self.me_id { input_peer_self() } else { input_peer_user(rec.inner_id, rec.access_hash) }
+                        }
+                        1 => input_peer_chat(rec.inner_id),
+                        _ => input_peer_channel(rec.inner_id, rec.access_hash),
+                    };
+                    return Some((peer, dc));
+                }
+            }
+        }
+        None
+    }
+
     fn resolve_profile_photo(&mut self, fid: i64) -> Option<FileLoc> {
+        let (peer, dc_id) = self.photo_peer_for_fid(fid)?;
+        // 层 222 的 inputPeerPhotoFileLocation 原生支持 UserProfilePhoto 与 ChatPhoto，
+        // 自带 peer、photo_id 与 dc_id，不再依赖只接受 photo#... 的 register_photo_object。
+        let loc = obj("inputPeerPhotoFileLocation", vec![
+            ("peer", object(peer)),
+            ("photo_id", long(fid)),
+        ]);
+        let path = self.file_path_for(fid, ".jpg");
+        let info = FileLoc { location: loc, size: 0, path, kind: 0, decrypt: None, dc_id };
+        self.files.insert(fid, info.clone());
+        self.profile_files.insert(fid);
+        Some(info)
+    }
+
+    fn resolve_profile_photo_legacy(&mut self, fid: i64) -> Option<FileLoc> {
         // 用户头像
         let mut target_user: Option<(i64, i64)> = None;
         if let Some(u) = self.pending_me.as_ref() {

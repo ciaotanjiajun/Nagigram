@@ -172,6 +172,10 @@ class DirectConnectController extends ChangeNotifier {
   /// 本次启动是否已因直连不可用而切到免代理线路（不持久化：每次启动都重新优先直连）。
   bool fallbackActive = false;
 
+  /// 启动时正在复用上次可用线路（不持久化）：给代理握手留出更长时间，
+  /// 超过上限仍未就绪才重新跑全网测速，避免把正在连接的缓存线路打断。
+  bool _cachedActive = false;
+
   /// 直连连续不健康多久后触发自动回退。
   static const Duration directGrace = Duration(milliseconds: 3000);
 
@@ -258,6 +262,7 @@ class DirectConnectController extends ChangeNotifier {
     final healthy = cs == 'connectionStateReady' || cs == 'connectionStateUpdating';
     final bad = cs == 'connectionStateConnecting' || cs == 'connectionStateWaitingForNetwork';
     if (healthy) {
+      _cachedActive = false;
       _cancelConnectTimer();
       _retryTimer?.cancel();
       _retryTimer = null;
@@ -265,14 +270,16 @@ class DirectConnectController extends ChangeNotifier {
     }
     if (!bad) return;
     if (_connectTimer != null && _connectTimer!.isActive) return;
-    _connectTimer = Timer(directGrace, () {
+    final grace = _cachedActive ? const Duration(seconds: 10) : directGrace;
+    _connectTimer = Timer(grace, () {
       _connectTimer = null;
       if (_disposed || fallbackActive || _running) return;
       final cur = _state.account;
       if (cur == null || cur.demo || cur.handle <= 0) return;
       final c = cur.connectionState;
       if (c != 'connectionStateConnecting' && c != 'connectionStateWaitingForNetwork') return;
-      _state.core.log('auto route: direct unavailable (${cur.key} $c), probing mtproxy silently');
+      _cachedActive = false;
+      _state.core.log('auto route: route unavailable (${cur.key} $c), probing mtproxy silently');
       unawaited(runCheck());
     });
   }
@@ -316,6 +323,20 @@ class DirectConnectController extends ChangeNotifier {
       }
     }
     _state.core.log('auto route: start direct reset failed ${acc.key}: $lastErr');
+  }
+
+  /// 启动时直接复用上次验证可用的线路；Rust 端也持久化了同一节点，已连上时不会重复重连。
+  Future<void> applyCachedOnStart(TdAccount acc) async {
+    final p = best;
+    if (p == null || acc.demo || acc.handle <= 0) return;
+    _cachedActive = true;
+    try {
+      await applyProxy(acc, p);
+      _appliedKeys.add(acc.key);
+      _state.core.log('auto route: reuse cached ${p.display} for ${acc.key}');
+    } catch (e) {
+      _state.core.log('auto route: reuse cached failed ${acc.key}: $e');
+    }
   }
 
   /// 把当前已选中的免代理线路应用到指定账号（用于回退期间新启动/刚就绪的账号）。
@@ -469,6 +490,13 @@ class DirectConnectController extends ChangeNotifier {
           } catch (e) {
             fails.add('${acc.key}：$e');
           }
+        }
+        if (applied == 0 &&
+            fails.isNotEmpty &&
+            _state.accounts.any((a) => !a.demo && a.handle > 0)) {
+          _finishStep(2, 'fail', fails.first);
+          _fail('免代理线路连接失败，稍后自动重试：${fails.first}');
+          return;
         }
         fallbackActive = true;
         _retryTimer?.cancel();
@@ -635,7 +663,7 @@ class DirectConnectController extends ChangeNotifier {
     if (acc.demo || acc.handle <= 0) return;
     int? existing;
     try {
-      final res = await acc.invoke('getProxies', null, const Duration(seconds: 6));
+      final res = await acc.invoke('getProxies', null, const Duration(seconds: 10));
       final list = res['proxies'];
       if (list is List) {
         for (final raw in list) {
@@ -654,9 +682,9 @@ class DirectConnectController extends ChangeNotifier {
       }
     } catch (_) {}
     if (existing != null) {
-      await acc.invokeChecked('enableProxy', {'proxy_id': existing}, const Duration(seconds: 8));
+      await acc.invokeChecked('enableProxy', {'proxy_id': existing}, const Duration(seconds: 15));
     } else {
-      await acc.invokeChecked('addProxy', {'proxy': p.toTdlib(), 'enable': true}, const Duration(seconds: 8));
+      await acc.invokeChecked('addProxy', {'proxy': p.toTdlib(), 'enable': true}, const Duration(seconds: 15));
     }
   }
 
