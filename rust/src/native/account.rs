@@ -3049,9 +3049,27 @@ impl NativeAccount {
             ("token_type", int(token_type)),
             ("token", string(token)),
             ("app_sandbox", bool_val(false)),
-            ("secret", bytes(Vec::new())),
+            ("secret", bytes(Self::push_secret_bytes(dev))),
             ("other_uids", vec(Vec::<TlValue>::new())),
         ]))
+    }
+
+    fn push_secret_bytes(dev: &Json) -> Vec<u8> {
+        let encrypt = dev.get("encrypt").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !encrypt { return Vec::new(); }
+        let hex = dev.text_of("secret").trim().to_ascii_lowercase();
+        if hex.len() != 512 { return Vec::new(); }
+        let mut out = Vec::with_capacity(256);
+        let bytes = hex.as_bytes();
+        for i in (0..bytes.len()).step_by(2) {
+            let hi = (bytes[i] as char).to_digit(16);
+            let lo = (bytes[i + 1] as char).to_digit(16);
+            match (hi, lo) {
+                (Some(h), Some(l)) => out.push(((h << 4) | l) as u8),
+                _ => return Vec::new(),
+            }
+        }
+        out
     }
 
     fn register_device(&mut self, req: &Json) -> Result<Json, RpcError> {
@@ -4533,19 +4551,29 @@ impl NativeAccount {
                         let id = photo.get_i64("id");
                         if id == 0 { return; }
                         let mut size = 0i64;
+                        let mut thumb_type = String::new();
                         for s in photo.get_vec("sizes").unwrap_or(&[]) {
                             if let TlValue::Object(so) = s {
+                                if ctor_is(so, "photoSizeEmpty") || ctor_is(so, "photoStrippedSize") { continue; }
+                                let typ = so.get_str("type");
+                                if typ.is_empty() { continue; }
                                 let sz = if ctor_is(so, "photoSizeProgressive") {
                                     so.get_vec("sizes").and_then(|v| v.last()).map(|v| match v { TlValue::Int(x) => *x as i64, _ => 0 }).unwrap_or(0)
                                 } else { so.get_i32("size") as i64 };
-                                size = size.max(sz);
+                                if thumb_type.is_empty() || sz >= size {
+                                    size = sz.max(0);
+                                    thumb_type = typ;
+                                }
                             }
                         }
+                        // upload.getFile 的 inputPhotoFileLocation 必须携带实际存在的 thumb_size，
+                        // 之前传空字符串会导致照片下载失败；这里始终选最大尺寸对应的 type。
+                        if thumb_type.is_empty() { return; }
                         let loc = obj("inputPhotoFileLocation", vec![
                             ("id", long(id)),
                             ("access_hash", long(photo.get_i64("access_hash"))),
                             ("file_reference", bytes(photo.get_bytes("file_reference"))),
-                            ("thumb_size", string("")),
+                            ("thumb_size", string(thumb_type)),
                         ]);
                         let path = self.file_path_for(id, ".jpg");
                         let dc_id = photo.get_i32("dc_id");
@@ -4590,18 +4618,23 @@ impl NativeAccount {
 
     fn fetch_file_range_timeout(&mut self, info: &FileLoc, offset: i64, limit: i64, timeout: Option<Duration>) -> Result<Vec<u8>, RpcError> {
         const BLOCK: i64 = 4096;
+        const MB: i64 = 1024 * 1024;
         const MAX_CHUNK: i64 = 512 * 1024;
         let offset = offset.max(0);
         let limit = limit.max(0);
         let mut data = Vec::with_capacity(limit as usize);
         if limit == 0 { return Ok(data); }
         let end = offset.saturating_add(limit);
-        // upload.getFile 要求 offset 与 limit 都按 4096 对齐；文件尾块或任意区间请求
-        // 以前直接传未对齐 limit 会触发 LIMIT_INVALID。这里始终按块对齐请求，再切出需要的区间。
+        // upload.getFile 要求 offset 与 limit 按 4096 对齐，且未带 precise 时单次请求
+        // 不能跨越 1MB 边界；文件尾块或任意区间请求以前会触发 LIMIT_INVALID。
+        // 这里按块对齐，并把每次请求限制在当前 1MB 区间内，再切出需要的字节。
         let mut block_start = offset - offset % BLOCK;
         while block_start < end {
             let want = (end - block_start).min(MAX_CHUNK);
-            let aligned_limit = ((want + BLOCK - 1) / BLOCK * BLOCK).min(MAX_CHUNK) as i32;
+            let aligned_want = ((want + BLOCK - 1) / BLOCK * BLOCK).min(MAX_CHUNK);
+            let mb_boundary = (block_start / MB + 1) * MB;
+            let room_in_mb = (mb_boundary - block_start).max(BLOCK);
+            let aligned_limit = aligned_want.min(room_in_mb).min(MAX_CHUNK) as i32;
             let req = obj("upload.getFile", vec![
                 ("location", object(info.location.clone())),
                 ("offset", long(block_start)),

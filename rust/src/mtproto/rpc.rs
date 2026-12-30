@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -132,6 +133,42 @@ pub fn dc_addr(dc_id: i32) -> (&'static str, u16) {
     }
 }
 
+/// 同一 DC 的多个官方入口与端口，用于直连时并行探测最快且真正能完成 MTProto 往返的线路。
+/// 只使用固定 IPv4/IPv6 地址，不依赖 DNS，也不引入任何代理节点。
+pub fn dc_candidates(dc_id: i32) -> Vec<SocketAddr> {
+    let (ips, v6): (&[&str], &str) = match dc_id {
+        1 => (&["149.154.175.50", "149.154.175.53"], "2001:b28:f23d:f001::a"),
+        2 => (&["149.154.167.50", "149.154.167.51"], "2001:67c:4e8:f002::a"),
+        3 => (&["149.154.175.100"], "2001:b28:f23d:f003::a"),
+        4 => (&["149.154.167.91", "149.154.167.92"], "2001:67c:4e8:f004::a"),
+        5 => (&["91.108.56.130", "149.154.171.5"], "2001:b28:f23f:f005::a"),
+        _ => (&["149.154.167.50", "149.154.167.51"], "2001:67c:4e8:f002::a"),
+    };
+    let mut out = Vec::new();
+    let mut push = |host: &str, port: u16| {
+        let text = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        if let Ok(addr) = text.parse::<SocketAddr>() {
+            if !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
+    };
+    for (i, host) in ips.iter().enumerate() {
+        push(host, 443);
+        // 第一个地址同时尝试 Telegram 官方备用端口，绕开运营商对 443 端口的单独限速。
+        if i == 0 {
+            push(host, 5222);
+            push(host, 80);
+        }
+    }
+    push(v6, 443);
+    out
+}
+
 pub struct MtClient {
     transport: ObfuscatedIntermediate,
     pub session: EncryptedSession,
@@ -227,12 +264,61 @@ impl MtClient {
         proxy: Option<&ProxyConfig>,
         timeout: Duration,
     ) -> Result<Self, String> {
-        let (host, port) = dc_addr(dc_id);
-        let transport = match proxy {
-            Some(p) => ObfuscatedIntermediate::connect_proxied(p, dc_id, timeout),
-            None => ObfuscatedIntermediate::connect(format!("{host}:{port}").as_str(), timeout),
+        if let Some(p) = proxy {
+            let transport = ObfuscatedIntermediate::connect_proxied(p, dc_id, timeout)
+                .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
+            return Ok(Self::from_saved_transport(transport, dc_id, api_id, identity, saved));
         }
-        .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
+        let candidates = dc_candidates(dc_id);
+        if candidates.is_empty() {
+            return Err(format!("连接 DC{dc_id} 失败：没有可用入口"));
+        }
+        let probe_timeout = timeout.max(Duration::from_millis(1200));
+        let deadline = Instant::now() + timeout;
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Self, String>>();
+        let mut spawned = 0usize;
+        for addr in candidates {
+            let tx_one = tx.clone();
+            let identity_one = identity.clone();
+            let saved_one = saved.clone();
+            let spawn_res = std::thread::Builder::new()
+                .name(format!("ngmt-probe-{dc_id}"))
+                .spawn(move || {
+                    let r = Self::probe_saved_endpoint(addr, dc_id, api_id, identity_one, &saved_one, probe_timeout);
+                    let _ = tx_one.send(r);
+                });
+            if spawn_res.is_ok() {
+                spawned += 1;
+            }
+        }
+        drop(tx);
+        if spawned == 0 {
+            let transport = ObfuscatedIntermediate::connect(format!("{}:{}", dc_addr(dc_id).0, dc_addr(dc_id).1).as_str(), timeout)
+                .map_err(|e| format!("连接 DC{dc_id} 失败：{e}"))?;
+            return Ok(Self::from_saved_transport(transport, dc_id, api_id, identity, saved));
+        }
+        let mut last_err = String::from("连接超时");
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(Ok(client)) => return Ok(client),
+                Ok(Err(e)) => last_err = e,
+                Err(_) => break,
+            }
+        }
+        Err(format!("连接 DC{dc_id} 失败：{last_err}"))
+    }
+
+    fn from_saved_transport(
+        transport: ObfuscatedIntermediate,
+        dc_id: i32,
+        api_id: i32,
+        identity: ClientIdentity,
+        saved: &SavedAuth,
+    ) -> Self {
         let session_id = i64::from_le_bytes(random_bytes(8).try_into().unwrap());
         let session = EncryptedSession::new(
             saved.auth_key,
@@ -240,7 +326,7 @@ impl MtClient {
             session_id,
             saved.time_offset,
         );
-        Ok(Self {
+        Self {
             transport,
             session,
             dc_id,
@@ -249,7 +335,27 @@ impl MtClient {
             initialized: false,
             pending_updates: VecDeque::new(),
             rpc_timeout: DEFAULT_RPC_TIMEOUT,
-        })
+        }
+    }
+
+    fn probe_saved_endpoint(
+        addr: SocketAddr,
+        dc_id: i32,
+        api_id: i32,
+        identity: ClientIdentity,
+        saved: &SavedAuth,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let transport = ObfuscatedIntermediate::connect_socket(addr, timeout)
+            .map_err(|e| format!("{addr} 连接失败：{e}"))?;
+        let mut client = Self::from_saved_transport(transport, dc_id, api_id, identity, saved);
+        // 只做一条轻量 RPC：能完成 MTProto 往返的入口才是真正可用的线路，
+        // 避免运营商只放行 TCP 握手但后续数据全部丢包时误判连接成功。
+        let req = obj("help.getNearestDc", vec![]);
+        match client.call_raw_timeout(&req, timeout) {
+            Ok(_) => Ok(client),
+            Err(e) => Err(format!("{addr} {}", e.message)),
+        }
     }
 
     pub fn auth_key_id(&self) -> [u8; 8] {

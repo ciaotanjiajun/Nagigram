@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'chat_history_logic.dart';
 import 'contact_share.dart';
 import 'downloads_store.dart';
+import 'fcm_bridge.dart';
 import 'local_file_picker.dart';
 import 'media_send.dart';
 import 'message_search.dart';
@@ -1272,11 +1273,14 @@ class TdAccount extends ChangeNotifier {
     if (demo || connectionState != 'connectionStateReady') return;
     if (_registeredPushToken == trimmed) return;
     try {
+      final secret = await FcmBridge.instance.fetchPushSecret();
+      final encrypted = secret != null && secret.length == 512;
       await invokeChecked('registerDevice', {
         'device_token': {
           '@type': 'deviceTokenFirebaseCloudMessaging',
           'token': trimmed,
-          'encrypt': false,
+          'encrypt': encrypted,
+          'secret': secret ?? '',
         },
         'other_user_ids': <int>[],
       }, const Duration(seconds: 50));

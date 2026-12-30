@@ -141,6 +141,20 @@ class FcmBridge {
     return _token;
   }
 
+  /// 当前设备的 256 字节推送加密密钥，供 registerDevice.secret 使用。
+  Future<String?> fetchPushSecret() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final secret = await _channel.invokeMethod<String>('getPushSecret');
+      if (secret != null && secret.trim().length == 512) {
+        return secret.trim().toLowerCase();
+      }
+    } catch (_) {
+      // 旧宿主没有该方法时退回明文推送注册。
+    }
+    return null;
+  }
+
   Future<void> setNotificationsEnabled(bool enabled) async {
     if (!Platform.isAndroid) return;
     try {

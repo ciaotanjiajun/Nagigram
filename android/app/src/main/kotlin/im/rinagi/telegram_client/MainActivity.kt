@@ -334,6 +334,11 @@ class MainActivity : FlutterActivity() {
                         result.success(cached)
                     }
                 }
+                "getPushSecret" -> {
+                    // 256 字节 hex；Dart 注册推送时作为 account.registerDevice 的 secret，
+                    // Kotlin 侧解密 p 字段时读取同一把 key。
+                    result.success(NagigramPushCrypto.getOrCreateSecretHex(this))
+                }
                 "requestNotificationPermission" -> {
                     if (NagigramNotifications.canPost(this)) {
                         result.success(true)

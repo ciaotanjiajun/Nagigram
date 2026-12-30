@@ -4,7 +4,7 @@
 //! + 4 字节发送序号 + payload + 4 字节 CRC32。
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -292,6 +292,26 @@ impl ObfuscatedIntermediate {
 
     pub fn connect<A: ToSocketAddrs>(addr: A, timeout: Duration) -> io::Result<Self> {
         let mut stream = Self::connect_tcp(addr, timeout)?;
+        let (head, tx, rx) = build_obfuscated_init(0xee, None, None);
+        stream.write_all(&head)?;
+        stream.flush()?;
+        Ok(Self {
+            stream,
+            tx,
+            rx,
+            framing: Framing::Intermediate,
+            is_tls: false,
+            rx_wire: Vec::new(),
+            rx_plain: Vec::new(),
+        })
+    }
+
+    /// 直接连接一个已经解析好的 SocketAddr，避免在连接竞争路径里反复做 DNS 解析。
+    pub fn connect_socket(addr: SocketAddr, timeout: Duration) -> io::Result<Self> {
+        let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         let (head, tx, rx) = build_obfuscated_init(0xee, None, None);
         stream.write_all(&head)?;
         stream.flush()?;
