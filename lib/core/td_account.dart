@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'chat_history_logic.dart';
+import 'call_models.dart';
 import 'contact_share.dart';
 import 'local_cache.dart';
 import 'downloads_store.dart';
@@ -266,6 +267,16 @@ class TdAccount extends ChangeNotifier {
 
   /// 实时新消息流：updateNewMessage 到达时推送，供 Timeline 等页面做增量更新。
   Stream<TgMessage> get newMessages => _newMessageController.stream;
+
+  /// 当前所有通话会话，key 为 Telegram 通话 id。
+  final Map<int, TgCall> calls = <int, TgCall>{};
+  final StreamController<TgCall> _callController =
+      StreamController<TgCall>.broadcast();
+  final StreamController<TgCallSignaling> _callSignalingController =
+      StreamController<TgCallSignaling>.broadcast();
+
+  Stream<TgCall> get callUpdates => _callController.stream;
+  Stream<TgCallSignaling> get callSignaling => _callSignalingController.stream;
 
   /// 读取当前账号的 Timeline 已读位置。
   Map<int, int> loadTimelineReadPositions() => decodeTimelineReadPositions(
@@ -645,6 +656,12 @@ class TdAccount extends ChangeNotifier {
     if (!_newMessageController.isClosed) {
       unawaited(_newMessageController.close());
     }
+    if (!_callController.isClosed) {
+      unawaited(_callController.close());
+    }
+    if (!_callSignalingController.isClosed) {
+      unawaited(_callSignalingController.close());
+    }
     if (h > 0 && !demo) {
       _core.accountDestroy(h);
     }
@@ -756,6 +773,26 @@ class TdAccount extends ChangeNotifier {
             }
           }
           notifyListeners();
+        }
+        break;
+      case 'updateCall':
+        final raw = d['call'];
+        if (raw is Map) {
+          final call = TgCall.fromRaw(Map<String, dynamic>.from(raw));
+          calls[call.id] = call;
+          if (!_callController.isClosed) _callController.add(call);
+          notifyListeners();
+        }
+        break;
+      case 'updateCallSignaling':
+        final _callId = _int(d['call_id']);
+        final _payload = (d['payload'] ?? '').toString();
+        if (_callId != 0 && _payload.isNotEmpty) {
+          if (!_callSignalingController.isClosed) {
+            _callSignalingController.add(
+              TgCallSignaling(callId: _callId, payload: _payload),
+            );
+          }
         }
         break;
       case 'updateOption':
@@ -6946,6 +6983,143 @@ class TdAccount extends ChangeNotifier {
     } catch (e) {
       lastError = e.toString().replaceFirst('Exception: ', '');
       return false;
+    }
+  }
+
+  // ─────────────── 语音与视频通话 ───────────────
+
+  TgCall? _callFromResponse(Map<String, dynamic> raw) {
+    final callRaw = raw['call'];
+    if (callRaw is Map) {
+      return TgCall.fromRaw(Map<String, dynamic>.from(callRaw));
+    }
+    if (raw['id'] != null) {
+      return TgCall.fromRaw(raw);
+    }
+    return null;
+  }
+
+  Future<TgCall?> startCall(int userId, {bool video = false}) async {
+    if (demo) {
+      lastError = '演示模式不支持通话';
+      return null;
+    }
+    try {
+      final raw = await invokeChecked('startCall', {
+        'user_id': userId,
+        'video': video,
+      }, const Duration(seconds: 35));
+      final call = _callFromResponse(raw);
+      if (call != null) {
+        calls[call.id] = call;
+        notifyListeners();
+      }
+      return call;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<TgCall?> acceptCall(int callId) async {
+    if (demo) return null;
+    try {
+      final raw = await invokeChecked('acceptCall', {
+        'call_id': callId,
+      }, const Duration(seconds: 35));
+      final call = _callFromResponse(raw);
+      if (call != null) {
+        calls[call.id] = call;
+        notifyListeners();
+      }
+      return call;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<TgCall?> confirmCall(int callId, String gBHex) async {
+    if (demo) return null;
+    try {
+      final raw = await invokeChecked('confirmCall', {
+        'call_id': callId,
+        'g_b': gBHex,
+      }, const Duration(seconds: 35));
+      final call = _callFromResponse(raw);
+      if (call != null) {
+        calls[call.id] = call;
+        notifyListeners();
+      }
+      return call;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<bool> discardCall(
+    int callId, {
+    String reason = 'hangup',
+    int duration = 0,
+    bool? video,
+  }) async {
+    if (demo) return true;
+    try {
+      await invokeChecked('discardCall', {
+        'call_id': callId,
+        'reason': reason,
+        'duration': duration,
+        'video': video ?? (calls[callId]?.video ?? false),
+      }, const Duration(seconds: 25));
+      final old = calls[callId];
+      if (old != null) {
+        calls[callId] = TgCall(
+          id: old.id,
+          accessHash: old.accessHash,
+          userId: old.userId,
+          video: old.video,
+          outgoing: old.outgoing,
+          state: 'discarded',
+          keyFingerprint: old.keyFingerprint,
+          started: old.started,
+          connections: old.connections,
+        );
+        notifyListeners();
+      }
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> sendCallSignaling(int callId, String payload) async {
+    if (demo) return false;
+    try {
+      await invokeChecked('sendCallSignaling', {
+        'call_id': callId,
+        'payload': payload,
+      }, const Duration(seconds: 25));
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<TgCall?> getCallState(int callId) async {
+    if (demo) return calls[callId];
+    try {
+      final raw = await invokeChecked('getCallState', {
+        'call_id': callId,
+      }, const Duration(seconds: 20));
+      final call = _callFromResponse(raw);
+      if (call != null) calls[call.id] = call;
+      return call;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
     }
   }
 
