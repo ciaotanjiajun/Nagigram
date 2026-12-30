@@ -2013,3 +2013,41 @@ String formatChatListTime(int unixSeconds) {
   final mm = d.minute.toString().padLeft(2, '0');
   return '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} $hh:$mm';
 }
+
+/// 贴纸搜索结果：缩略图用于选择器展示，发送时回传文档编号与引用。
+class TgStickerResult {
+  const TgStickerResult({
+    required this.id,
+    required this.accessHash,
+    required this.fileReference,
+    required this.thumbFileId,
+    this.emoji = '',
+    this.mimeType = '',
+    this.width = 0,
+    this.height = 0,
+  });
+
+  final int id;
+  final int accessHash;
+  final String fileReference;
+  final int thumbFileId;
+  final String emoji;
+  final String mimeType;
+  final int width;
+  final int height;
+
+  factory TgStickerResult.fromJson(Map<String, dynamic> json) {
+    int readInt(String key) =>
+        json[key] is num ? (json[key] as num).toInt() : 0;
+    return TgStickerResult(
+      id: readInt('id'),
+      accessHash: readInt('access_hash'),
+      fileReference: (json['file_reference'] as String?) ?? '',
+      thumbFileId: readInt('thumb_file_id'),
+      emoji: (json['emoji'] as String?) ?? '',
+      mimeType: (json['mime_type'] as String?) ?? '',
+      width: readInt('width'),
+      height: readInt('height'),
+    );
+  }
+}

@@ -27,6 +27,7 @@ import 'media_player_page.dart';
 import 'message_menu.dart';
 import 'photo_preview_page.dart';
 import 'poll_view.dart';
+import 'sticker_picker.dart';
 import 'touch_feedback.dart';
 import 'translator_labels.dart';
 import 'voice_record_sheet.dart';
@@ -1016,6 +1017,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         onReaction: (emoji) => _toggleReaction(m, emoji),
         onVotePoll: (values) =>
             widget.account.votePoll(widget.chatId, m.id, values),
+        onRefreshPoll: () =>
+            widget.account.refreshPollResults(widget.chatId, m.id),
       ),
     );
     return _wrapSelection([m], bubble);
@@ -1987,6 +1990,174 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _pickAndSendSticker() async {
+    if (_sending || _sendingMedia) return;
+    _inputFocus.unfocus();
+    final sticker = await showStickerPicker(context, widget.account);
+    if (sticker == null || !mounted) return;
+    final replying = _replyTarget;
+    setState(() => _sendingMedia = true);
+    try {
+      await widget.account.sendSticker(
+        widget.chatId,
+        sticker,
+        replyToMessageId: replying?.id,
+      );
+      if (mounted) {
+        setState(() => _replyTarget = null);
+        _scrollToBottom(animate: true);
+      }
+    } catch (e) {
+      _toast('发送贴纸失败：${_errorText(e)}');
+    } finally {
+      if (mounted) setState(() => _sendingMedia = false);
+    }
+  }
+
+  Future<DateTime?> _pickScheduleTime() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '定时发送',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.schedule_rounded),
+                title: const Text('1 小时后'),
+                onTap: () => Navigator.of(sheetContext).pop('1h'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.schedule_rounded),
+                title: const Text('3 小时后'),
+                onTap: () => Navigator.of(sheetContext).pop('3h'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.wb_sunny_outlined),
+                title: const Text('明天 09:00'),
+                onTap: () => Navigator.of(sheetContext).pop('tomorrow9'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.nightlight_outlined),
+                title: const Text('明天 20:00'),
+                onTap: () => Navigator.of(sheetContext).pop('tomorrow20'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.event_outlined),
+                title: const Text('选择日期与时间…'),
+                onTap: () => Navigator.of(sheetContext).pop('custom'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || picked == null) return null;
+    final now = DateTime.now();
+    if (picked == '1h') return now.add(const Duration(hours: 1));
+    if (picked == '3h') return now.add(const Duration(hours: 3));
+    if (picked == 'tomorrow9') {
+      final d = DateTime(now.year, now.month, now.day).add(
+        const Duration(days: 1),
+      );
+      return DateTime(d.year, d.month, d.day, 9);
+    }
+    if (picked == 'tomorrow20') {
+      final d = DateTime(now.year, now.month, now.day).add(
+        const Duration(days: 1),
+      );
+      return DateTime(d.year, d.month, d.day, 20);
+    }
+    final initial = now.add(const Duration(hours: 1));
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return null;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null) return null;
+    return DateTime(date.year, date.month, date.day, time.hour, time.minute);
+  }
+
+  String _scheduleLabel(DateTime dt) {
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '${dt.month}月${dt.day}日 $hh:$mm';
+  }
+
+  Future<void> _scheduleCurrentDraft() async {
+    if (_sending || _sendingMedia) return;
+    if (_editTarget != null) {
+      _toast('编辑消息不支持定时发送');
+      return;
+    }
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty) {
+      _toast('先在输入框写好要定时发送的文字');
+      return;
+    }
+    _inputFocus.unfocus();
+    final scheduled = await _pickScheduleTime();
+    if (!mounted || scheduled == null) return;
+    if (!scheduled.isAfter(DateTime.now())) {
+      _toast('定时发送时间必须晚于当前时间');
+      return;
+    }
+    final replying = _replyTarget;
+    setState(() => _sending = true);
+    try {
+      await widget.account.scheduleMessage(
+        widget.chatId,
+        text,
+        scheduled.millisecondsSinceEpoch ~/ 1000,
+        replyToMessageId: replying?.id,
+      );
+      if (!mounted) return;
+      _inputCtrl.clear();
+      widget.account.setDraft(widget.chatId, '');
+      setState(() => _replyTarget = null);
+      _toast('已定时发送 · ${_scheduleLabel(scheduled)}');
+    } catch (e) {
+      _toast('定时发送失败：${_errorText(e)}');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _showScheduledMessages() async {
+    if (_sending || _sendingMedia) return;
+    _inputFocus.unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: 0.6,
+        child: _ScheduledMessagesSheet(
+          account: widget.account,
+          chatId: widget.chatId,
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickAndSendVoice() async {
     if (_sending || _sendingMedia) return;
     _inputFocus.unfocus();
@@ -2611,7 +2782,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
                         popUpAnimationStyle: AnimationStyle.noAnimation,
-                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人 · 投票',
+                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人 · 投票 · 贴纸 · 定时',
                         enabled: !_sending && !_sendingMedia,
                         onSelected: (action) {
                           if (action == 'contact') {
@@ -2620,6 +2791,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             unawaited(_pickAndSendVoice());
                           } else if (action == 'poll') {
                             unawaited(_createPoll());
+                          } else if (action == 'sticker') {
+                            unawaited(_pickAndSendSticker());
+                          } else if (action == 'schedule') {
+                            unawaited(_scheduleCurrentDraft());
+                          } else if (action == 'scheduled') {
+                            unawaited(_showScheduledMessages());
                           } else {
                             unawaited(
                               _pickAndSendMedia(
@@ -2705,6 +2882,36 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 Icon(Icons.poll_outlined, size: 20),
                                 SizedBox(width: 10),
                                 Text('创建投票'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'sticker',
+                            child: Row(
+                              children: [
+                                Icon(Icons.emoji_emotions_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('发送贴纸'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'schedule',
+                            child: Row(
+                              children: [
+                                Icon(Icons.schedule_send_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('定时发送'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'scheduled',
+                            child: Row(
+                              children: [
+                                Icon(Icons.upcoming_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('定时消息'),
                               ],
                             ),
                           ),
@@ -2923,6 +3130,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onRetrySticker,
     this.onReaction,
     this.onVotePoll,
+    this.onRefreshPoll,
   });
 
   final TgMessage message;
@@ -2953,6 +3161,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onRetrySticker;
   final void Function(String emoji)? onReaction;
   final Future<void> Function(List<String> optionValues)? onVotePoll;
+  final Future<void> Function()? onRefreshPoll;
 
   Widget _locationView(BuildContext context, Color fg) {
     final scheme = Theme.of(context).colorScheme;
@@ -4393,6 +4602,7 @@ class _MessageBubble extends StatelessWidget {
                         onVote: (values) async {
                           await onVotePoll?.call(values);
                         },
+                        onRefresh: onRefreshPoll,
                       ),
                     ),
                   ] else if (message.isAnyLocation) ...[
@@ -4998,6 +5208,256 @@ class _DraftTranslateDialogState extends State<_DraftTranslateDialog> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ScheduledMessagesSheet extends StatefulWidget {
+  const _ScheduledMessagesSheet({required this.account, required this.chatId});
+
+  final TdAccount account;
+  final int chatId;
+
+  @override
+  State<_ScheduledMessagesSheet> createState() =>
+      _ScheduledMessagesSheetState();
+}
+
+class _ScheduledMessagesSheetState extends State<_ScheduledMessagesSheet> {
+  List<TgMessage> _items = const <TgMessage>[];
+  bool _loading = true;
+  String? _error;
+  final Set<int> _cancelling = <int>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final list = await widget.account.scheduledMessages(widget.chatId);
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _cancel(TgMessage m) async {
+    if (_cancelling.contains(m.id)) return;
+    unawaited(TouchFeedback.heavy());
+    setState(() => _cancelling.add(m.id));
+    try {
+      await widget.account.deleteScheduledMessage(widget.chatId, m.id);
+      if (!mounted) return;
+      setState(() {
+        _items = _items.where((x) => x.id != m.id).toList(growable: false);
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已取消定时消息')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '取消定时消息失败：${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _cancelling.remove(m.id));
+    }
+  }
+
+  String _whenLabel(int unixSeconds) {
+    if (unixSeconds <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000);
+    return '${d.year}年${d.month}月${d.day}日 ${formatTimeHm(unixSeconds)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SafeArea(
+      top: false,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 6, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '定时消息',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '到点由 Telegram 发送，当前仅支持文字消息',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '刷新',
+                  onPressed: _loading ? null : _load,
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: _buildBody(scheme)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(ColorScheme scheme) {
+    if (_loading) {
+      return const Center(
+        child: SizedBox(
+          width: 22,
+          height: 22,
+          child: CircularProgressIndicator(strokeWidth: 2.4),
+        ),
+      );
+    }
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.cloud_off_rounded, size: 36, color: scheme.error),
+              const SizedBox(height: 10),
+              Text(
+                '读取定时消息失败：$_error',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.tonal(onPressed: _load, child: const Text('重试')),
+            ],
+          ),
+        ),
+      );
+    }
+    if (_items.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.schedule_send_outlined,
+                size: 40,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '没有待发送的定时消息',
+                style: TextStyle(fontSize: 14, color: scheme.onSurface),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '在输入框写好文字后，点附件菜单里的「定时发送」',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+      itemCount: _items.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        final m = _items[index];
+        final busy = _cancelling.contains(m.id);
+        return Container(
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            children: [
+              Icon(Icons.schedule_rounded, size: 20, color: scheme.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      m.text.trim().isEmpty ? '[非文字消息]' : m.text.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      _whenLabel(m.date),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '取消定时消息',
+                onPressed: busy ? null : () => _cancel(m),
+                icon: busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.close_rounded, size: 19),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

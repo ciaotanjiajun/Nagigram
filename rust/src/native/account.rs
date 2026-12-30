@@ -1045,6 +1045,12 @@ impl NativeAccount {
             "sendPoll" => self.send_poll(req),
             "sendVote" => self.send_vote(req),
             "sendAlbum" => self.send_album(req),
+            "searchStickers" => self.search_stickers(req),
+            "sendSticker" => self.send_sticker(req),
+            "getScheduledMessages" => self.get_scheduled_messages(req),
+            "deleteScheduledMessage" => self.delete_scheduled_message(req),
+            "scheduleMessage" => self.schedule_message(req),
+            "getPollResults" => self.get_poll_results(req),
             "saveDraft" => self.save_draft(req),
             "sendReaction" => self.send_reaction(req),
             "downloadFile" => self.download_file(req),
@@ -5259,6 +5265,263 @@ impl NativeAccount {
             ("options", vec(options)),
         ]);
         let res = self.call(call)?;
+        self.process_updates_result(&res);
+        Ok(empty_ok())
+    }
+
+    fn get_poll_results(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let message_id = j_i32(req, "message_id");
+        if message_id <= 0 {
+            return Err(RpcError::new(400, "缺少投票消息编号"));
+        }
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "加密聊天暂不支持投票结果刷新"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let call = obj("messages.getPollResults", vec![
+            ("peer", object(peer)),
+            ("msg_id", int(message_id)),
+        ]);
+        let res = self.call(call)?;
+        self.process_updates_result(&res);
+        Ok(empty_ok())
+    }
+
+    fn sticker_json_from_doc(&mut self, doc: &TlObject) -> Json {
+        let id = doc.get_i64("id");
+        let mime = doc.get_str("mime_type");
+        let size = doc.get_i64("size");
+        let dc_id = doc.get_i32("dc_id");
+        let mut emoji = String::new();
+        let mut width = 0i32;
+        let mut height = 0i32;
+        for attr in doc.get_vec("attributes").unwrap_or(&[]) {
+            if let TlValue::Object(o) = attr {
+                if ctor_is(o, "documentAttributeSticker") {
+                    emoji = o.get_str("alt");
+                } else if ctor_is(o, "documentAttributeImageSize") {
+                    width = o.get_i32("w");
+                    height = o.get_i32("h");
+                }
+            }
+        }
+        let mut thumb_type = String::new();
+        let mut thumb_size = 0i64;
+        for t in doc.get_vec("thumbs").unwrap_or(&[]) {
+            if let TlValue::Object(so) = t {
+                let typ = so.get_str("type");
+                if typ.is_empty() { continue; }
+                let sz = if ctor_is(so, "photoSizeProgressive") {
+                    so.get_vec("sizes").and_then(|v| v.last()).map(|v| match v { TlValue::Int(x) => *x as i64, _ => 0 }).unwrap_or(0)
+                } else if ctor_is(so, "photoSize") {
+                    so.get_i32("size") as i64
+                } else if ctor_is(so, "photoCachedSize") {
+                    so.get_bytes("bytes").len() as i64
+                } else {
+                    continue;
+                };
+                if thumb_type.is_empty() || sz > thumb_size {
+                    thumb_type = typ;
+                    thumb_size = sz;
+                }
+            }
+        }
+        // 贴纸搜索结果的缩略图使用负数独立编号，避免与聊天里同一文档的完整文件缓存路径冲突。
+        let thumb_fid = if id > 0 { -id } else { id };
+        let (loc, path, file_size) = if !thumb_type.is_empty() {
+            let loc = obj("inputDocumentFileLocation", vec![
+                ("id", long(id)),
+                ("access_hash", long(doc.get_i64("access_hash"))),
+                ("file_reference", bytes(doc.get_bytes("file_reference"))),
+                ("thumb_size", string(thumb_type.clone())),
+            ]);
+            let path = self.file_path_for(thumb_fid, ".jpg");
+            (loc, path, thumb_size.max(1))
+        } else {
+            let loc = obj("inputDocumentFileLocation", vec![
+                ("id", long(id)),
+                ("access_hash", long(doc.get_i64("access_hash"))),
+                ("file_reference", bytes(doc.get_bytes("file_reference"))),
+                ("thumb_size", string("")),
+            ]);
+            let path = self.file_path_for(thumb_fid, &ext_for_mime(&mime, ""));
+            (loc, path, size.max(1))
+        };
+        self.files.entry(thumb_fid).or_insert_with(|| FileLoc {
+            location: loc,
+            size: file_size,
+            path,
+            kind: 1,
+            decrypt: None,
+            dc_id,
+        });
+        Json::obj(vec![
+            ("@type", "stickerResult".into()),
+            ("id", id.into()),
+            ("thumb_file_id", thumb_fid.into()),
+            ("access_hash", doc.get_i64("access_hash").into()),
+            ("file_reference", Json::Str(base64_encode(&doc.get_bytes("file_reference")))),
+            ("emoji", emoji.into()),
+            ("mime_type", mime.into()),
+            ("size", size.into()),
+            ("width", (width as i64).into()),
+            ("height", (height as i64).into()),
+        ])
+    }
+
+    fn search_stickers(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let query = req.text_of("query");
+        let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(30).clamp(1, 50) as i32;
+        let call = obj("messages.searchStickers", vec![
+            ("q", string(query)),
+            ("emoticon", string("")),
+            ("lang_code", vec(Vec::<TlValue>::new())),
+            ("offset", int(0)),
+            ("limit", int(limit)),
+            ("hash", long(0)),
+        ]);
+        let res = self.call(call)?;
+        let mut list: Vec<Json> = Vec::new();
+        for d in res.get_vec("stickers").unwrap_or(&[]) {
+            if let TlValue::Object(doc) = d {
+                if !ctor_is(doc, "documentEmpty") {
+                    list.push(self.sticker_json_from_doc(doc));
+                }
+            }
+        }
+        Ok(Json::obj(vec![
+            ("@type", "stickers".into()),
+            ("stickers", Json::Arr(list)),
+        ]))
+    }
+
+    fn send_sticker(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "加密聊天暂不支持贴纸"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let sticker_id = j_i64(req, "sticker_id");
+        if sticker_id <= 0 {
+            return Err(RpcError::new(400, "缺少贴纸编号"));
+        }
+        let access_hash = j_i64(req, "access_hash");
+        let file_ref = base64_decode(&req.text_of("file_reference"));
+        let input_doc = obj("inputDocument", vec![
+            ("id", long(sticker_id)),
+            ("access_hash", long(access_hash)),
+            ("file_reference", bytes(file_ref)),
+        ]);
+        let media = obj("inputMediaDocument", vec![("id", object(input_doc))]);
+        self.send_media_and_return(chat_id, peer, req.get("reply_to"), media, "", vec![], random_i64())
+    }
+
+    fn get_scheduled_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let mut result = Vec::new();
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Ok(Json::obj(vec![("@type", "messages".into()), ("messages", Json::Arr(result))]));
+        }
+        let Some(peer) = self.peer_for_chat(chat_id) else {
+            return Ok(Json::obj(vec![("@type", "messages".into()), ("messages", Json::Arr(result))]));
+        };
+        let mut call = obj("messages.getScheduledMessages", vec![
+            ("peer", object(peer)),
+            ("id", vec(Vec::<TlValue>::new())),
+        ]);
+        if chat_id < -1_000_000_000_000 {
+            if let Some(rec) = self.chats.get(&chat_id).cloned() {
+                for (k, v) in call.fields.iter_mut() {
+                    if k == "peer" { *v = object(input_peer_channel(rec.inner_id, rec.access_hash)); }
+                }
+            }
+        }
+        let res = self.call(call)?;
+        for m in res.get_vec("messages").unwrap_or(&[]) {
+            if let TlValue::Object(mo) = m {
+                if ctor_is(mo, "message") {
+                    result.push(message_to_td(mo, self.me_id));
+                }
+            }
+        }
+        Ok(Json::obj(vec![
+            ("@type", "messages".into()),
+            ("messages", Json::Arr(result)),
+        ]))
+    }
+
+    fn delete_scheduled_message(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let message_id = j_i32(req, "message_id");
+        if message_id <= 0 {
+            return Err(RpcError::new(400, "缺少定时消息编号"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let mut call = obj("messages.deleteScheduledMessages", vec![
+            ("peer", object(peer)),
+            ("id", vec(vec![int(message_id)])),
+        ]);
+        if chat_id < -1_000_000_000_000 {
+            if let Some(rec) = self.chats.get(&chat_id).cloned() {
+                for (k, v) in call.fields.iter_mut() {
+                    if k == "peer" { *v = object(input_peer_channel(rec.inner_id, rec.access_hash)); }
+                }
+            }
+        }
+        let res = self.call(call)?;
+        self.process_updates_result(&res);
+        Ok(empty_ok())
+    }
+
+    fn schedule_message(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "加密聊天暂不支持定时发送"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let content = req.get("input_message_content").or_else(|| req.get("content")).ok_or_else(|| RpcError::new(400, "缺少消息内容"))?;
+        let ctype = content.text_of("@type");
+        if ctype != "inputMessageText" {
+            return Err(RpcError::new(400, "定时发送当前仅支持文字消息"));
+        }
+        let text = content.get("text").map(|x| x.text_of("text")).unwrap_or_default();
+        if text.trim().is_empty() {
+            return Err(RpcError::new(400, "定时发送内容不能为空"));
+        }
+        let schedule_date = req.get("schedule_date").and_then(|v| v.as_i64()).unwrap_or(0);
+        if schedule_date <= now_secs() as i64 {
+            return Err(RpcError::new(400, "定时发送时间必须晚于当前时间"));
+        }
+        let ents = tl_entities_from_td(content.get("text").and_then(|x| x.get("entities")).and_then(|x| x.as_arr()));
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("peer", object(peer.clone())),
+            ("message", string(text)),
+            ("random_id", long(random_i64())),
+            ("schedule_date", int(schedule_date as i32)),
+            ("clear_draft", bool_val(true)),
+        ];
+        if !ents.is_empty() {
+            fields.push(("entities", vec(ents)));
+        }
+        if let Some(reply) = req.get("reply_to") {
+            let rname = reply.text_of("@type");
+            if rname == "inputMessageReplyToMessage" || rname == "messageReplyToMessage" {
+                let mid = j_i32(reply, "message_id");
+                if mid > 0 {
+                    fields.push(("reply_to", object(obj("inputReplyToMessage", vec![("reply_to_msg_id", int(mid))]))));
+                }
+            }
+        }
+        let mut request = obj("messages.sendMessage", fields);
+        if chat_id < -1_000_000_000_000 {
+            if let Some(rec) = self.chats.get(&chat_id).cloned() {
+                for (k, v) in request.fields.iter_mut() {
+                    if k == "peer" { *v = object(input_peer_channel(rec.inner_id, rec.access_hash)); }
+                }
+            }
+        }
+        let res = self.call(request)?;
         self.process_updates_result(&res);
         Ok(empty_ok())
     }

@@ -207,6 +207,9 @@ class TdAccount extends ChangeNotifier {
   String? _registeredPushToken;
   String? pushRegistrationError;
   final Map<int, List<TgMessage>> messages = {};
+  final Map<int, List<TgMessage>> _demoScheduledMessages = {};
+  final Map<int, String> _stickerThumbCache = {};
+  final Map<int, Future<String?>> _stickerThumbFutures = {};
   final Map<int, String> userNames = {};
   final Map<int, TgUserInfo> users = {};
   final Map<int, Set<TgMessage>> _videoMessages = {};
@@ -5185,6 +5188,237 @@ class TdAccount extends ChangeNotifier {
       'chat_id': chatId,
       'message_id': messageId,
       'options': optionValues,
+    }, const Duration(seconds: 30));
+  }
+
+  /// 主动向 Telegram 拉取一次投票结果；Rust 会把 updateMessagePoll 转成 updateMessageContent。
+  Future<void> refreshPollResults(int chatId, int messageId) async {
+    if (demo) return;
+    await invokeChecked('getPollResults', {
+      'chat_id': chatId,
+      'message_id': messageId,
+    }, const Duration(seconds: 30));
+  }
+
+  /// 搜索 Telegram 贴纸；空关键词返回服务端推荐结果。
+  Future<List<TgStickerResult>> searchStickers(
+    String query, {
+    int limit = 30,
+  }) async {
+    if (demo) return const <TgStickerResult>[];
+    final resp = await invokeChecked('searchStickers', {
+      'query': query.trim(),
+      'limit': limit,
+    }, const Duration(seconds: 30));
+    final raw = resp['stickers'];
+    if (raw is! List) return const <TgStickerResult>[];
+    final out = <TgStickerResult>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final s = TgStickerResult.fromJson(Map<String, dynamic>.from(item));
+      if (s.id > 0 && s.thumbFileId > 0) out.add(s);
+    }
+    return out;
+  }
+
+  Future<String?> _loadStickerThumb(TgStickerResult sticker) async {
+    final cached = _stickerThumbCache[sticker.thumbFileId];
+    if (cached != null && cached.isNotEmpty && File(cached).existsSync()) {
+      return cached;
+    }
+    if (demo || sticker.thumbFileId <= 0) return null;
+    final res = await invokeChecked('downloadFile', {
+      'file_id': sticker.thumbFileId,
+      'priority': downloadPriority,
+      'offset': 0,
+      'limit': 0,
+      'synchronous': true,
+    }, const Duration(seconds: 60));
+    final local = res['local'];
+    final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+    final done = local is Map && local['is_downloading_completed'] == true;
+    if (done && path.isNotEmpty && File(path).existsSync()) {
+      _stickerThumbCache[sticker.thumbFileId] = path;
+      return path;
+    }
+    return null;
+  }
+
+  /// 下载贴纸搜索结果的缩略图，同一文件只发起一次请求。
+  Future<String?> downloadStickerThumb(TgStickerResult sticker) {
+    final cached = _stickerThumbCache[sticker.thumbFileId];
+    if (cached != null && cached.isNotEmpty && File(cached).existsSync()) {
+      return Future<String?>.value(cached);
+    }
+    final existing = _stickerThumbFutures[sticker.thumbFileId];
+    if (existing != null) return existing;
+    final future = _loadStickerThumb(sticker);
+    _stickerThumbFutures[sticker.thumbFileId] = future;
+    future.then((path) {
+      if (path == null) _stickerThumbFutures.remove(sticker.thumbFileId);
+    }, onError: (_) {
+      _stickerThumbFutures.remove(sticker.thumbFileId);
+    });
+    return future;
+  }
+
+  /// 发送贴纸；响应里的消息会写入本地消息列表并更新会话预览。
+  Future<void> sendSticker(
+    int chatId,
+    TgStickerResult sticker, {
+    int? replyToMessageId,
+  }) async {
+    final replyId = replyToMessageId ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (demo) {
+      final m = TgMessage(
+        id: _nextDemoMessageId(chatId),
+        chatId: chatId,
+        isOutgoing: true,
+        date: now,
+        text: '[贴纸]',
+        isSticker: true,
+        stickerFileId: sticker.id,
+        stickerEmoji: sticker.emoji,
+        stickerPath: demoStickerPath,
+        replyToMessageId: replyId > 0 ? replyId : 0,
+      );
+      _upsertMessage(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = now;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+      return;
+    }
+    final payload = <String, dynamic>{
+      'chat_id': chatId,
+      'sticker_id': sticker.id,
+      'access_hash': sticker.accessHash,
+      'file_reference': sticker.fileReference,
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    final resp = await invokeChecked(
+      'sendSticker',
+      payload,
+      const Duration(seconds: 60),
+    );
+    if (resp['@type'] == 'message') {
+      final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
+      if (m.date <= 0) m.date = now;
+      _upsertMessage(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = m.date;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+    }
+  }
+
+  /// 定时发送文字消息；到点前不会进入本地聊天记录，可在「定时消息」里查看或取消。
+  Future<void> scheduleMessage(
+    int chatId,
+    String text,
+    int scheduleDate, {
+    int? replyToMessageId,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final replyId = replyToMessageId ?? 0;
+    if (demo) {
+      final list = _demoScheduledMessages.putIfAbsent(
+        chatId,
+        () => <TgMessage>[],
+      );
+      var nextId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      for (final x in list) {
+        if (x.id >= nextId) nextId = x.id + 1;
+      }
+      list.add(
+        TgMessage(
+          id: nextId,
+          chatId: chatId,
+          isOutgoing: true,
+          date: scheduleDate,
+          text: trimmed,
+          replyToMessageId: replyId > 0 ? replyId : 0,
+        ),
+      );
+      notifyListeners();
+      return;
+    }
+    final payload = <String, dynamic>{
+      'chat_id': chatId,
+      'input_message_content': {
+        '@type': 'inputMessageText',
+        'text': {
+          '@type': 'formattedText',
+          'text': trimmed,
+          'entities': const <Map<String, dynamic>>[],
+        },
+      },
+      'schedule_date': scheduleDate,
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    await invokeChecked('scheduleMessage', payload, const Duration(seconds: 50));
+  }
+
+  /// 读取当前会话尚未发送的定时消息，按计划时间升序返回。
+  Future<List<TgMessage>> scheduledMessages(int chatId) async {
+    if (demo) {
+      final list = List<TgMessage>.from(
+        _demoScheduledMessages[chatId] ?? const <TgMessage>[],
+      );
+      list.sort((a, b) => a.date.compareTo(b.date));
+      return list;
+    }
+    final resp = await invokeChecked('getScheduledMessages', {
+      'chat_id': chatId,
+    }, const Duration(seconds: 30));
+    final raw = resp['messages'];
+    if (raw is! List) return const <TgMessage>[];
+    final out = <TgMessage>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      out.add(TgMessage.fromRaw(Map<String, dynamic>.from(item)));
+    }
+    out.sort((a, b) => a.date.compareTo(b.date));
+    return out;
+  }
+
+  Future<void> deleteScheduledMessage(int chatId, int messageId) async {
+    if (messageId <= 0) return;
+    if (demo) {
+      final list = _demoScheduledMessages[chatId];
+      if (list != null) {
+        list.removeWhere((m) => m.id == messageId);
+        notifyListeners();
+      }
+      return;
+    }
+    await invokeChecked('deleteScheduledMessage', {
+      'chat_id': chatId,
+      'message_id': messageId,
     }, const Duration(seconds: 30));
   }
 

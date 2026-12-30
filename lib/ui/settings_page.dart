@@ -9,6 +9,7 @@ import '../core/td_account.dart';
 import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
+import 'app_lock_page.dart';
 import 'brand_mark.dart';
 import 'cloud_page.dart';
 import 'device_sessions_page.dart';
@@ -286,6 +287,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   SettingsGroupCard(
                     title: '消息与隐私',
                     children: [
+                      SettingsRow(
+                        icon: Icons.lock_outline_rounded,
+                        title: '应用锁',
+                        trailingText: state.appLockEnabled ? '已开启' : '已关闭',
+                        showChevron: true,
+                        onTap: () => _openSection(
+                          AppLockSettingsPage(state: state),
+                        ),
+                      ),
                       SettingsRow(
                         icon: Icons.auto_delete_outlined,
                         title: '自动删除消息',

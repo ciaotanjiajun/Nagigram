@@ -304,11 +304,13 @@ class PollMessageView extends StatefulWidget {
     required this.poll,
     required this.foreground,
     required this.onVote,
+    this.onRefresh,
   });
 
   final TgPoll poll;
   final Color foreground;
   final Future<void> Function(List<String> optionValues) onVote;
+  final Future<void> Function()? onRefresh;
 
   @override
   State<PollMessageView> createState() => _PollMessageViewState();
@@ -317,6 +319,7 @@ class PollMessageView extends StatefulWidget {
 class _PollMessageViewState extends State<PollMessageView> {
   Set<String> _selected = <String>{};
   bool _busy = false;
+  bool _refreshing = false;
   String? _error;
 
   @override
@@ -352,6 +355,26 @@ class _PollMessageViewState extends State<PollMessageView> {
           _selected = widget.poll.chosenOptionValues.toSet();
         });
       }
+    }
+  }
+
+  Future<void> _refresh() async {
+    final onRefresh = widget.onRefresh;
+    if (onRefresh == null || _busy || _refreshing || widget.poll.isClosed) {
+      return;
+    }
+    setState(() {
+      _refreshing = true;
+      _error = null;
+    });
+    try {
+      await onRefresh();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
     }
   }
 
@@ -484,6 +507,28 @@ class _PollMessageViewState extends State<PollMessageView> {
                   ),
                 ),
               ),
+              if (widget.onRefresh != null && !poll.isClosed)
+                SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '刷新投票结果',
+                    onPressed: (_busy || _refreshing) ? null : _refresh,
+                    icon: _refreshing
+                        ? const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            Icons.refresh_rounded,
+                            size: 17,
+                            color: fg.withValues(alpha: 0.72),
+                          ),
+                  ),
+                ),
               if (_busy)
                 const SizedBox(
                   width: 12,

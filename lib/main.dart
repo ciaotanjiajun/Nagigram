@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/app_state.dart';
 import 'core/system_accent.dart';
 import 'core/telegram_link_service.dart';
+import 'ui/app_lock_page.dart';
 import 'ui/hashtag_search_page.dart';
 import 'ui/home_page.dart';
 import 'ui/login_page.dart';
@@ -40,12 +41,13 @@ class TelegramApp extends StatefulWidget {
   State<TelegramApp> createState() => _TelegramAppState();
 }
 
-class _TelegramAppState extends State<TelegramApp> {
+class _TelegramAppState extends State<TelegramApp> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Timer? _titleTimer;
   Color? _systemSeed;
   bool _accentLoading = false;
   bool _accentLoaded = false;
+  bool _locked = false;
 
   void _ensureDynamicAccent(AppState state) {
     if (!state.dynamicColor || _accentLoaded || _accentLoading) return;
@@ -63,7 +65,9 @@ class _TelegramAppState extends State<TelegramApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final state = widget.state;
+    _locked = state?.appLockEnabled ?? false;
     if (state == null) return;
     // 只有 Windows runner 需要运行时改标题；Linux 的标题由 GTK runner 设置，Android 无窗口标题。
     if (!Platform.isWindows) return;
@@ -79,8 +83,21 @@ class _TelegramAppState extends State<TelegramApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _titleTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    // 只在真正进入后台或最小化时上锁；失去焦点等短暂状态不触发，避免桌面端点一下别处就锁屏。
+    if (lifecycle != AppLifecycleState.paused &&
+        lifecycle != AppLifecycleState.hidden) {
+      return;
+    }
+    final state = widget.state;
+    if (state == null || !state.appLockEnabled || _locked) return;
+    setState(() => _locked = true);
   }
 
   @override
@@ -161,6 +178,7 @@ class _TelegramAppState extends State<TelegramApp> {
             : (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)
             : HomePage(key: ValueKey('home-${state.activeKey}'), state: state);
+        final lockActive = state.appLockEnabled && _locked;
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           navigatorKey: _navigatorKey,
@@ -176,6 +194,23 @@ class _TelegramAppState extends State<TelegramApp> {
           darkTheme: buildAppTheme(Brightness.dark, seedColor: seed),
           themeMode: themeMode,
           home: home,
+          builder: (context, child) {
+            final content = child ?? const SizedBox.shrink();
+            if (!lockActive) return content;
+            return Stack(
+              children: [
+                content,
+                Positioned.fill(
+                  child: AppLockScreen(
+                    state: state,
+                    onUnlocked: () {
+                      if (mounted) setState(() => _locked = false);
+                    },
+                  ),
+                ),
+              ],
+            );
+          },
         );
       },
     );
