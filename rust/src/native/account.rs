@@ -102,6 +102,11 @@ pub struct SecretChatState {
     pub ttr: i32,
     pub updated_at: i64,
     pub next_msg_id: i32,
+    /// 密钥轮换状态：0 空闲，1 已发 RequestKey 等 AcceptKey，2 已发 AcceptKey 等 CommitKey
+    pub rekey_state: u8,
+    pub rekey_exchange_id: i64,
+    /// RequestKey 阶段保存私钥；Accepted 阶段保存新 auth_key
+    pub rekey_temp: Vec<u8>,
 }
 
 impl SecretChatState {
@@ -1344,7 +1349,7 @@ impl NativeAccount {
     fn save_secret_chats(&self) {
         let path = self.secret_state_path();
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"NGSEC1\0\0");
+        buf.extend_from_slice(b"NGSEC2\0\0");
         let mut list: Vec<&SecretChatState> = self.secret_chats.values().collect();
         list.sort_by_key(|s| s.id);
         buf.extend_from_slice(&(list.len() as u32).to_le_bytes());
@@ -1364,6 +1369,10 @@ impl NativeAccount {
             let title = st.title.as_bytes();
             buf.extend_from_slice(&(title.len() as u32).to_le_bytes());
             buf.extend_from_slice(title);
+            buf.push(st.rekey_state);
+            buf.extend_from_slice(&st.rekey_exchange_id.to_le_bytes());
+            buf.extend_from_slice(&(st.rekey_temp.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&st.rekey_temp);
         }
         let tmp = self.account_dir.join("secret_chats.bin.tmp");
         if fs::write(&tmp, &buf).is_ok() {
@@ -1465,7 +1474,9 @@ impl NativeAccount {
     fn load_secret_chats(&mut self) {
         if !self.secret_chats.is_empty() { return; }
         let Ok(data) = fs::read(self.secret_state_path()) else { return };
-        if data.len() < 8 || &data[..8] != b"NGSEC1\0\0" { return; }
+        if data.len() < 8 { return; }
+        let is_v2 = &data[..8] == b"NGSEC2\0\0";
+        if !is_v2 && &data[..8] != b"NGSEC1\0\0" { return; }
         let mut pos = 8usize;
         let read_u32 = |data: &[u8], pos: &mut usize| -> Option<u32> {
             let b = data.get(*pos..*pos + 4)?;
@@ -1502,6 +1513,17 @@ impl NativeAccount {
             let Some(title_slice) = data.get(pos..pos + title_len as usize) else { return };
             pos += title_len as usize;
             let title = String::from_utf8_lossy(title_slice).to_string();
+            let (rekey_state, rekey_exchange_id, rekey_temp) = if is_v2 {
+                let Some(&rs) = data.get(pos) else { return };
+                pos += 1;
+                let Some(eid) = read_i64(&data, &mut pos) else { return };
+                let Some(tlen) = read_u32(&data, &mut pos) else { return };
+                let Some(temp) = data.get(pos..pos + tlen as usize) else { return };
+                pos += tlen as usize;
+                (rs, eid, temp.to_vec())
+            } else {
+                (0u8, 0i64, Vec::new())
+            };
             loaded.push(SecretChatState {
                 id,
                 access_hash,
@@ -1516,6 +1538,9 @@ impl NativeAccount {
                 ttr,
                 updated_at,
                 next_msg_id,
+                rekey_state,
+                rekey_exchange_id,
+                rekey_temp,
             });
         }
         for st in loaded {
@@ -1686,6 +1711,9 @@ impl NativeAccount {
                     ttr: 100,
                     updated_at: now_secs() as i64,
                     next_msg_id: 1,
+                    rekey_state: 0,
+                    rekey_exchange_id: 0,
+                    rekey_temp: Vec::new(),
                 };
                 self.secret_chats.insert(sid, st);
                 let rec = self.make_secret_chat_rec(sid, access_hash, admin_id, &title, now_secs() as i64, None);
@@ -1722,6 +1750,9 @@ impl NativeAccount {
                     ttr: 100,
                     updated_at: now_secs() as i64,
                     next_msg_id: 1,
+                    rekey_state: 0,
+                    rekey_exchange_id: 0,
+                    rekey_temp: Vec::new(),
                 };
                 self.secret_chats.insert(sid, st);
                 let rec = self.make_secret_chat_rec(sid, access_hash, pending.user_id, &pending.title, now_secs() as i64, None);
@@ -2100,7 +2131,9 @@ impl NativeAccount {
         }
         let media_tl = Self::secret_media_to_tl(file_id, 0, &media)
             .ok_or_else(|| RpcError::new(500, "无法构造私密媒体消息"))?;
-        Ok(self.append_secret_media(sid, true, &media_tl, &caption, Some(&local_path), date))
+        let jm = self.append_secret_media(sid, true, &media_tl, &caption, Some(&local_path), date);
+        self.maybe_secret_rekey(sid);
+        Ok(jm)
     }
 
     fn send_secret_text(&mut self, sid: i32, content: &Json) -> Result<Json, RpcError> {
@@ -2137,7 +2170,9 @@ impl NativeAccount {
         if let Some(q) = self.secret_sent.get_mut(&sid) {
             while q.len() > 128 { q.pop_front(); }
         }
-        Ok(self.append_secret_message(sid, true, &text, date))
+        let jm = self.append_secret_message(sid, true, &text, date);
+        self.maybe_secret_rekey(sid);
+        Ok(jm)
     }
 
     fn send_secret_service(&mut self, sid: i32, action: SecretAction) -> Result<(), RpcError> {
@@ -2164,6 +2199,142 @@ impl NativeAccount {
         }
         self.save_secret_chats();
         Ok(())
+    }
+
+    fn clear_secret_rekey(&mut self, sid: i32) {
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.rekey_state = 0;
+            cur.rekey_exchange_id = 0;
+            cur.rekey_temp.clear();
+        }
+        self.save_secret_chats();
+    }
+
+    fn initiate_secret_rekey(&mut self, sid: i32) -> Result<(), RpcError> {
+        let Some(st) = self.secret_chats.get(&sid).cloned() else { return Ok(()) };
+        if st.rekey_state != 0 { return Ok(()); }
+        let (g, p, _v) = self.ensure_dh_config()?;
+        let ctx = DhContext::generate(g, &p).map_err(|e| RpcError::new(500, format!("生成轮换密钥失败：{e}")))?;
+        let exchange_id = random_i64();
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.rekey_state = 1;
+            cur.rekey_exchange_id = exchange_id;
+            cur.rekey_temp = ctx.private.to_vec();
+        }
+        self.save_secret_chats();
+        self.send_secret_service(sid, SecretAction::RequestKey {
+            exchange_id,
+            g_a: ctx.public_value,
+        })
+    }
+
+    fn maybe_secret_rekey(&mut self, sid: i32) {
+        let should = match self.secret_chats.get(&sid) {
+            Some(st) => st.rekey_state == 0 && (st.ttr <= 0 || now_secs() as i64 - st.updated_at > 7 * 24 * 3600),
+            None => false,
+        };
+        if should {
+            let _ = self.initiate_secret_rekey(sid);
+        }
+    }
+
+    fn handle_secret_request_key(&mut self, sid: i32, exchange_id: i64, g_a: Vec<u8>) {
+        let Some(st) = self.secret_chats.get(&sid).cloned() else { return };
+        if st.rekey_state == 1 && st.rekey_exchange_id > exchange_id {
+            return;
+        }
+        let Ok((g, p, _v)) = self.ensure_dh_config() else { return };
+        let Ok(ctx) = DhContext::generate(g, &p) else { return };
+        let Ok(auth_key) = ctx.shared_with(&g_a) else { return };
+        let fp = secret::key_fingerprint(&auth_key);
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.rekey_state = 2;
+            cur.rekey_exchange_id = exchange_id;
+            cur.rekey_temp = auth_key.to_vec();
+        }
+        self.save_secret_chats();
+        let _ = self.send_secret_service(sid, SecretAction::AcceptKey {
+            exchange_id,
+            g_b: ctx.public_value,
+            key_fingerprint: fp,
+        });
+    }
+
+    fn handle_secret_accept_key(&mut self, sid: i32, exchange_id: i64, g_b: Vec<u8>, received_fp: i64) {
+        let Some(st) = self.secret_chats.get(&sid).cloned() else { return };
+        if st.rekey_state != 1 || st.rekey_exchange_id != exchange_id {
+            return;
+        }
+        if st.rekey_temp.len() != 256 {
+            self.clear_secret_rekey(sid);
+            let _ = self.send_secret_service(sid, SecretAction::AbortKey { exchange_id });
+            return;
+        }
+        let Ok((g, p, _v)) = self.ensure_dh_config() else { return };
+        let mut private = [0u8; 256];
+        private.copy_from_slice(&st.rekey_temp[..256]);
+        let ctx = DhContext { private, p: p.clone(), g, public_value: Vec::new() };
+        let Ok(new_key) = ctx.shared_with(&g_b) else {
+            self.clear_secret_rekey(sid);
+            let _ = self.send_secret_service(sid, SecretAction::AbortKey { exchange_id });
+            return;
+        };
+        let fp = secret::key_fingerprint(&new_key);
+        if fp != received_fp {
+            self.clear_secret_rekey(sid);
+            let _ = self.send_secret_service(sid, SecretAction::AbortKey { exchange_id });
+            return;
+        }
+        // CommitKey 必须使用旧密钥发送，发送完成后双方再切换到新密钥
+        if self.send_secret_service(sid, SecretAction::CommitKey { exchange_id, key_fingerprint: fp }).is_err() {
+            self.clear_secret_rekey(sid);
+            return;
+        }
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.auth_key = new_key;
+            cur.ttr = 100;
+            cur.updated_at = now_secs() as i64;
+            cur.rekey_state = 0;
+            cur.rekey_exchange_id = 0;
+            cur.rekey_temp.clear();
+        }
+        self.secret_sent.remove(&sid);
+        self.save_secret_chats();
+    }
+
+    fn handle_secret_commit_key(&mut self, sid: i32, exchange_id: i64, received_fp: i64) {
+        let Some(st) = self.secret_chats.get(&sid).cloned() else { return };
+        if st.rekey_state != 2 || st.rekey_exchange_id != exchange_id {
+            return;
+        }
+        if st.rekey_temp.len() != 256 {
+            self.clear_secret_rekey(sid);
+            let _ = self.send_secret_service(sid, SecretAction::AbortKey { exchange_id });
+            return;
+        }
+        let mut new_key = [0u8; 256];
+        new_key.copy_from_slice(&st.rekey_temp[..256]);
+        if secret::key_fingerprint(&new_key) != received_fp {
+            self.clear_secret_rekey(sid);
+            let _ = self.send_secret_service(sid, SecretAction::AbortKey { exchange_id });
+            return;
+        }
+        if let Some(cur) = self.secret_chats.get_mut(&sid) {
+            cur.auth_key = new_key;
+            cur.ttr = 100;
+            cur.updated_at = now_secs() as i64;
+            cur.rekey_state = 0;
+            cur.rekey_exchange_id = 0;
+            cur.rekey_temp.clear();
+        }
+        self.secret_sent.remove(&sid);
+        self.save_secret_chats();
+        let _ = self.send_secret_service(sid, SecretAction::Noop);
+    }
+
+    fn handle_secret_abort_key(&mut self, sid: i32, exchange_id: i64) {
+        let matches = self.secret_chats.get(&sid).map(|st| st.rekey_exchange_id == exchange_id).unwrap_or(false);
+        if matches { self.clear_secret_rekey(sid); }
     }
 
     fn handle_new_encrypted_message(&mut self, em: &TlObject) {
@@ -2237,6 +2408,18 @@ impl NativeAccount {
                     }
                     self.save_secret_chats();
                 }
+                SecretAction::RequestKey { exchange_id, g_a } => {
+                    self.handle_secret_request_key(sid, exchange_id, g_a);
+                }
+                SecretAction::AcceptKey { exchange_id, g_b, key_fingerprint } => {
+                    self.handle_secret_accept_key(sid, exchange_id, g_b, key_fingerprint);
+                }
+                SecretAction::CommitKey { exchange_id, key_fingerprint } => {
+                    self.handle_secret_commit_key(sid, exchange_id, key_fingerprint);
+                }
+                SecretAction::AbortKey { exchange_id } => {
+                    self.handle_secret_abort_key(sid, exchange_id);
+                }
                 SecretAction::Noop => {}
             }
         }
@@ -2276,6 +2459,7 @@ impl NativeAccount {
                 self.save_secret_chats();
             }
         }
+        self.maybe_secret_rekey(sid);
     }
 
     fn get_chat(&mut self, req: &Json) -> Result<Json, RpcError> {

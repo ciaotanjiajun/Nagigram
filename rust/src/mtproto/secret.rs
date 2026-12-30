@@ -23,6 +23,10 @@ const ID_ACTION_NOTIFY_LAYER: u32 = 0xf3048883;
 const ID_ACTION_NOOP: u32 = 0xa82fdd63;
 const ID_ACTION_SET_TTL: u32 = 0xa1733aec;
 const ID_ACTION_RESEND: u32 = 0x511110b0;
+const ID_ACTION_REQUEST_KEY: u32 = 0xf3c9611b;
+const ID_ACTION_ACCEPT_KEY: u32 = 0x6fe1735b;
+const ID_ACTION_COMMIT_KEY: u32 = 0xec2e0b9b;
+const ID_ACTION_ABORT_KEY: u32 = 0xdd05ec6b;
 
 const ID_MEDIA_PHOTO: u32 = 0xf1fa8d78;
 const ID_MEDIA_PHOTO_OLD: u32 = 0x32798a8c;
@@ -451,6 +455,10 @@ pub enum SecretAction {
     NotifyLayer(i32),
     SetTtl(i32),
     Resend(i32, i32),
+    RequestKey { exchange_id: i64, g_a: Vec<u8> },
+    AcceptKey { exchange_id: i64, g_b: Vec<u8>, key_fingerprint: i64 },
+    CommitKey { exchange_id: i64, key_fingerprint: i64 },
+    AbortKey { exchange_id: i64 },
     Noop,
 }
 
@@ -468,6 +476,26 @@ fn write_action(w: &mut TlWriter, action: &SecretAction) {
             w.write_u32(ID_ACTION_RESEND);
             w.write_i32(*start);
             w.write_i32(*end);
+        }
+        SecretAction::RequestKey { exchange_id, g_a } => {
+            w.write_u32(ID_ACTION_REQUEST_KEY);
+            w.write_i64(*exchange_id);
+            w.write_bytes(g_a);
+        }
+        SecretAction::AcceptKey { exchange_id, g_b, key_fingerprint } => {
+            w.write_u32(ID_ACTION_ACCEPT_KEY);
+            w.write_i64(*exchange_id);
+            w.write_bytes(g_b);
+            w.write_i64(*key_fingerprint);
+        }
+        SecretAction::CommitKey { exchange_id, key_fingerprint } => {
+            w.write_u32(ID_ACTION_COMMIT_KEY);
+            w.write_i64(*exchange_id);
+            w.write_i64(*key_fingerprint);
+        }
+        SecretAction::AbortKey { exchange_id } => {
+            w.write_u32(ID_ACTION_ABORT_KEY);
+            w.write_i64(*exchange_id);
         }
         SecretAction::Noop => w.write_u32(ID_ACTION_NOOP),
     }
@@ -492,6 +520,26 @@ fn read_action(r: &mut TlReader) -> Result<Option<SecretAction>, String> {
             let start = r.read_i32()?;
             let end = r.read_i32()?;
             Ok(Some(SecretAction::Resend(start, end)))
+        }
+        ID_ACTION_REQUEST_KEY => {
+            let exchange_id = r.read_i64()?;
+            let g_a = r.read_bytes()?;
+            Ok(Some(SecretAction::RequestKey { exchange_id, g_a }))
+        }
+        ID_ACTION_ACCEPT_KEY => {
+            let exchange_id = r.read_i64()?;
+            let g_b = r.read_bytes()?;
+            let key_fingerprint = r.read_i64()?;
+            Ok(Some(SecretAction::AcceptKey { exchange_id, g_b, key_fingerprint }))
+        }
+        ID_ACTION_COMMIT_KEY => {
+            let exchange_id = r.read_i64()?;
+            let key_fingerprint = r.read_i64()?;
+            Ok(Some(SecretAction::CommitKey { exchange_id, key_fingerprint }))
+        }
+        ID_ACTION_ABORT_KEY => {
+            let exchange_id = r.read_i64()?;
+            Ok(Some(SecretAction::AbortKey { exchange_id }))
         }
         ID_ACTION_NOOP => Ok(Some(SecretAction::Noop)),
         // 未知或暂不处理的动作：结束解析
@@ -709,6 +757,26 @@ mod tests {
         }
         let fp = file_key_fingerprint(&key, &iv);
         assert_ne!(fp, 0);
+    }
+
+    #[test]
+    fn secret_rekey_actions_roundtrip() {
+        for action in [
+            SecretAction::RequestKey { exchange_id: 42, g_a: vec![1, 2, 3, 4] },
+            SecretAction::AcceptKey { exchange_id: 42, g_b: vec![5, 6, 7, 8], key_fingerprint: 99 },
+            SecretAction::CommitKey { exchange_id: 42, key_fingerprint: 99 },
+            SecretAction::AbortKey { exchange_id: 42 },
+        ] {
+            let plain = serialize_layer_service(1, 2, 7, action.clone());
+            let parsed = parse_secret_plaintext(&plain).unwrap();
+            match (parsed.action.unwrap(), action) {
+                (SecretAction::RequestKey { exchange_id: a, g_a: x }, SecretAction::RequestKey { exchange_id: b, g_a: y }) => { assert_eq!(a, b); assert_eq!(x, y); }
+                (SecretAction::AcceptKey { exchange_id: a, g_b: x, key_fingerprint: fa }, SecretAction::AcceptKey { exchange_id: b, g_b: y, key_fingerprint: fb }) => { assert_eq!(a, b); assert_eq!(x, y); assert_eq!(fa, fb); }
+                (SecretAction::CommitKey { exchange_id: a, key_fingerprint: fa }, SecretAction::CommitKey { exchange_id: b, key_fingerprint: fb }) => { assert_eq!(a, b); assert_eq!(fa, fb); }
+                (SecretAction::AbortKey { exchange_id: a }, SecretAction::AbortKey { exchange_id: b }) => assert_eq!(a, b),
+                _ => panic!("rekey action mismatch"),
+            }
+        }
     }
 
     #[test]
