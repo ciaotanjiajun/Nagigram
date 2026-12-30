@@ -543,6 +543,9 @@ impl NativeAccount {
                     }
                 }
             }
+            "updateMessagePoll" => {
+                self.ingest_poll_update(u);
+            }
             "updateMessageID" => {
                 let id = u.get_i32("id");
                 let rid = u.get_i64("random_id");
@@ -624,6 +627,59 @@ impl NativeAccount {
             }
             _ => {}
         }
+    }
+
+    fn process_updates_result(&mut self, res: &TlObject) {
+        let name = schema().ctor_name(res.ctor).unwrap_or("");
+        if name == "updates" || name == "updatesCombined" || name.starts_with("update") {
+            self.process_tl_update(res);
+        }
+    }
+
+    fn ingest_poll_update(&mut self, u: &TlObject) {
+        let poll_id = u.get_i64("poll_id");
+        if poll_id == 0 { return; }
+        let explicit_poll = u.get_obj("poll").cloned();
+        let new_results = u.get_obj("results").cloned();
+        let mut target: Option<(i64, i32)> = None;
+        for ((cid, mid), m) in self.message_cache.iter() {
+            if let Some(media) = m.get_obj("media") {
+                if ctor_is(media, "messageMediaPoll") {
+                    if let Some(p) = media.get_obj("poll") {
+                        if p.get_i64("id") == poll_id {
+                            target = Some((*cid, *mid));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let Some((chat_id, message_id)) = target else { return; };
+        let cached_media = self.message_cache.get(&(chat_id, message_id))
+            .and_then(|m| m.get_obj("media"));
+        let cached_poll = cached_media.and_then(|media| media.get_obj("poll")).cloned();
+        let cached_results = cached_media.and_then(|media| media.get_obj("results")).cloned();
+        let Some(poll) = explicit_poll.clone().or(cached_poll) else { return; };
+        let results = new_results.clone().or(cached_results);
+        let new_content = poll_content_from_tl(&poll, results.as_ref());
+        if let Some(m) = self.message_cache.get_mut(&(chat_id, message_id)) {
+            if let Some((_, TlValue::Object(media))) = m.fields.iter_mut().find(|(k, _)| k == "media") {
+                if ctor_is(media, "messageMediaPoll") {
+                    if let Some(p) = explicit_poll {
+                        media.set("poll", TlValue::Object(p));
+                    }
+                    if let Some(r) = new_results {
+                        media.set("results", TlValue::Object(r));
+                    }
+                }
+            }
+        }
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateMessageContent".into()),
+            ("chat_id", chat_id.into()),
+            ("message_id", message_id.into()),
+            ("new_content", new_content),
+        ]));
     }
 
     fn ingest_user(&mut self, user: &TlObject) -> Option<Json> {
@@ -986,6 +1042,10 @@ impl NativeAccount {
             "getContacts" => self.get_contacts(),
             "getChatHistory" => self.get_chat_history(req),
             "sendMessage" => self.send_message(req),
+            "sendPoll" => self.send_poll(req),
+            "sendVote" => self.send_vote(req),
+            "sendAlbum" => self.send_album(req),
+            "saveDraft" => self.save_draft(req),
             "sendReaction" => self.send_reaction(req),
             "downloadFile" => self.download_file(req),
             "viewMessages" => self.view_messages(req),
@@ -3448,13 +3508,22 @@ impl NativeAccount {
             ]));
             return Ok(empty_ok());
         }
-        let call = if chat_id < -1_000_000_000_000 {
+        let revoke = req.get("revoke").and_then(|v| v.as_bool()).unwrap_or(true);
+        let call = if chat_id < -1_000_000_000_000 && revoke {
             let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
-            obj("channels.deleteMessages", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash))), ("id", vec(ids))]) 
+            obj("channels.deleteMessages", vec![("channel", object(input_channel(rec.inner_id, rec.access_hash))), ("id", vec(ids))])
         } else {
-            obj("messages.deleteMessages", vec![("revoke", bool_val(req.get("revoke").and_then(|v| v.as_bool()).unwrap_or(true))), ("id", vec(ids))])
+            // 频道「仅删除本地」不能调用 channels.deleteMessages（会变成对所有人删除），
+            // 需要走 messages.deleteMessages 且不带 revoke。
+            obj("messages.deleteMessages", vec![("revoke", bool_val(revoke)), ("id", vec(ids))])
         };
         let res = self.call(call)?;
+        if !revoke {
+            let remove_ids: Vec<i32> = j_arr(req, "message_ids").iter().filter_map(|x| x.as_i64()).map(|i| i as i32).collect();
+            for mid in remove_ids {
+                self.message_cache.remove(&(chat_id, mid));
+            }
+        }
         emit(self.handle, Json::obj(vec![("@type", "updateDeleteMessages".into()), ("chat_id", chat_id.into()), ("message_ids", req.get("message_ids").cloned().unwrap_or(Json::Arr(vec![]))), ("is_permanent", true.into()), ("from_cache", false.into())]));
         Ok(empty_ok())
     }
@@ -5115,6 +5184,194 @@ impl NativeAccount {
             }
             _ => Err(RpcError::new(400, format!("不支持的消息内容类型：{ctype}"))),
         }
+    }
+
+    fn send_poll(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "加密聊天暂不支持投票"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let content = req.get("input_message_content").or_else(|| req.get("content")).ok_or_else(|| RpcError::new(400, "缺少投票内容"))?;
+        let question = content.get("question").map(|q| q.text_of("text")).unwrap_or_default();
+        if question.trim().is_empty() {
+            return Err(RpcError::new(400, "投票问题不能为空"));
+        }
+        let options = j_arr(content, "options");
+        if options.len() < 2 || options.len() > 10 {
+            return Err(RpcError::new(400, "投票选项需要 2 到 10 项"));
+        }
+        let mut answer_objs: Vec<TlValue> = Vec::new();
+        let mut answer_bytes: Vec<Vec<u8>> = Vec::new();
+        for opt in options {
+            let text = match opt {
+                Json::Str(s) => s.clone(),
+                _ => opt.text_of("text"),
+            };
+            if text.trim().is_empty() {
+                return Err(RpcError::new(400, "投票选项不能为空"));
+            }
+            let mut b = Vec::with_capacity(32);
+            b.extend_from_slice(&(random_i64() as u64).to_le_bytes());
+            b.extend_from_slice(&(random_i64() as u64).to_le_bytes());
+            answer_bytes.push(b.clone());
+            answer_objs.push(object(obj("pollAnswer", vec![
+                ("text", object(obj("textWithEntities", vec![("text", string(text)), ("entities", vec(Vec::new()))]))),
+                ("option", bytes(b)),
+            ])));
+        }
+        let mut pf: Vec<(&str, TlValue)> = vec![
+            ("id", long(random_i64().abs().max(1))),
+            ("question", object(obj("textWithEntities", vec![("text", string(question)), ("entities", vec(Vec::new()))]))),
+            ("answers", vec(answer_objs)),
+        ];
+        let anonymous = content.get("is_anonymous").and_then(|v| v.as_bool()).unwrap_or(true);
+        let multiple = content.get("allows_multiple_answers").and_then(|v| v.as_bool()).unwrap_or(false);
+        let quiz = content.get("is_quiz").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !anonymous { pf.push(("public_voters", bool_val(true))); }
+        if multiple { pf.push(("multiple_choice", bool_val(true))); }
+        if quiz { pf.push(("quiz", bool_val(true))); }
+        let mut imf: Vec<(&str, TlValue)> = vec![("poll", object(obj("poll", pf)))];
+        if quiz {
+            let idx = content.get("correct_option_index").and_then(|v| v.as_i64()).unwrap_or(-1);
+            if idx >= 0 && (idx as usize) < answer_bytes.len() {
+                imf.push(("correct_answers", vec(vec![bytes(answer_bytes[idx as usize].clone())])));
+            }
+        }
+        let media = obj("inputMediaPoll", imf);
+        self.send_media_and_return(chat_id, peer, req.get("reply_to"), media, "", vec![], random_i64())
+    }
+
+    fn send_vote(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let message_id = j_i32(req, "message_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "加密聊天暂不支持投票"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let options: Vec<TlValue> = j_arr(req, "options").iter().filter_map(|v| v.as_str().map(|s| bytes(base64_decode(s)))).collect();
+        if options.is_empty() {
+            return Err(RpcError::new(400, "请选择投票选项"));
+        }
+        let call = obj("messages.sendVote", vec![
+            ("peer", object(peer)),
+            ("msg_id", int(message_id)),
+            ("options", vec(options)),
+        ]);
+        let res = self.call(call)?;
+        self.process_updates_result(&res);
+        Ok(empty_ok())
+    }
+
+    fn save_draft(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Ok(empty_ok());
+        }
+        let Some(peer) = self.peer_for_chat(chat_id) else { return Ok(empty_ok()); };
+        let text = req.text_of("text");
+        let call = obj("messages.saveDraft", vec![
+            ("peer", object(peer)),
+            ("message", string(text)),
+        ]);
+        let _ = self.call(call)?;
+        Ok(empty_ok())
+    }
+
+    fn album_item_media(&mut self, item: &Json) -> Result<TlObject, RpcError> {
+        let kind = item.text_of("kind");
+        let path = item.text_of("path");
+        if path.is_empty() { return Err(RpcError::new(400, "缺少本地文件路径")); }
+        let pb = PathBuf::from(&path);
+        let fname = pb.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file.bin".into());
+        let (_, input_file) = self.upload_local_file(&path, &fname)?;
+        if kind == "video" {
+            let dur = item.get("duration").and_then(|v| v.as_i64()).unwrap_or(0) as f64;
+            let w = item.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let h = item.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let attrs: Vec<TlValue> = vec![
+                object(obj("documentAttributeFilename", vec![("file_name", string(fname))])),
+                object(obj("documentAttributeVideo", vec![
+                    ("duration", TlValue::Double(dur)),
+                    ("w", int(w)),
+                    ("h", int(h)),
+                    ("supports_streaming", bool_val(true)),
+                ])),
+            ];
+            let mime = {
+                let m = item.text_of("mime");
+                if m.is_empty() { "video/mp4".to_string() } else { m }
+            };
+            Ok(obj("inputMediaUploadedDocument", vec![
+                ("file", object(input_file)),
+                ("mime_type", string(mime)),
+                ("attributes", vec(attrs)),
+            ]))
+        } else {
+            Ok(obj("inputMediaUploadedPhoto", vec![("file", object(input_file))]))
+        }
+    }
+
+    fn send_album(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        if Self::secret_id_from_chat_id(chat_id).is_some() {
+            return Err(RpcError::new(400, "加密聊天暂不支持相册"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let items = j_arr(req, "items");
+        if items.len() < 2 || items.len() > 10 {
+            return Err(RpcError::new(400, "相册一次需要 2 到 10 个文件"));
+        }
+        let caption = req.text_of("caption");
+        let ents = tl_entities_from_td(req.get("caption_entities").and_then(|x| x.as_arr()));
+        let mut singles: Vec<TlValue> = Vec::new();
+        for (idx, item) in items.iter().enumerate() {
+            let media = self.album_item_media(item)?;
+            let mut sf: Vec<(&str, TlValue)> = vec![
+                ("media", object(media)),
+                ("random_id", long(random_i64())),
+                ("message", string(if idx == 0 { caption.clone() } else { String::new() })),
+            ];
+            if idx == 0 && !ents.is_empty() {
+                sf.push(("entities", vec(ents.clone())));
+            }
+            singles.push(object(obj("inputSingleMedia", sf)));
+        }
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("peer", object(peer)),
+            ("multi_media", vec(singles)),
+        ];
+        if let Some(reply) = req.get("reply_to") {
+            let rname = reply.text_of("@type");
+            if rname == "inputMessageReplyToMessage" || rname == "messageReplyToMessage" {
+                let mid = j_i32(reply, "message_id");
+                if mid > 0 {
+                    fields.push(("reply_to", object(obj("inputReplyToMessage", vec![("reply_to_msg_id", int(mid))]))));
+                }
+            }
+        }
+        let mut request = obj("messages.sendMultiMedia", fields);
+        if chat_id < -1_000_000_000_000 {
+            if let Some(rec) = self.chats.get(&chat_id).cloned() {
+                for (k, v) in request.fields.iter_mut() {
+                    if k == "peer" { *v = object(input_peer_channel(rec.inner_id, rec.access_hash)); }
+                }
+            }
+        }
+        let res = self.call(request)?;
+        let mut out: Vec<Json> = Vec::new();
+        for v in res.get_vec("updates").unwrap_or(&[]) {
+            if let TlValue::Object(uo) = v {
+                if let Some(m) = uo.get_obj("message") {
+                    out.push(self.ingest_tl_message(m, true));
+                }
+            }
+        }
+        Ok(Json::obj(vec![
+            ("@type", "messages".into()),
+            ("total_count", (out.len() as i32).into()),
+            ("messages", Json::Arr(out)),
+        ]))
     }
 }
 

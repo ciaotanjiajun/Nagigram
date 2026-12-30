@@ -232,8 +232,47 @@ class LocalCacheStore {
 
   String get _sep => Platform.pathSeparator;
   String get chatsPath => '$dir${_sep}ui_chats.json';
+  String get draftsPath => '$dir${_sep}ui_drafts.json';
   String messagePath(int chatId) => '$dir${_sep}ui_msgs_$chatId.json';
   String get _authPath => '$dir${_sep}mtproto_auth.bin';
+
+  /// 读取全部会话草稿：{chatId: 原始输入文本}。
+  Map<int, String> readDraftsSync() {
+    try {
+      final f = File(draftsPath);
+      if (!f.existsSync()) return const {};
+      final decoded = jsonDecode(f.readAsStringSync());
+      if (decoded is! Map || decoded['v'] != 1) return const {};
+      final raw = decoded['drafts'];
+      if (raw is! Map) return const {};
+      final out = <int, String>{};
+      raw.forEach((key, value) {
+        final id = int.tryParse('$key');
+        if (id != null &&
+            id != 0 &&
+            value is String &&
+            value.trim().isNotEmpty) {
+          out[id] = value;
+        }
+      });
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  void writeDrafts(Map<int, String> drafts) {
+    final clean = <String, String>{};
+    drafts.forEach((chatId, text) {
+      if (chatId != 0 && text.trim().isNotEmpty) clean['$chatId'] = text;
+    });
+    final content = jsonEncode(<String, dynamic>{
+      'v': 1,
+      'saved_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      'drafts': clean,
+    });
+    _writeQueue = _writeQueue.then((_) => _writeAtomic(draftsPath, content));
+  }
 
   bool get hasAuthKey {
     try {
@@ -326,6 +365,8 @@ class LocalCacheStore {
               : entity.uri.pathSegments.last;
           if (name == 'ui_chats.json' ||
               name == 'ui_chats.json.tmp' ||
+              name == 'ui_drafts.json' ||
+              name == 'ui_drafts.json.tmp' ||
               (name.startsWith('ui_msgs_') && name.endsWith('.json'))) {
             try {
               await entity.delete();

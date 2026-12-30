@@ -20,6 +20,25 @@ const String updateAtomUrl = '$updateRepo/releases.atom';
 const String updateChannelStable = 'stable';
 const String updateChannelBeta = 'beta';
 
+/// 解析启动时使用的更新渠道：已保存的渠道始终优先，只有缺少记录时才按
+/// 构建渠道给默认值。正式版构建若发现历史提示过带序号版本（测试版只推
+/// Pre-release），视为此前在测试版渠道，继续保留测试版渠道。
+String resolveInitialUpdateChannel({
+  String? stored,
+  required bool isDebugBuild,
+  String? lastSeenUpdateVersion,
+}) {
+  final value = stored?.trim();
+  if (value == updateChannelStable || value == updateChannelBeta) {
+    return value!;
+  }
+  final seen = lastSeenUpdateVersion?.trim() ?? '';
+  if (!isDebugBuild && RegExp(r'^\d{4}\.\d{2}\.\d{2}\.\d+$').hasMatch(seen)) {
+    return updateChannelBeta;
+  }
+  return isDebugBuild ? updateChannelBeta : updateChannelStable;
+}
+
 /// 检查更新或下载安装过程中可预期的错误。
 class UpdateException implements Exception {
   UpdateException(this.message);
@@ -272,13 +291,10 @@ class UpdateChecker extends ChangeNotifier {
   }) : currentVersion = currentVersion ?? _defaultCurrentVersion()!,
        updateDir = updateDir ?? Directory.systemTemp.path,
        _fetchReleases = fetchReleases ?? _fetchReleaseList,
-       channel = channel == updateChannelStable
-           ? updateChannelStable
-           : (channel == updateChannelBeta
-                 ? updateChannelBeta
-                 : (AppVersion.isDebug
-                       ? updateChannelBeta
-                       : updateChannelStable)),
+       channel = resolveInitialUpdateChannel(
+         stored: channel,
+         isDebugBuild: AppVersion.isDebug,
+       ),
        platform = platform ?? _platformName();
 
   final String currentVersion;

@@ -60,6 +60,15 @@ pub fn base64_decode(s: &str) -> Vec<u8> {
     out
 }
 
+fn tl_double(obj: &TlObject, name: &str) -> f64 {
+    match obj.get(name) {
+        Some(TlValue::Double(v)) => *v,
+        Some(TlValue::Long(v)) => f64::from_bits(*v as u64),
+        Some(TlValue::Int(v)) => *v as f64,
+        _ => 0.0,
+    }
+}
+
 pub fn ctor_is(obj: &TlObject, name: &str) -> bool {
     schema().ctor_name(obj.ctor) == Some(name)
 }
@@ -429,6 +438,90 @@ fn call_content_from_service(msg: &TlObject) -> Option<Json> {
     ]))
 }
 
+/// 把 Telegram 的 Poll + PollResults 转成 Flutter 侧使用的 `messagePoll`。
+pub fn poll_content_from_tl(poll: &TlObject, results: Option<&TlObject>) -> Json {
+    let question_obj = poll.get_obj("question");
+    let question_text = question_obj.map(|q| q.get_str("text")).unwrap_or_default();
+    let question_entities = question_obj.and_then(|q| q.get_vec("entities"));
+    let question = formatted_text(&question_text, question_entities);
+    let answer_list = poll.get_vec("answers").unwrap_or(&[]);
+    let result_voters = results.and_then(|r| r.get_vec("results")).unwrap_or(&[]);
+    let mut total_voters = results.map(|r| r.get_i32("total_voters")).unwrap_or(0);
+    if total_voters <= 0 {
+        for rv in result_voters {
+            if let TlValue::Object(ro) = rv {
+                total_voters += ro.get_i32("voters").max(0);
+            }
+        }
+    }
+    let mut options: Vec<Json> = Vec::new();
+    let mut correct_option_id: i32 = -1;
+    for (idx, answer) in answer_list.iter().enumerate() {
+        let TlValue::Object(ao) = answer else { continue; };
+        let option_bytes = ao.get_bytes("option");
+        let text_obj = ao.get_obj("text");
+        let text = text_obj.map(|t| t.get_str("text")).unwrap_or_default();
+        let text_entities = text_obj.and_then(|t| t.get_vec("entities"));
+        let mut voters = 0i32;
+        let mut chosen = false;
+        let mut correct = false;
+        for rv in result_voters {
+            if let TlValue::Object(ro) = rv {
+                if ro.get_bytes("option") == option_bytes {
+                    voters = ro.get_i32("voters").max(0);
+                    chosen = ro.get_bool("chosen");
+                    correct = ro.get_bool("correct");
+                    break;
+                }
+            }
+        }
+        if correct && correct_option_id < 0 {
+            correct_option_id = idx as i32;
+        }
+        let pct = if total_voters > 0 {
+            (voters as f64 * 100.0 / total_voters as f64).round() as i32
+        } else {
+            0
+        };
+        options.push(Json::obj(vec![
+            ("@type", "pollOption".into()),
+            ("text", formatted_text(&text, text_entities)),
+            ("option", base64_encode(&option_bytes).into()),
+            ("voter_count", voters.into()),
+            ("vote_percentage", pct.into()),
+            ("is_chosen", chosen.into()),
+            ("is_correct", correct.into()),
+        ]));
+    }
+    let is_quiz = poll.get_bool("quiz");
+    let type_obj = if is_quiz {
+        let solution = results.map(|r| r.get_str("solution")).unwrap_or_default();
+        let solution_entities = results.and_then(|r| r.get_vec("solution_entities"));
+        Json::obj(vec![
+            ("@type", "pollTypeQuiz".into()),
+            ("correct_option_id", correct_option_id.into()),
+            ("explanation", formatted_text(&solution, solution_entities)),
+            ("explanation_media", Json::Null),
+        ])
+    } else {
+        Json::obj(vec![
+            ("@type", "pollTypeRegular".into()),
+            ("allow_multiple_answers", poll.get_bool("multiple_choice").into()),
+        ])
+    };
+    Json::obj(vec![
+        ("@type", "messagePoll".into()),
+        ("question", question),
+        ("options", Json::Arr(options)),
+        ("total_voter_count", total_voters.max(0).into()),
+        ("is_closed", poll.get_bool("closed").into()),
+        ("is_anonymous", (!poll.get_bool("public_voters")).into()),
+        ("type", type_obj),
+        ("open_period", poll.get_i32("close_period").into()),
+        ("close_date", poll.get_i32("close_date").into()),
+    ])
+}
+
 fn content_from_message(msg: &TlObject) -> Json {
     if let Some(call) = call_content_from_service(msg) { return call; }
     let text = msg.get_str("message");
@@ -449,6 +542,57 @@ fn content_from_message(msg: &TlObject) -> Json {
                     }
                 }
                 return content;
+            }
+            "messageMediaPoll" => {
+                if let Some(poll) = m.get_obj("poll") {
+                    return poll_content_from_tl(poll, m.get_obj("results"));
+                }
+            }
+            "messageMediaGeo" => {
+                if let Some(geo) = m.get_obj("geo") {
+                    return Json::obj(vec![
+                        ("@type", "messageLocation".into()),
+                        ("location", Json::obj(vec![
+                            ("@type", "location".into()),
+                            ("latitude", tl_double(geo, "lat").into()),
+                            ("longitude", tl_double(geo, "long").into()),
+                            ("horizontal_accuracy", 0.0.into()),
+                            ("live_period", 0.into()),
+                            ("expires_in", 0.into()),
+                            ("heading", 0.into()),
+                            ("proximity_alert_radius", 0.into()),
+                        ])),
+                        ("live_period", 0.into()),
+                        ("expires_in", 0.into()),
+                        ("heading", 0.into()),
+                        ("proximity_alert_radius", 0.into()),
+                    ]);
+                }
+            }
+            "messageMediaVenue" => {
+                if let Some(geo) = m.get_obj("geo") {
+                    return Json::obj(vec![
+                        ("@type", "messageVenue".into()),
+                        ("venue", Json::obj(vec![
+                            ("@type", "venue".into()),
+                            ("location", Json::obj(vec![
+                                ("@type", "location".into()),
+                                ("latitude", tl_double(geo, "lat").into()),
+                                ("longitude", tl_double(geo, "long").into()),
+                                ("horizontal_accuracy", 0.0.into()),
+                                ("live_period", 0.into()),
+                                ("expires_in", 0.into()),
+                                ("heading", 0.0.into()),
+                                ("proximity_alert_radius", 0.into()),
+                            ])),
+                            ("title", m.get_str("title").into()),
+                            ("address", m.get_str("address").into()),
+                            ("provider", m.get_str("provider").into()),
+                            ("id", m.get_str("venue_id").into()),
+                            ("type", m.get_str("venue_type").into()),
+                        ])),
+                    ]);
+                }
             }
             "messageMediaPhoto" => {
                 let mut content = Json::obj(vec![

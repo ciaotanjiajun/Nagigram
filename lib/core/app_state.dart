@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 
 import 'builtin_api.dart';
+import 'app_version.dart';
 import 'desktop_host.dart';
 import 'device_identity.dart';
 import 'link_text.dart';
@@ -120,9 +121,20 @@ class AppState extends ChangeNotifier {
     );
     final state = AppState._(core, dataDir, core.getConfig());
     state.demo = isDemo;
+    // 更新渠道是用户偏好：首次启动按当前构建渠道落盘一次，之后升级到正式版
+    // 也继续沿用它，不再随安装包的构建渠道改变。
+    final storedUpdateChannel = state.config['update_channel'];
+    final initialUpdateChannel = resolveInitialUpdateChannel(
+      stored: storedUpdateChannel,
+      isDebugBuild: AppVersion.isDebug,
+      lastSeenUpdateVersion: state.config['app_update_seen'],
+    );
+    if (storedUpdateChannel != initialUpdateChannel) {
+      state.setSetting('update_channel', initialUpdateChannel);
+    }
     state.updates = UpdateChecker(
       updateDir: dataDir,
-      channel: state.config['update_channel'],
+      channel: initialUpdateChannel,
     );
     state.updates.parallelDownload =
         state.config['download_acceleration'] == 'true';
@@ -161,9 +173,7 @@ class AppState extends ChangeNotifier {
       state._persistAccounts();
     }
     state.booting = false;
-    unawaited(
-      DesktopHost.instance.setCloseToTray(state.desktopCloseToTray),
-    );
+    unawaited(DesktopHost.instance.setCloseToTray(state.desktopCloseToTray));
     core.log(
       'boot done demo=${state.demo} hasApi=${state.hasApi} tdlib=${core.tdlibAvailable} accounts=${state.accounts.length} active=${state.activeKey}',
     );
@@ -574,6 +584,22 @@ class AppState extends ChangeNotifier {
     if (next == updates.channel) return;
     setSetting('update_channel', next);
     await updates.setChannel(next);
+  }
+
+  /// 安装更新前把当前渠道写入配置：即使此前用的是首次启动默认值，
+  /// 新版本启动后也会继续沿用用户当时所在的渠道。
+  void persistUpdateChannel() {
+    final current = updates.channel == updateChannelBeta
+        ? updateChannelBeta
+        : updateChannelStable;
+    if (config['update_channel'] != current) {
+      setSetting('update_channel', current);
+    }
+  }
+
+  Future<String?> startUpdate() {
+    persistUpdateChannel();
+    return updates.startUpdate();
   }
 
   void setUpdateNotifications(bool value) =>

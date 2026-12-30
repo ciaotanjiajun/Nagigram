@@ -144,7 +144,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (u.busy) return;
     // 与 Music 一致：发现新版本后再点一次就直接下载安装，不再弹确认框。
     if (u.hasUpdate) {
-      final result = await u.startUpdate();
+      final result = await widget.state.startUpdate();
       if (!mounted) return;
       if (result != null) _snack(result);
       return;

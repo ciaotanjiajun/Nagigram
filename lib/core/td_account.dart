@@ -232,6 +232,10 @@ class TdAccount extends ChangeNotifier {
   Timer? _chatsCacheTimer;
   Timer? _messagesCacheTimer;
   Timer? _prefetchTimer;
+  Timer? _draftCacheTimer;
+  Timer? _draftRemoteTimer;
+  final Map<int, String> _drafts = <int, String>{};
+  final Set<int> _dirtyRemoteDrafts = <int>{};
   final Set<int> _messageCacheChats = <int>{};
   final Set<int> _dirtyMessageChats = <int>{};
   final Set<int> _prefetchAttempted = <int>{};
@@ -309,6 +313,11 @@ class TdAccount extends ChangeNotifier {
   bool _restoreUiCacheFromDisk() {
     final store = _store;
     if (store == null || !store.hasAuthKey) return false;
+    try {
+      _drafts
+        ..clear()
+        ..addAll(store.readDraftsSync());
+    } catch (_) {}
     final raw = store.readChatsSync();
     if (raw == null || raw.isEmpty) return false;
     final snapshot = decodeChatCache(raw);
@@ -399,6 +408,66 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 读取指定会话的本地草稿；没有草稿时返回空字符串。
+  String draftForChat(int chatId) => _drafts[chatId] ?? '';
+
+  /// 保存输入框草稿：本地缓存防抖落盘，已连接时再防抖同步到 Telegram 服务端。
+  void setDraft(int chatId, String text) {
+    if (chatId == 0 || _disposed) return;
+    final old = _drafts[chatId];
+    if (text.trim().isEmpty) {
+      if (old == null) return;
+      _drafts.remove(chatId);
+    } else {
+      if (old == text) return;
+      _drafts[chatId] = text;
+    }
+    _scheduleDraftCacheSave();
+    if (!demo) _scheduleRemoteDraftSave(chatId);
+  }
+
+  void _scheduleDraftCacheSave() {
+    if (demo || cacheDir.isEmpty || _disposed) return;
+    if (_draftCacheTimer != null) return;
+    _draftCacheTimer = Timer(const Duration(milliseconds: 400), () {
+      _draftCacheTimer = null;
+      _saveDraftsNow();
+    });
+  }
+
+  void _saveDraftsNow() {
+    try {
+      _store?.writeDrafts(Map<int, String>.from(_drafts));
+    } catch (_) {}
+  }
+
+  void _scheduleRemoteDraftSave(int chatId) {
+    if (demo || handle <= 0 || _disposed) return;
+    _dirtyRemoteDrafts.add(chatId);
+    if (_draftRemoteTimer != null) return;
+    _draftRemoteTimer = Timer(const Duration(milliseconds: 1500), () {
+      _draftRemoteTimer = null;
+      unawaited(_pushDirtyDraftsRemote());
+    });
+  }
+
+  Future<void> _pushDirtyDraftsRemote() async {
+    final ids = _dirtyRemoteDrafts.toList(growable: false);
+    _dirtyRemoteDrafts.clear();
+    if (_disposed || demo || connectionState != 'connectionStateReady') return;
+    for (final chatId in ids) {
+      if (_disposed) return;
+      try {
+        await invokeChecked('saveDraft', {
+          'chat_id': chatId,
+          'text': _drafts[chatId] ?? '',
+        }, const Duration(seconds: 12));
+      } catch (_) {
+        // 草稿本地已保存；网络不可用时静默跳过服务端同步。
+      }
+    }
+  }
+
   /// 后台分批预取最近常用会话的最近消息并写盘，让没点开过的会话也能离线查看与搜索。
   void _schedulePrefetchCache() {
     if (demo || cacheDir.isEmpty || _disposed) return;
@@ -417,16 +486,17 @@ class TdAccount extends ChangeNotifier {
     if (store == null) return;
     _prefetchRunning = true;
     try {
-      final candidates = chats.values
-          .where((c) => c.id != 0 && !c.isArchived && c.inMainList)
-          .toList()
-        ..sort((a, b) {
-          final byDate = b.lastDate.compareTo(a.lastDate);
-          if (byDate != 0) return byDate;
-          final byOrder = b.order.compareTo(a.order);
-          if (byOrder != 0) return byOrder;
-          return b.id.compareTo(a.id);
-        });
+      final candidates =
+          chats.values
+              .where((c) => c.id != 0 && !c.isArchived && c.inMainList)
+              .toList()
+            ..sort((a, b) {
+              final byDate = b.lastDate.compareTo(a.lastDate);
+              if (byDate != 0) return byDate;
+              final byOrder = b.order.compareTo(a.order);
+              if (byOrder != 0) return byOrder;
+              return b.id.compareTo(a.id);
+            });
       var fetched = 0;
       for (final chat in candidates) {
         if (_disposed || !isReady) break;
@@ -468,10 +538,7 @@ class TdAccount extends ChangeNotifier {
           }
           final list = messages[chat.id] ?? loaded;
           final start = list.length > 80 ? list.length - 80 : 0;
-          store.writeMessages(
-            chat.id,
-            encodeMessageCache(list.sublist(start)),
-          );
+          store.writeMessages(chat.id, encodeMessageCache(list.sublist(start)));
           _rememberMessageCacheChat(chat.id);
         } catch (_) {
           // 单个会话预取失败不影响后续批次，下次启动再尝试。
@@ -490,9 +557,14 @@ class TdAccount extends ChangeNotifier {
     _messagesCacheTimer = null;
     _prefetchTimer?.cancel();
     _prefetchTimer = null;
+    _draftCacheTimer?.cancel();
+    _draftCacheTimer = null;
+    _draftRemoteTimer?.cancel();
+    _draftRemoteTimer = null;
     _dirtyMessageChats.clear();
     _messageCacheChats.clear();
     _prefetchAttempted.clear();
+    _dirtyRemoteDrafts.clear();
     _uiLoadedFromCache = false;
     try {
       await _store?.clear();
@@ -511,6 +583,8 @@ class TdAccount extends ChangeNotifier {
     userStatusTexts.clear();
     _senderChatRequested.clear();
     _historyLoading.clear();
+    _drafts.clear();
+    _dirtyRemoteDrafts.clear();
     _videoMessages.clear();
     _videoStartFutures.clear();
     _videoPathWaiters.clear();
@@ -541,6 +615,13 @@ class TdAccount extends ChangeNotifier {
     _messagesCacheTimer = null;
     _prefetchTimer?.cancel();
     _prefetchTimer = null;
+    if (_draftCacheTimer != null) {
+      _draftCacheTimer!.cancel();
+      _draftCacheTimer = null;
+      _saveDraftsNow();
+    }
+    _draftRemoteTimer?.cancel();
+    _draftRemoteTimer = null;
     final h = handle;
     handle = 0;
     for (final c in _pending.values) {
@@ -4180,8 +4261,7 @@ class TdAccount extends ChangeNotifier {
     final lower = query.toLowerCase();
     final all = <TgMessage>[];
     for (final m in _localSearchPool(chatId: chatId)) {
-      final body = '${m.translatableText} ${m.caption} ${m.text}'
-          .toLowerCase();
+      final body = '${m.translatableText} ${m.caption} ${m.text}'.toLowerCase();
       if (!body.contains(lower)) continue;
       all.add(m);
     }
@@ -4789,6 +4869,325 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  /// 把多张图片或多个视频作为 Telegram 相册（sendMultiMedia）发送。
+  Future<void> sendLocalAlbum(
+    int chatId,
+    List<PickedLocalFile> files, {
+    required LocalMediaKind kind,
+    String caption = '',
+    int? replyToMessageId,
+  }) async {
+    if (files.length < 2) return;
+    final trimmedCaption = caption.trim();
+    final replyId = replyToMessageId ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final isVideo = kind == LocalMediaKind.video;
+    if (demo) {
+      final albumId = DateTime.now().microsecondsSinceEpoch;
+      final list = messages.putIfAbsent(chatId, () => []);
+      var index = 0;
+      TgMessage? last;
+      for (final file in files) {
+        final cap = index == 0 ? trimmedCaption : '';
+        final m = isVideo
+            ? TgMessage(
+                id: _nextDemoMessageId(chatId),
+                chatId: chatId,
+                isOutgoing: true,
+                date: now,
+                text: cap.isEmpty ? '[视频]' : '[视频] $cap',
+                caption: cap,
+                isVideo: true,
+                videoName: file.name,
+                videoSize: file.size,
+                videoDuration: file.durationSeconds,
+                videoPath: file.path,
+                mediaAlbumId: albumId,
+                replyToMessageId: replyId > 0 ? replyId : 0,
+              )
+            : TgMessage(
+                id: _nextDemoMessageId(chatId),
+                chatId: chatId,
+                isOutgoing: true,
+                date: now,
+                text: cap.isEmpty ? '[图片]' : '[图片] $cap',
+                caption: cap,
+                isPhoto: true,
+                photoPath: file.path,
+                mediaAlbumId: albumId,
+                replyToMessageId: replyId > 0 ? replyId : 0,
+              );
+        list.add(m);
+        last = m;
+        index++;
+      }
+      if (last != null) {
+        final c = chats[chatId];
+        if (c != null) {
+          c.lastText = last.text;
+          c.lastDate = now;
+          c.lastMessageId = last.id;
+        }
+      }
+      notifyListeners();
+      return;
+    }
+    final payload = <String, dynamic>{
+      'chat_id': chatId,
+      'caption': trimmedCaption,
+      'items': files
+          .map(
+            (f) => <String, dynamic>{
+              'kind': isVideo ? 'video' : 'photo',
+              'path': f.path,
+              'name': f.name,
+              'mime': f.mime,
+              'duration': f.durationSeconds,
+              'width': f.width,
+              'height': f.height,
+            },
+          )
+          .toList(growable: false),
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    final resp = await invokeChecked(
+      'sendAlbum',
+      payload,
+      const Duration(seconds: 300),
+    );
+    final rawMessages = resp['messages'];
+    if (rawMessages is List) {
+      var index = 0;
+      TgMessage? last;
+      for (final raw in rawMessages) {
+        if (raw is! Map) continue;
+        final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+        if (m.id <= 0) continue;
+        if (m.chatId == 0) m.chatId = chatId;
+        if (m.date <= 0) m.date = now;
+        final file = files[index < files.length ? index : files.length - 1];
+        if (isVideo) {
+          m.isVideo = true;
+          if (m.videoName.isEmpty) m.videoName = file.name;
+          if (m.videoSize <= 0) m.videoSize = file.size;
+          if (m.videoDuration <= 0 && file.durationSeconds > 0) {
+            m.videoDuration = file.durationSeconds;
+          }
+          if (m.videoPath.isEmpty) m.videoPath = file.path;
+        } else {
+          m.isPhoto = true;
+          if (m.photoPath.isEmpty) m.photoPath = file.path;
+        }
+        if (index == 0 &&
+            m.caption.trim().isEmpty &&
+            trimmedCaption.isNotEmpty) {
+          m.caption = trimmedCaption;
+        }
+        _upsertMessage(m);
+        last = m;
+        index++;
+      }
+      if (last != null) {
+        final c = chats[chatId];
+        if (c != null) {
+          c.lastText = last.text;
+          c.lastDate = last.date;
+          c.lastMessageId = last.id;
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  /// 创建并发送投票或测验消息（inputMediaPoll）。
+  Future<void> sendPoll(
+    int chatId, {
+    required String question,
+    required List<String> options,
+    bool anonymous = true,
+    bool allowsMultipleAnswers = false,
+    bool quiz = false,
+    int correctOptionIndex = -1,
+    int? replyToMessageId,
+  }) async {
+    final q = question.trim();
+    final opts = options
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    if (q.isEmpty || opts.length < 2) return;
+    final replyId = replyToMessageId ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (demo) {
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      final pollOptions = <TgPollOption>[];
+      for (var i = 0; i < opts.length; i++) {
+        pollOptions.add(
+          TgPollOption(
+            text: opts[i],
+            optionValue: base64Encode(utf8.encode('demo-$stamp-$i')),
+          ),
+        );
+      }
+      final poll = TgPoll(
+        question: q,
+        options: pollOptions,
+        isAnonymous: anonymous,
+        allowsMultipleAnswers: allowsMultipleAnswers,
+        isQuiz: quiz,
+        correctOptionId: quiz ? correctOptionIndex : -1,
+      );
+      final m = TgMessage(
+        id: _nextDemoMessageId(chatId),
+        chatId: chatId,
+        isOutgoing: true,
+        date: now,
+        text: '[投票] $q',
+        poll: poll,
+        replyToMessageId: replyId > 0 ? replyId : 0,
+      );
+      messages.putIfAbsent(chatId, () => []).add(m);
+      final c = chats[chatId];
+      if (c != null) {
+        c.lastText = m.text;
+        c.lastDate = now;
+        c.lastMessageId = m.id;
+      }
+      notifyListeners();
+      return;
+    }
+    final content = <String, dynamic>{
+      '@type': 'inputMessagePoll',
+      'question': {'@type': 'formattedText', 'text': q, 'entities': []},
+      'options': opts,
+      'is_anonymous': anonymous,
+      'allows_multiple_answers': allowsMultipleAnswers,
+      'is_quiz': quiz,
+      'correct_option_index': quiz ? correctOptionIndex : -1,
+    };
+    final payload = <String, dynamic>{
+      'chat_id': chatId,
+      'input_message_content': content,
+    };
+    if (replyId > 0) {
+      payload['reply_to'] = {
+        '@type': 'inputMessageReplyToMessage',
+        'message_id': replyId,
+        'quote': null,
+        'checklist_task_id': 0,
+        'poll_option_id': '',
+      };
+    }
+    final resp = await invokeChecked(
+      'sendPoll',
+      payload,
+      const Duration(seconds: 120),
+    );
+    if (resp['@type'] == 'message') {
+      final m = TgMessage.fromRaw(Map<String, dynamic>.from(resp));
+      if (m.id > 0) {
+        if (m.chatId == 0) m.chatId = chatId;
+        if (m.date <= 0) m.date = now;
+        _upsertMessage(m);
+        final c = chats[chatId];
+        if (c != null) {
+          c.lastText = m.text;
+          c.lastDate = m.date;
+          c.lastMessageId = m.id;
+        }
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 给投票消息投票；[optionValues] 是 TgPollOption.optionValue 列表。
+  Future<void> votePoll(
+    int chatId,
+    int messageId,
+    List<String> optionValues,
+  ) async {
+    if (optionValues.isEmpty) return;
+    if (demo) {
+      final list = messages[chatId];
+      final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
+      if (list == null || i < 0) return;
+      final msg = list[i];
+      final poll = msg.poll;
+      if (poll == null || poll.isClosed) return;
+      final selected = <String>{};
+      if (poll.allowsMultipleAnswers) {
+        selected.addAll(poll.chosenOptionValues);
+        for (final v in optionValues) {
+          if (!selected.remove(v)) selected.add(v);
+        }
+      } else {
+        selected.addAll(optionValues);
+      }
+      final newOptions = <TgPollOption>[];
+      var total = 0;
+      for (final opt in poll.options) {
+        final was = opt.isChosen;
+        final now = selected.contains(opt.optionValue);
+        var count = opt.voterCount;
+        if (was && !now && count > 0) count--;
+        if (!was && now) count++;
+        total += count;
+        newOptions.add(
+          TgPollOption(
+            text: opt.text,
+            optionValue: opt.optionValue,
+            voterCount: count,
+            votePercentage: 0,
+            isChosen: now,
+            isCorrect: opt.isCorrect,
+          ),
+        );
+      }
+      final withPct = newOptions
+          .map(
+            (o) => TgPollOption(
+              text: o.text,
+              optionValue: o.optionValue,
+              voterCount: o.voterCount,
+              votePercentage: total > 0
+                  ? (o.voterCount * 100 / total).round()
+                  : 0,
+              isChosen: o.isChosen,
+              isCorrect: o.isCorrect,
+            ),
+          )
+          .toList(growable: false);
+      msg.poll = TgPoll(
+        question: poll.question,
+        options: withPct,
+        totalVoterCount: total,
+        isClosed: poll.isClosed,
+        isAnonymous: poll.isAnonymous,
+        isQuiz: poll.isQuiz,
+        allowsMultipleAnswers: poll.allowsMultipleAnswers,
+        correctOptionId: poll.correctOptionId,
+        explanation: poll.explanation,
+        openPeriod: poll.openPeriod,
+        closeDate: poll.closeDate,
+      );
+      notifyListeners();
+      return;
+    }
+    await invokeChecked('sendVote', {
+      'chat_id': chatId,
+      'message_id': messageId,
+      'options': optionValues,
+    }, const Duration(seconds: 30));
+  }
+
   /// 根据会话构造联系人名片数据（演示模式与本地回退使用）。
   TgContact _contactCardFromChat(int chatId, TgChat chat) {
     final title = chat.title.trim();
@@ -5088,11 +5487,16 @@ class TdAccount extends ChangeNotifier {
   }
 
   /// 删除消息；自己的消息优先尝试对所有人撤回，失败时退回仅本地删除。
-  Future<void> deleteMessage(int chatId, int messageId) =>
-      deleteMessages(chatId, [messageId]);
+  Future<void> deleteMessage(int chatId, int messageId, {bool? revoke}) =>
+      deleteMessages(chatId, [messageId], revoke: revoke);
 
-  /// 批量删除消息；全部为自己发送时优先对所有人撤回，失败退回仅本地删除。
-  Future<void> deleteMessages(int chatId, List<int> messageIds) async {
+  /// 批量删除消息。[revoke] 为 null 时全部为自己发送则对所有人撤回，失败退回仅本地删除；
+  /// 显式传 false 表示仅从当前设备删除，显式传 true 表示对所有人删除且失败不静默降级。
+  Future<void> deleteMessages(
+    int chatId,
+    List<int> messageIds, {
+    bool? revoke,
+  }) async {
     final ids = messageIds.toSet().toList();
     if (ids.isEmpty) return;
     if (demo) {
@@ -5107,14 +5511,15 @@ class TdAccount extends ChangeNotifier {
     final mine = ids.every(
       (id) => list?.any((m) => m.id == id && m.isOutgoing) ?? false,
     );
+    final effectiveRevoke = revoke ?? mine;
     try {
       await invokeChecked('deleteMessages', {
         'chat_id': chatId,
         'message_ids': ids,
-        'revoke': mine,
+        'revoke': effectiveRevoke,
       }, const Duration(seconds: 50));
     } catch (_) {
-      if (!mine) rethrow;
+      if (revoke != null || !mine) rethrow;
       await invokeChecked('deleteMessages', {
         'chat_id': chatId,
         'message_ids': ids,
@@ -5122,6 +5527,7 @@ class TdAccount extends ChangeNotifier {
       }, const Duration(seconds: 50));
     }
     messages[chatId]?.removeWhere((m) => ids.contains(m.id));
+    _markMessageCacheDirty(chatId);
     notifyListeners();
   }
 

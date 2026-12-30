@@ -536,6 +536,126 @@ class TgReaction {
   }
 }
 
+/// 投票中的一个选项。
+class TgPollOption {
+  const TgPollOption({
+    required this.text,
+    this.optionValue = '',
+    this.voterCount = 0,
+    this.votePercentage = 0,
+    this.isChosen = false,
+    this.isCorrect = false,
+  });
+
+  final String text;
+
+  /// Telegram 的选项标识（base64），发送投票时原样回传。
+  final String optionValue;
+  final int voterCount;
+  final int votePercentage;
+  final bool isChosen;
+  final bool isCorrect;
+}
+
+/// 投票与测验消息。
+class TgPoll {
+  const TgPoll({
+    required this.question,
+    required this.options,
+    this.totalVoterCount = 0,
+    this.isClosed = false,
+    this.isAnonymous = true,
+    this.isQuiz = false,
+    this.allowsMultipleAnswers = false,
+    this.correctOptionId = -1,
+    this.explanation = '',
+    this.openPeriod = 0,
+    this.closeDate = 0,
+  });
+
+  final String question;
+  final List<TgPollOption> options;
+  final int totalVoterCount;
+  final bool isClosed;
+  final bool isAnonymous;
+  final bool isQuiz;
+  final bool allowsMultipleAnswers;
+  final int correctOptionId;
+  final String explanation;
+  final int openPeriod;
+  final int closeDate;
+
+  bool get alreadyVoted => options.any((o) => o.isChosen);
+  List<String> get chosenOptionValues => options
+      .where((o) => o.isChosen && o.optionValue.isNotEmpty)
+      .map((o) => o.optionValue)
+      .toList();
+
+  /// 是否还能投票：未关闭，且是匿名可改票或从未投过。
+  bool get canVote => !isClosed && options.isNotEmpty;
+}
+
+TgPoll? parseTgPoll(Map<String, dynamic>? content) {
+  if (content == null || content['@type'] != 'messagePoll') return null;
+  final question = parseFormattedText(content['question']).text.trim();
+  final rawOptions = content['options'];
+  final options = <TgPollOption>[];
+  if (rawOptions is List) {
+    for (final raw in rawOptions) {
+      if (raw is! Map) continue;
+      final text = parseFormattedText(raw['text']).text.trim();
+      final value = (raw['option'] as String?) ?? '';
+      if (text.isEmpty && value.isEmpty) continue;
+      options.add(
+        TgPollOption(
+          text: text,
+          optionValue: value,
+          voterCount: (raw['voter_count'] is num)
+              ? (raw['voter_count'] as num).toInt()
+              : 0,
+          votePercentage: (raw['vote_percentage'] is num)
+              ? (raw['vote_percentage'] as num).toInt()
+              : 0,
+          isChosen: raw['is_chosen'] == true,
+          isCorrect: raw['is_correct'] == true,
+        ),
+      );
+    }
+  }
+  final type = content['type'];
+  var isQuiz = false;
+  var allowsMultiple = false;
+  var correctOptionId = -1;
+  var explanation = '';
+  if (type is Map) {
+    isQuiz = type['@type'] == 'pollTypeQuiz';
+    allowsMultiple = type['allow_multiple_answers'] == true;
+    if (type['correct_option_id'] is num) {
+      correctOptionId = (type['correct_option_id'] as num).toInt();
+    }
+    explanation = parseFormattedText(type['explanation']).text.trim();
+  }
+  return TgPoll(
+    question: question,
+    options: options,
+    totalVoterCount: (content['total_voter_count'] is num)
+        ? (content['total_voter_count'] as num).toInt()
+        : 0,
+    isClosed: content['is_closed'] == true,
+    isAnonymous: content['is_anonymous'] != false,
+    isQuiz: isQuiz,
+    allowsMultipleAnswers: allowsMultiple,
+    correctOptionId: correctOptionId,
+    explanation: explanation,
+    openPeriod: (content['open_period'] is num)
+        ? (content['open_period'] as num).toInt()
+        : 0,
+    closeDate: (content['close_date'] is num)
+        ? (content['close_date'] as num).toInt()
+        : 0,
+  );
+}
+
 class TgMessage {
   TgMessage({
     required this.id,
@@ -544,6 +664,13 @@ class TgMessage {
     required this.date,
     required this.text,
     this.contact,
+    this.poll,
+    this.isLocation = false,
+    this.latitude = 0,
+    this.longitude = 0,
+    this.isVenue = false,
+    this.venueTitle = '',
+    this.venueAddress = '',
     this.inlineKeyboard = const [],
     this.caption = '',
     this.textLinks = const [],
@@ -639,6 +766,19 @@ class TgMessage {
   /// 联系人名片消息字段；非名片消息为 null。
   TgContact? contact;
   bool get isContact => contact != null;
+
+  /// 投票 / 测验消息字段；非投票消息为 null。
+  TgPoll? poll;
+  bool get isPoll => poll != null;
+
+  /// 位置与地点消息字段。
+  bool isLocation;
+  bool isVenue;
+  double latitude;
+  double longitude;
+  String venueTitle;
+  String venueAddress;
+  bool get isAnyLocation => isLocation || isVenue;
 
   /// 消息下方机器人内联键盘，按行保存；没有键盘时为空。
   List<List<TgInlineButton>> inlineKeyboard;
@@ -875,6 +1015,8 @@ class TgMessage {
           isAudio ||
           isVideo ||
           isContact ||
+          isPoll ||
+          isAnyLocation ||
           isCall)
       ? caption
       : text;
@@ -889,6 +1031,8 @@ class TgMessage {
       !isVideo &&
       !isSticker &&
       !isContact &&
+      !isPoll &&
+      !isAnyLocation &&
       !isCall &&
       text.trim().isNotEmpty;
 
@@ -898,6 +1042,15 @@ class TgMessage {
     if (body.isNotEmpty) return body;
     if (isCall) return '[通话] $callStatusLabel';
     if (isContact) return contact!.copyText;
+    if (isPoll) {
+      final q = poll?.question.trim() ?? '';
+      return q.isEmpty ? '[投票]' : '[投票] $q';
+    }
+    if (isVenue) {
+      final title = venueTitle.trim();
+      return title.isEmpty ? '[地点]' : '[地点] $title';
+    }
+    if (isLocation) return '[位置]';
     if (isPhoto) return '[图片]';
     if (isVideo) return '[视频]';
     if (isVoice) return '[语音]';
@@ -929,6 +1082,30 @@ class TgMessage {
   void updateFromContent(Map<String, dynamic> content) {
     text = messageTextFromContent(content);
     applyWebPageFromContent(content);
+    final pollUpdate = parseTgPoll(content);
+    if (pollUpdate != null) poll = pollUpdate;
+    final contentType = content['@type'] as String? ?? '';
+    if (contentType == 'messageLocation' || contentType == 'messageVenue') {
+      isLocation = contentType == 'messageLocation';
+      isVenue = contentType == 'messageVenue';
+      Map<dynamic, dynamic>? loc;
+      if (isVenue) {
+        final venue = content['venue'];
+        if (venue is Map) {
+          venueTitle = ((venue['title'] as String?) ?? '').trim();
+          venueAddress = ((venue['address'] as String?) ?? '').trim();
+          final l = venue['location'];
+          if (l is Map) loc = l;
+        }
+      } else {
+        final l = content['location'];
+        if (l is Map) loc = l;
+      }
+      final lat = loc?['latitude'];
+      final lon = loc?['longitude'];
+      if (lat is num) latitude = lat.toDouble();
+      if (lon is num) longitude = lon.toDouble();
+    }
     if (content['@type'] == 'messageText') {
       final formatted = parseFormattedText(content['text']);
       caption = formatted.text;
@@ -1308,6 +1485,36 @@ class TgMessage {
       if (stickerFileId <= 0) isSticker = false;
     }
 
+    TgPoll? poll;
+    var isLocation = type == 'messageLocation';
+    var isVenue = type == 'messageVenue';
+    var latitude = 0.0;
+    var longitude = 0.0;
+    var venueTitle = '';
+    var venueAddress = '';
+    if (type == 'messagePoll' && content != null) {
+      poll = parseTgPoll(content);
+    }
+    if ((isLocation || isVenue) && content != null) {
+      Map<dynamic, dynamic>? loc;
+      if (isVenue) {
+        final venue = content['venue'];
+        if (venue is Map) {
+          venueTitle = ((venue['title'] as String?) ?? '').trim();
+          venueAddress = ((venue['address'] as String?) ?? '').trim();
+          final l = venue['location'];
+          if (l is Map) loc = l;
+        }
+      } else {
+        final l = content['location'];
+        if (l is Map) loc = l;
+      }
+      final lat = loc?['latitude'];
+      final lon = loc?['longitude'];
+      if (lat is num) latitude = lat.toDouble();
+      if (lon is num) longitude = lon.toDouble();
+    }
+
     var replyToMessageId = 0;
     var replyQuoteText = '';
     var replyPreviewText = '';
@@ -1364,6 +1571,13 @@ class TgMessage {
       date: (raw['date'] is num) ? (raw['date'] as num).toInt() : 0,
       text: messageTextFromContent(content),
       contact: contact,
+      poll: poll,
+      isLocation: isLocation,
+      latitude: latitude,
+      longitude: longitude,
+      isVenue: isVenue,
+      venueTitle: venueTitle,
+      venueAddress: venueAddress,
       inlineKeyboard: inlineKeyboard,
       reactions: reactions,
       caption: caption,
@@ -1652,7 +1866,11 @@ String messageTextFromContent(Map<String, dynamic>? content) {
     case 'messageLocation':
       return '[位置]';
     case 'messageVenue':
-      return '[地点]';
+      final venue = content['venue'];
+      final title = venue is Map
+          ? ((venue['title'] as String?) ?? '').trim()
+          : '';
+      return title.isEmpty ? '[地点]' : '[地点] $title';
     case 'messageContact':
       final label = TgContact.fromRaw(content['contact']).displayLabel;
       return label.isEmpty ? '[联系人]' : '[联系人] $label';

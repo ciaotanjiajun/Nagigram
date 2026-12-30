@@ -15,6 +15,7 @@ import '../core/message_playback.dart';
 import '../core/models.dart';
 import '../core/td_account.dart';
 import '../core/translator.dart';
+import '../core/update_checker.dart';
 import '../core/voice_recorder.dart';
 import 'chat_info_page.dart';
 import 'chat_search_page.dart';
@@ -25,6 +26,7 @@ import 'linkified_text.dart';
 import 'media_player_page.dart';
 import 'message_menu.dart';
 import 'photo_preview_page.dart';
+import 'poll_view.dart';
 import 'touch_feedback.dart';
 import 'translator_labels.dart';
 import 'voice_record_sheet.dart';
@@ -156,6 +158,8 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
+enum _DeleteScope { local, everyone }
+
 class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
@@ -194,6 +198,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _reverseList = widget.focusMessageId == null || widget.focusMessageId! <= 0;
     _scrollCtrl.addListener(_onScroll);
+    final restoredDraft = widget.account.draftForChat(widget.chatId);
+    if (restoredDraft.isNotEmpty) {
+      _inputCtrl.text = restoredDraft;
+      _inputCtrl.selection = TextSelection.collapsed(
+        offset: restoredDraft.length,
+      );
+    }
+    _inputCtrl.addListener(_onInputChanged);
     final focus = widget.focusMessageId;
     _focusMessageId = focus;
     if (focus == null || focus <= 0) {
@@ -231,6 +243,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _scrollMemory[widget.chatId] = _scrollCtrl.offset;
     }
     _scrollCtrl.removeListener(_onScroll);
+    _inputCtrl.removeListener(_onInputChanged);
+    if (_editTarget == null) {
+      widget.account.setDraft(widget.chatId, _inputCtrl.text);
+    }
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _inputFocus.dispose();
@@ -998,6 +1014,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           widget.account.downloadSticker(m);
         },
         onReaction: (emoji) => _toggleReaction(m, emoji),
+        onVotePoll: (values) =>
+            widget.account.votePoll(widget.chatId, m.id, values),
       ),
     );
     return _wrapSelection([m], bubble);
@@ -1210,7 +1228,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   String _errorText(Object e) => e.toString().replaceFirst('Exception: ', '');
 
+  /// 输入框内容变化时同步草稿；编辑已有消息期间不覆盖原草稿。
+  void _onInputChanged() {
+    if (!mounted || _editTarget != null) return;
+    final text = _inputCtrl.text;
+    if (widget.account.draftForChat(widget.chatId) == text) return;
+    widget.account.setDraft(widget.chatId, text);
+  }
+
+  void _restoreDraftText() {
+    final draft = widget.account.draftForChat(widget.chatId);
+    _inputCtrl.text = draft;
+    _inputCtrl.selection = TextSelection.collapsed(offset: draft.length);
+  }
+
   void _startReply(TgMessage m) {
+    if (_editTarget != null) _restoreDraftText();
     setState(() {
       _editTarget = null;
       _replyTarget = m;
@@ -1238,7 +1271,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   void _cancelComposerMode() {
-    if (_editTarget != null) _inputCtrl.clear();
+    if (_editTarget != null) _restoreDraftText();
     _clearComposerMode();
   }
 
@@ -1247,28 +1280,67 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _toast('已复制全文');
   }
 
-  Future<void> _confirmDelete(TgMessage m) async {
-    final ok = await showDialog<bool>(
+  Future<_DeleteScope?> _askDeleteScope({
+    required int count,
+    required bool canDeleteForEveryone,
+  }) {
+    return showDialog<_DeleteScope>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除消息'),
-        content: Text(m.isOutgoing ? '删除这条消息？' : '从当前设备删除这条消息？'),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(count == 1 ? '选择这条消息的删除范围。' : '选择所选 $count 条消息的删除范围。'),
+              const SizedBox(height: 10),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.phone_android_rounded),
+                title: const Text('仅删除本地'),
+                subtitle: const Text('只从当前设备移除，其他成员仍可看到'),
+                onTap: () => Navigator.of(ctx).pop(_DeleteScope.local),
+              ),
+              if (canDeleteForEveryone)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    Icons.delete_forever_rounded,
+                    color: Theme.of(ctx).colorScheme.error,
+                  ),
+                  title: const Text('对所有人删除'),
+                  subtitle: const Text('将从所有成员的聊天中撤回'),
+                  onTap: () => Navigator.of(ctx).pop(_DeleteScope.everyone),
+                ),
+            ],
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
+            onPressed: () => Navigator.of(ctx).pop(),
             child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
           ),
         ],
       ),
     );
-    if (ok != true || !mounted) return;
+  }
+
+  Future<void> _confirmDelete(TgMessage m) async {
+    final scope = await _askDeleteScope(
+      count: 1,
+      canDeleteForEveryone: m.isOutgoing,
+    );
+    if (scope == null || !mounted) return;
     try {
-      await widget.account.deleteMessage(widget.chatId, m.id);
+      await widget.account.deleteMessage(
+        widget.chatId,
+        m.id,
+        revoke: scope == _DeleteScope.everyone,
+      );
       if (_replyTarget?.id == m.id || _editTarget?.id == m.id) {
+        if (_editTarget?.id == m.id) _restoreDraftText();
         _clearComposerMode();
       }
     } catch (e) {
@@ -1480,27 +1552,27 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Future<void> _deleteSelected() async {
     final ids = _selectedMessageIdsInOrder();
     if (ids.isEmpty) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除消息'),
-        content: Text('删除所选的 ${ids.length} 条消息？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+    final selected = widget.account
+        .messagesOf(widget.chatId)
+        .where((m) => ids.contains(m.id))
+        .toList();
+    final canEveryone =
+        selected.isNotEmpty && selected.every((m) => m.isOutgoing);
+    final scope = await _askDeleteScope(
+      count: ids.length,
+      canDeleteForEveryone: canEveryone,
     );
-    if (ok != true || !mounted) return;
+    if (scope == null || !mounted) return;
     try {
-      await widget.account.deleteMessages(widget.chatId, ids);
+      await widget.account.deleteMessages(
+        widget.chatId,
+        ids,
+        revoke: scope == _DeleteScope.everyone,
+      );
       if (!mounted) return;
+      if (_editTarget != null && ids.contains(_editTarget!.id)) {
+        _restoreDraftText();
+      }
       setState(() {
         _selectedIds.clear();
         if (_replyTarget != null && ids.contains(_replyTarget!.id)) {
@@ -1510,7 +1582,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           _editTarget = null;
         }
       });
-      _toast('已删除 ${ids.length} 条消息');
+      _toast(
+        scope == _DeleteScope.everyone
+            ? '已删除 ${ids.length} 条消息'
+            : '已从本地删除 ${ids.length} 条消息',
+      );
     } catch (e) {
       _toast('删除失败：${_errorText(e)}');
     }
@@ -1766,6 +1842,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       if (editing != null) {
         await widget.account.editText(widget.chatId, editing.id, toSend);
+        if (mounted) _restoreDraftText();
       } else {
         await widget.account.sendText(
           widget.chatId,
@@ -1803,9 +1880,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Future<void> _pickAndSendMedia(LocalMediaKind kind) async {
     if (_sending || _sendingMedia) return;
-    PickedLocalFile? file;
+    _inputFocus.unfocus();
+    List<PickedLocalFile> files = const [];
     try {
-      file = await pickLocalFile(kind: pickerKindForMedia(kind));
+      if (kind == LocalMediaKind.photo || kind == LocalMediaKind.video) {
+        files = await pickLocalFiles(kind: pickerKindForMedia(kind));
+      } else {
+        final one = await pickLocalFile(kind: pickerKindForMedia(kind));
+        if (one != null) files = [one];
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1818,8 +1901,90 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       return;
     }
-    if (file == null || !mounted) return;
-    await _sendPickedMedia(file, kind);
+    if (files.isEmpty || !mounted) return;
+    if (files.length == 1) {
+      await _sendPickedMedia(files.first, kind);
+      return;
+    }
+    var picked = files;
+    if (picked.length > 10) {
+      picked = picked.take(10).toList(growable: false);
+      _toast('一次最多发送 10 项，已选取前 10 项');
+    }
+    await _sendPickedAlbum(picked, kind);
+  }
+
+  Future<void> _sendPickedAlbum(
+    List<PickedLocalFile> files,
+    LocalMediaKind kind,
+  ) async {
+    if (files.length < 2) return;
+    final replying = _replyTarget;
+    final label = kind == LocalMediaKind.video ? '视频' : '图片';
+    final original = _inputCtrl.text;
+    final caption = original.trim();
+    setState(() => _sendingMedia = true);
+    if (caption.isNotEmpty) _inputCtrl.clear();
+    try {
+      await widget.account.sendLocalAlbum(
+        widget.chatId,
+        files,
+        kind: kind,
+        caption: caption,
+        replyToMessageId: replying?.id,
+      );
+      if (mounted) {
+        setState(() => _replyTarget = null);
+        _scrollToBottom(animate: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        if (caption.isNotEmpty) {
+          _inputCtrl.text = original;
+          _inputCtrl.selection = TextSelection.collapsed(
+            offset: _inputCtrl.text.length,
+          );
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '发送$label相册失败：${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingMedia = false);
+    }
+  }
+
+  Future<void> _createPoll() async {
+    if (_sending || _sendingMedia) return;
+    _inputFocus.unfocus();
+    final draft = await showPollComposer(context);
+    if (draft == null || !mounted) return;
+    final replying = _replyTarget;
+    setState(() => _sendingMedia = true);
+    try {
+      await widget.account.sendPoll(
+        widget.chatId,
+        question: draft.question,
+        options: draft.options,
+        anonymous: draft.anonymous,
+        allowsMultipleAnswers: draft.allowsMultipleAnswers,
+        quiz: draft.quiz,
+        correctOptionIndex: draft.correctOptionIndex,
+        replyToMessageId: replying?.id,
+      );
+      if (mounted) {
+        setState(() => _replyTarget = null);
+        _scrollToBottom(animate: true);
+      }
+    } catch (e) {
+      _toast('创建投票失败：${_errorText(e)}');
+    } finally {
+      if (mounted) setState(() => _sendingMedia = false);
+    }
   }
 
   Future<void> _pickAndSendVoice() async {
@@ -2238,7 +2403,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             ? const SizedBox(
                                 width: 22,
                                 height: 22,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
                               )
                             : Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -2250,7 +2417,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                       color: scheme.onSurfaceVariant,
                                     ),
                                   ),
-                                  if ((widget.account.lastError ?? '').trim().isNotEmpty)
+                                  if ((widget.account.lastError ?? '')
+                                      .trim()
+                                      .isNotEmpty)
                                     Padding(
                                       padding: const EdgeInsets.only(top: 8),
                                       child: Text(
@@ -2442,13 +2611,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
                         popUpAnimationStyle: AnimationStyle.noAnimation,
-                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人',
+                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人 · 投票',
                         enabled: !_sending && !_sendingMedia,
                         onSelected: (action) {
                           if (action == 'contact') {
                             unawaited(_pickAndSendContact());
                           } else if (action == 'voice') {
                             unawaited(_pickAndSendVoice());
+                          } else if (action == 'poll') {
+                            unawaited(_createPoll());
                           } else {
                             unawaited(
                               _pickAndSendMedia(
@@ -2524,6 +2695,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 Icon(Icons.contact_page_outlined, size: 20),
                                 SizedBox(width: 10),
                                 Text('发送联系人'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'poll',
+                            child: Row(
+                              children: [
+                                Icon(Icons.poll_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('创建投票'),
                               ],
                             ),
                           ),
@@ -2741,6 +2922,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onDownloadVideo,
     required this.onRetrySticker,
     this.onReaction,
+    this.onVotePoll,
   });
 
   final TgMessage message;
@@ -2770,6 +2952,110 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onDownloadVideo;
   final VoidCallback onRetrySticker;
   final void Function(String emoji)? onReaction;
+  final Future<void> Function(List<String> optionValues)? onVotePoll;
+
+  Widget _locationView(BuildContext context, Color fg) {
+    final scheme = Theme.of(context).colorScheme;
+    final isVenue = message.isVenue;
+    final title = isVenue
+        ? (message.venueTitle.trim().isEmpty ? '地点' : message.venueTitle.trim())
+        : '位置';
+    final address = isVenue ? message.venueAddress.trim() : '';
+    final hasCoords = message.latitude != 0 || message.longitude != 0;
+    final coords = hasCoords
+        ? '${message.latitude.toStringAsFixed(5)}, ${message.longitude.toStringAsFixed(5)}'
+        : '';
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 230, maxWidth: 300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: scheme.primary.withValues(alpha: 0.22)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: scheme.primary.withValues(alpha: 0.16),
+                  child: Icon(
+                    isVenue ? Icons.place_rounded : Icons.my_location_rounded,
+                    size: 19,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          height: 1.3,
+                          fontWeight: FontWeight.w700,
+                          color: fg,
+                        ),
+                      ),
+                      if (address.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          address,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.35,
+                            color: fg.withValues(alpha: 0.78),
+                          ),
+                        ),
+                      ],
+                      if (coords.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          coords,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: fg.withValues(alpha: 0.62),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (hasCoords)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => unawaited(
+                  openExternalUrl(
+                    'https://maps.google.com/?q=${message.latitude},${message.longitude}',
+                  ),
+                ),
+                icon: const Icon(Icons.map_outlined, size: 16),
+                label: const Text('在地图中打开'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   /// 消息下方的表情回应胶囊；点一下与长按菜单里的选择保持一致（再点一次取消）。
   Widget _reactionBar(BuildContext context) {
@@ -2788,10 +3074,7 @@ class _MessageBubble extends StatelessWidget {
               onTap: onReaction == null ? null : () => onReaction!(r.emoji),
               borderRadius: BorderRadius.circular(12),
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: r.chosen
                       ? scheme.primaryContainer
@@ -4101,7 +4384,23 @@ class _MessageBubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _replyQuote(context, fg),
-                  if (message.isPhoto) ...[
+                  if (message.poll != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 4, 4, 2),
+                      child: PollMessageView(
+                        poll: message.poll!,
+                        foreground: fg,
+                        onVote: (values) async {
+                          await onVotePoll?.call(values);
+                        },
+                      ),
+                    ),
+                  ] else if (message.isAnyLocation) ...[
+                    Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: _locationView(context, fg),
+                    ),
+                  ] else if (message.isPhoto) ...[
                     _photoView(context),
                     if (message.caption.isNotEmpty) ...[
                       const SizedBox(height: 8),

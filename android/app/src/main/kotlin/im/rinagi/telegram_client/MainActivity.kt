@@ -265,6 +265,30 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "pickFiles" -> {
+                        if (pendingPickResult != null) {
+                            result.error("busy", "文件选择进行中", null)
+                        } else {
+                            pendingPickResult = result
+                            val kind = call.argument<String>("type") ?: "any"
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                type = when (kind) {
+                                    "image" -> "image/*"
+                                    "video" -> "video/*"
+                                    "audio" -> "audio/*"
+                                    else -> "*/*"
+                                }
+                            }
+                            try {
+                                startActivityForResult(intent, REQUEST_PICK_FILES)
+                            } catch (e: Exception) {
+                                pendingPickResult = null
+                                result.error("failed", e.message ?: "无法打开文件选择器", null)
+                            }
+                        }
+                    }
                     "openUrl" -> {
                         val url = call.argument<String>("url")
                         if (url.isNullOrBlank()) {
@@ -425,8 +449,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // 把系统文件选择器返回的 content URI 复制到应用缓存目录，供 TDLib 本地文件上传。
-    private fun finishPickFile(uri: Uri, result: MethodChannel.Result) {
+    // 把系统文件选择器返回的 content URI 复制到应用缓存目录，供自研 MTProto 上传。
+    private fun copyPickedUri(uri: Uri): Map<String, Any> {
         var rawName = "file_${System.currentTimeMillis()}"
         try {
             contentResolver.query(
@@ -450,23 +474,40 @@ class MainActivity : FlutterActivity() {
             .trim()
             .ifEmpty { "picked_file" }
         val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        val dir = File(cacheDir, "picked_files")
+        if (!dir.exists()) dir.mkdirs()
+        val dest = File(dir, "${System.currentTimeMillis()}_${System.nanoTime()}_$safeName")
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("无法打开所选文件")
+        input.use { src ->
+            dest.outputStream().use { out -> src.copyTo(out) }
+        }
+        return mapOf(
+            "path" to dest.absolutePath,
+            "name" to safeName,
+            "mime" to mime,
+            "size" to dest.length(),
+        ) + readMediaMetadata(dest.absolutePath, mime, safeName)
+    }
+
+    private fun finishPickFile(uri: Uri, result: MethodChannel.Result) {
         Thread {
             try {
-                val dir = File(cacheDir, "picked_files")
-                if (!dir.exists()) dir.mkdirs()
-                val dest = File(dir, "${System.currentTimeMillis()}_$safeName")
-                val input = contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("无法打开所选文件")
-                input.use { src ->
-                    dest.outputStream().use { out -> src.copyTo(out) }
-                }
-                val payload = mapOf(
-                    "path" to dest.absolutePath,
-                    "name" to safeName,
-                    "mime" to mime,
-                    "size" to dest.length(),
-                ) + readMediaMetadata(dest.absolutePath, mime, safeName)
+                val payload = copyPickedUri(uri)
                 runOnUiThread { result.success(payload) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    result.error("copy_failed", e.message ?: "无法读取所选文件", null)
+                }
+            }
+        }.start()
+    }
+
+    private fun finishPickFiles(uris: List<Uri>, result: MethodChannel.Result) {
+        Thread {
+            try {
+                val payloads = uris.map { copyPickedUri(it) }
+                runOnUiThread { result.success(payloads) }
             } catch (e: Exception) {
                 runOnUiThread {
                     result.error("copy_failed", e.message ?: "无法读取所选文件", null)
@@ -935,6 +976,29 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (requestCode == REQUEST_PICK_FILES) {
+            val pending = pendingPickResult
+            pendingPickResult = null
+            val uris = mutableListOf<Uri>()
+            if (resultCode == RESULT_OK && data != null) {
+                val clip = data.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+            }
+            if (pending != null) {
+                if (uris.isNotEmpty()) {
+                    finishPickFiles(uris, pending)
+                } else {
+                    pending.success(emptyList<Map<String, Any>>())
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_INSTALL_PERMISSION) {
             val path = pendingInstallPath
             pendingInstallPath = null
@@ -996,5 +1060,6 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_PICK_FILE = 9007
         private const val REQUEST_NOTIFICATION_PERMISSION = 9008
         private const val REQUEST_RECORD_AUDIO_PERMISSION = 9009
+        private const val REQUEST_PICK_FILES = 9010
     }
 }

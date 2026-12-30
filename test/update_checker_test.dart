@@ -371,4 +371,75 @@ void main() {
       expect(checker.verifying, isFalse);
     });
   });
+
+  group('update channel persistence', () {
+    test('已保存的测试版渠道在正式版构建上保持不变', () {
+      expect(
+        resolveInitialUpdateChannel(
+          stored: updateChannelBeta,
+          isDebugBuild: false,
+        ),
+        updateChannelBeta,
+      );
+      final checker = UpdateChecker(
+        currentVersion: '2026.12.31.18',
+        channel: updateChannelBeta,
+        platform: 'windows',
+        fetchReleases: () async => '[]',
+      );
+      expect(checker.channel, updateChannelBeta);
+    });
+
+    test('已保存的正式版渠道在测试版构建上保持不变', () {
+      expect(
+        resolveInitialUpdateChannel(
+          stored: updateChannelStable,
+          isDebugBuild: true,
+        ),
+        updateChannelStable,
+      );
+    });
+
+    test('首次启动没有记录时才按构建渠道给默认值', () {
+      expect(
+        resolveInitialUpdateChannel(stored: null, isDebugBuild: true),
+        updateChannelBeta,
+      );
+      expect(
+        resolveInitialUpdateChannel(stored: null, isDebugBuild: false),
+        updateChannelStable,
+      );
+      expect(
+        resolveInitialUpdateChannel(stored: 'unknown', isDebugBuild: false),
+        updateChannelStable,
+      );
+    });
+
+    test('正式版构建可从已提示的测试版更新记录恢复测试渠道', () {
+      expect(
+        resolveInitialUpdateChannel(
+          stored: null,
+          isDebugBuild: false,
+          lastSeenUpdateVersion: '2026.12.31.18',
+        ),
+        updateChannelBeta,
+      );
+      expect(
+        resolveInitialUpdateChannel(
+          stored: null,
+          isDebugBuild: false,
+          lastSeenUpdateVersion: '2026.12.31',
+        ),
+        updateChannelStable,
+      );
+      expect(
+        resolveInitialUpdateChannel(
+          stored: updateChannelStable,
+          isDebugBuild: false,
+          lastSeenUpdateVersion: '2026.12.31.18',
+        ),
+        updateChannelStable,
+      );
+    });
+  });
 }
