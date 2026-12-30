@@ -382,9 +382,13 @@ impl NativeAccount {
         } else {
             let uid = u.get_i64("user_id");
             if uid > 0 && uid != self.me_id && !self.users.contains_key(&uid) {
-                let raw = obj("user", vec![("id", long(uid)), ("access_hash", long(0)), ("first_name", string(""))]);
-                if let Some(td) = self.ingest_user(&raw) {
-                    emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                // 先向服务器补全发送者资料，失败时才落占位用户
+                let _ = self.fetch_user(uid, 0);
+                if !self.users.contains_key(&uid) {
+                    let raw = obj("user", vec![("id", long(uid)), ("access_hash", long(0)), ("first_name", string(""))]);
+                    if let Some(td) = self.ingest_user(&raw) {
+                        emit(self.handle, Json::obj(vec![("@type", "updateUser".into()), ("user", td)]));
+                    }
                 }
             }
             obj("peerUser", vec![("user_id", long(uid))])
