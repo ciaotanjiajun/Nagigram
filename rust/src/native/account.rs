@@ -171,6 +171,40 @@ fn emit(h: i64, v: Json) {
     crate::enqueue_event(h, v);
 }
 
+fn image_dimensions(data: &[u8]) -> Option<(i32, i32)> {
+    if data.len() >= 24 && &data[..8] == b"\x89PNG\r\n\x1a\n" {
+        let w = u32::from_be_bytes([data[16], data[17], data[18], data[19]]) as i32;
+        let h = u32::from_be_bytes([data[20], data[21], data[22], data[23]]) as i32;
+        if w > 0 && h > 0 { return Some((w, h)); }
+    }
+    if data.len() >= 10 && (&data[..6] == b"GIF87a" || &data[..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([data[6], data[7]]) as i32;
+        let h = u16::from_le_bytes([data[8], data[9]]) as i32;
+        if w > 0 && h > 0 { return Some((w, h)); }
+    }
+    if data.len() >= 4 && data[0] == 0xff && data[1] == 0xd8 {
+        let mut i = 2usize;
+        while i + 9 < data.len() {
+            if data[i] != 0xff { i += 1; continue; }
+            let mut marker = data[i + 1];
+            while marker == 0xff && i + 2 < data.len() { i += 1; marker = data[i + 1]; }
+            if marker == 0xd8 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) { i += 2; continue; }
+            if marker == 0xd9 || marker == 0xda { break; }
+            let seg_len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+            if seg_len < 2 { break; }
+            if (0xc0..=0xcf).contains(&marker) && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
+                if i + 9 < data.len() {
+                    let h = u16::from_be_bytes([data[i + 5], data[i + 6]]) as i32;
+                    let w = u16::from_be_bytes([data[i + 7], data[i + 8]]) as i32;
+                    if w > 0 && h > 0 { return Some((w, h)); }
+                }
+            }
+            i += 2 + seg_len;
+        }
+    }
+    None
+}
+
 impl NativeAccount {
     pub fn new(handle: i64, api_id: i32, api_hash: String, data_dir: &str, account_key: &str, identity: ClientIdentity) -> Self {
         let account_dir = PathBuf::from(data_dir).join("accounts").join(account_key);
@@ -1972,8 +2006,11 @@ impl NativeAccount {
                 let (key, iv, cipher) = secret::file_encrypt(&data);
                 let fp = secret::file_key_fingerprint(&key, &iv);
                 let input_file = self.upload_encrypted_file(&cipher, fp)?;
-                let w = photo.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                let h = photo.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let mut w = photo.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let mut h = photo.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                if w <= 0 || h <= 0 {
+                    if let Some((dw, dh)) = image_dimensions(&data) { w = dw; h = dh; }
+                }
                 let media = secret::SecretMedia::Photo {
                     w, h, size: data.len() as i64,
                     key: key.to_vec(), iv: iv.to_vec(), caption: caption.clone(),
