@@ -608,6 +608,26 @@ fn content_from_message(msg: &TlObject) -> Json {
     ])
 }
 
+pub fn reactions_list(reactions: &TlObject) -> Json {
+    let mut out: Vec<Json> = Vec::new();
+    if let Some(results) = reactions.get_vec("results") {
+        for item in results {
+            let TlValue::Object(rc) = item else { continue; };
+            let Some(reaction) = rc.get_obj("reaction") else { continue; };
+            if !ctor_is(reaction, "reactionEmoji") { continue; }
+            let emoji = reaction.get_str("emoticon");
+            if emoji.is_empty() { continue; }
+            let chosen = rc.get("chosen_order").is_some();
+            out.push(Json::obj(vec![
+                ("emoji", emoji.into()),
+                ("count", rc.get_i32("count").max(1).into()),
+                ("chosen", chosen.into()),
+            ]));
+        }
+    }
+    Json::Arr(out)
+}
+
 pub fn message_to_td(msg: &TlObject, me_id: i64) -> Json {
     let id = msg.get_i32("id");
     let peer_id = msg.get_obj("peer_id");
@@ -654,6 +674,12 @@ pub fn message_to_td(msg: &TlObject, me_id: i64) -> Json {
         ("media_album_id", msg.get_i64("grouped_id").into()),
         ("content", content),
     ]);
+    if let Some(reactions) = msg.get_obj("reactions") {
+        let list = reactions_list(reactions);
+        if !list.as_arr().map(|a| a.is_empty()).unwrap_or(true) {
+            obj.set("reactions", list);
+        }
+    }
     if let Some(reply) = msg.get_obj("reply_to") {
         if ctor_is(reply, "messageReplyHeader") {
             if let Some(mid) = reply.get("reply_to_msg_id") {

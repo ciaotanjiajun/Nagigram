@@ -624,6 +624,18 @@ class TdAccount extends ChangeNotifier {
           }
         }
         break;
+      case 'updateMessageReactions':
+        final chatId = _int(d['chat_id']);
+        final msgId = _int(d['message_id']);
+        final list = messages[chatId];
+        if (list != null) {
+          final i = list.indexWhere((x) => x.id == msgId);
+          if (i >= 0) {
+            list[i].applyReactions(d['reactions']);
+            notifyListeners();
+          }
+        }
+        break;
       case 'updateMessageIsPinned':
         final chatId = _int(d['chat_id']);
         final msgId = _int(d['message_id']);
@@ -4862,6 +4874,53 @@ class TdAccount extends ChangeNotifier {
       list[i].isPinned = pin;
       notifyListeners();
     }
+  }
+
+  /// 给消息添加表情回应；如果当前账号已经选过该表情则取消回应。
+  /// 先在本地立即更新，再等 Rust 下发 updateMessageReactions 校正。
+  Future<void> toggleReaction(
+    int chatId,
+    int messageId,
+    String emoji,
+  ) async {
+    final list = messages[chatId];
+    final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
+    if (list == null || i < 0) return;
+    final msg = list[i];
+    final removing = msg.hasChosenReaction(emoji);
+    if (demo) {
+      final updated = <TgReaction>[];
+      for (final r in msg.reactions) {
+        if (r.emoji == emoji) {
+          if (removing) {
+            if (r.count > 1) {
+              updated.add(TgReaction(emoji: r.emoji, count: r.count - 1));
+            }
+          } else {
+            updated.add(
+              TgReaction(emoji: r.emoji, count: r.count + 1, chosen: true),
+            );
+          }
+        } else if (r.chosen) {
+          // 自研客户端与 Telegram 一样单账号同一消息只选一个表情。
+          updated.add(TgReaction(emoji: r.emoji, count: r.count - 1));
+        } else {
+          updated.add(r);
+        }
+      }
+      if (!removing && !updated.any((r) => r.emoji == emoji)) {
+        updated.add(TgReaction(emoji: emoji, count: 1, chosen: true));
+      }
+      msg.reactions = updated.where((r) => r.count > 0).toList()
+        ..sort((a, b) => b.count.compareTo(a.count));
+      notifyListeners();
+      return;
+    }
+    await invokeChecked('sendReaction', {
+      'chat_id': chatId,
+      'message_id': messageId,
+      'emoji': removing ? '' : emoji,
+    }, const Duration(seconds: 20));
   }
 
   /// 读取 Telegram 默认的新会话消息自动删除时间（秒），0 表示关闭。

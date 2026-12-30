@@ -360,7 +360,7 @@ impl NativeAccount {
         if let Some(saved) = SavedAuth::load(&self.auth_path()) {
             // 已保存上次可用线路：启动直接复用代理，不再每次先直连超时再全网测速。
             // 无代理时直连只给较短上限，尽快把连接机会让给自动代理线路。
-            let connect_timeout = if self.proxy.is_some() { Duration::from_secs(5) } else { Duration::from_secs(3) };
+            let connect_timeout = if self.proxy.is_some() { Duration::from_secs(3) } else { Duration::from_secs(2) };
             match MtClient::reconnect(saved.dc_id, self.api_id, self.identity.clone(), &saved, self.proxy.as_ref(), connect_timeout) {
                 Ok(client) => {
                     self.client = Some(client);
@@ -546,6 +546,20 @@ impl NativeAccount {
                         emit(self.handle, Json::obj(vec![
                             ("@type", "updateNewMessage".into()),
                             ("message", jm),
+                        ]));
+                    }
+                }
+            }
+            "updateMessageReactions" => {
+                if let (Some(peer), Some(reactions)) = (u.get_obj("peer_id"), u.get_obj("reactions")) {
+                    let cid = peer_chat_id(peer);
+                    let mid = u.get_i32("msg_id");
+                    if cid != 0 && mid > 0 {
+                        emit(self.handle, Json::obj(vec![
+                            ("@type", "updateMessageReactions".into()),
+                            ("chat_id", cid.into()),
+                            ("message_id", mid.into()),
+                            ("reactions", reactions_list(reactions)),
                         ]));
                     }
                 }
@@ -993,6 +1007,7 @@ impl NativeAccount {
             "getContacts" => self.get_contacts(),
             "getChatHistory" => self.get_chat_history(req),
             "sendMessage" => self.send_message(req),
+            "sendReaction" => self.send_reaction(req),
             "downloadFile" => self.download_file(req),
             "viewMessages" => self.view_messages(req),
             "getCallbackQueryAnswer" => self.get_callback_answer(req),
@@ -2961,6 +2976,36 @@ impl NativeAccount {
         Err(RpcError::new(-1, "发送成功但未取到新消息 id"))
     }
 
+    fn send_reaction(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let msg_id = j_i32(req, "message_id");
+        if msg_id <= 0 {
+            return Err(RpcError::new(400, "缺少消息编号"));
+        }
+        let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在，请先加载会话列表"))?;
+        let emoji = req.get("emoji").map(|v| v.as_str().unwrap_or("").trim().to_string()).unwrap_or_default();
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("peer", object(peer)),
+            ("msg_id", int(msg_id)),
+            ("add_to_recent", bool_val(true)),
+        ];
+        if !emoji.is_empty() {
+            // 不传 reaction 字段即取消回应；传一个 reactionEmoji 即选中该表情。
+            fields.push((
+                "reaction",
+                vec(std::vec![object(obj(
+                    "reactionEmoji",
+                    std::vec![("emoticon", string(emoji))],
+                ))]),
+            ));
+        }
+        let res = self.call(obj("messages.sendReaction", fields))?;
+        // sendReaction 返回 Updates，其中通常带有 updateMessageReactions；
+        // 主动处理一次，让本机消息立即刷新（同时不依赖后续补推）。
+        self.process_tl_update(&res);
+        Ok(empty_ok())
+    }
+
     fn view_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         if Self::secret_id_from_chat_id(chat_id).is_some() {
@@ -3160,7 +3205,7 @@ impl NativeAccount {
         self.client = None;
         self.media_clients.clear();
         self.emit_conn("connectionStateConnecting");
-        let timeout = if self.proxy.is_some() { Duration::from_secs(5) } else { Duration::from_secs(3) };
+        let timeout = if self.proxy.is_some() { Duration::from_secs(4) } else { Duration::from_secs(2) };
         match MtClient::reconnect(
             saved.dc_id,
             self.api_id,
@@ -3281,7 +3326,7 @@ impl NativeAccount {
         let proxy_obj = req.get("proxy").ok_or_else(|| RpcError::new(400, "缺少 proxy 参数"))?;
         let cfg = self.parse_proxy_object(proxy_obj)?;
         let dc = req.get("dc_id").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-        let secs = req.get("timeout").and_then(|v| v.as_f64()).unwrap_or(4.5).clamp(1.0, 20.0);
+        let secs = req.get("timeout").and_then(|v| v.as_f64()).unwrap_or(3.0).clamp(1.0, 20.0);
         match MtClient::connect(
             dc,
             self.api_id,
@@ -4565,18 +4610,24 @@ impl NativeAccount {
     }
 
     fn fetch_file_range_timeout(&mut self, info: &FileLoc, offset: i64, limit: i64, timeout: Option<Duration>) -> Result<Vec<u8>, RpcError> {
-        let mut data = Vec::with_capacity(limit.max(0) as usize);
-        let mut off = offset;
-        let end = offset + limit;
-        while off < end {
-            let want = (end - off).min(512 * 1024) as i32;
-            let mut fields: Vec<(&str, TlValue)> = vec![
+        const BLOCK: i64 = 4096;
+        const MAX_CHUNK: i64 = 512 * 1024;
+        let offset = offset.max(0);
+        let limit = limit.max(0);
+        let mut data = Vec::with_capacity(limit as usize);
+        if limit == 0 { return Ok(data); }
+        let end = offset.saturating_add(limit);
+        // upload.getFile 要求 offset 与 limit 都按 4096 对齐；文件尾块或任意区间请求
+        // 以前直接传未对齐 limit 会触发 LIMIT_INVALID。这里始终按块对齐请求，再切出需要的区间。
+        let mut block_start = offset - offset % BLOCK;
+        while block_start < end {
+            let want = (end - block_start).min(MAX_CHUNK);
+            let aligned_limit = ((want + BLOCK - 1) / BLOCK * BLOCK).min(MAX_CHUNK) as i32;
+            let req = obj("upload.getFile", vec![
                 ("location", object(info.location.clone())),
-                ("offset", long(off)),
-                ("limit", int(want)),
-            ];
-            if want < 512 * 1024 { fields.push(("precise", bool_val(true))); }
-            let req = obj("upload.getFile", fields);
+                ("offset", long(block_start)),
+                ("limit", int(aligned_limit)),
+            ]);
             let direct_dc = {
                 let main = self.client.as_ref().map(|c| c.dc_id).unwrap_or(0);
                 if info.dc_id > 0 && info.dc_id != main { Some(info.dc_id) } else { None }
@@ -4600,9 +4651,16 @@ impl NativeAccount {
             };
             let chunk = res.get_bytes("bytes");
             if chunk.is_empty() { break; }
-            off += chunk.len() as i64;
-            data.extend_from_slice(&chunk);
-            if (chunk.len() as i32) < want { break; }
+            let chunk_end = block_start + chunk.len() as i64;
+            let from = offset.max(block_start);
+            let to = end.min(chunk_end);
+            if to > from {
+                let slice_start = (from - block_start) as usize;
+                let slice_end = (to - block_start) as usize;
+                data.extend_from_slice(&chunk[slice_start..slice_end]);
+            }
+            block_start += aligned_limit as i64;
+            if (chunk.len() as i32) < aligned_limit { break; }
         }
         Ok(data)
     }

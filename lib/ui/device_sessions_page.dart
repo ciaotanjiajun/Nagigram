@@ -5,7 +5,6 @@ import '../core/app_version.dart';
 import '../core/device_identity.dart';
 import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
-import '../core/update_checker.dart';
 import 'touch_feedback.dart';
 
 class DeviceSessionsPage extends StatefulWidget {
@@ -486,13 +485,6 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
                   ),
                 ),
                 _currentDeviceCard(context, current),
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(6, 6, 6, 0),
-                  child: Text(
-                    '登出除此设备外的所有设备。',
-                    style: TextStyle(fontSize: 12.5),
-                  ),
-                ),
                 const SizedBox(height: 20),
                 Row(
                   children: [
@@ -544,35 +536,6 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
                   )
                 else
                   for (final s in others) _sessionCard(context, s),
-                const SizedBox(height: 14),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Nagigram 可在 Windows、Android 和 Linux 上使用。',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.5,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => openExternalUrl(updateRepo),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 2),
-                          minimumSize: const Size(0, 32),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text(
-                          '项目主页',
-                          style: TextStyle(fontSize: 12.5),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
                 const SizedBox(height: 18),
                 const Padding(
                   padding: EdgeInsets.fromLTRB(4, 0, 4, 8),

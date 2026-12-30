@@ -497,6 +497,45 @@ Map<String, dynamic> callbackQueryPayloadFor(
   return {'@type': 'callbackQueryPayloadData', 'data': button.data};
 }
 
+/// 单条消息上的表情回应汇总。
+class TgReaction {
+  const TgReaction({
+    required this.emoji,
+    required this.count,
+    this.chosen = false,
+  });
+
+  final String emoji;
+  final int count;
+
+  /// 是否是当前账号选择的回应。
+  final bool chosen;
+
+  static TgReaction? fromRaw(dynamic raw) {
+    if (raw is! Map) return null;
+    final emoji = ((raw['emoji'] ?? '') as String).trim();
+    if (emoji.isEmpty) return null;
+    final count = raw['count'] is num
+        ? (raw['count'] as num).toInt()
+        : int.tryParse('${raw['count'] ?? ''}') ?? 0;
+    return TgReaction(
+      emoji: emoji,
+      count: count > 0 ? count : 1,
+      chosen: raw['chosen'] == true,
+    );
+  }
+
+  static List<TgReaction> listFromRaw(dynamic raw) {
+    if (raw is! List) return const [];
+    final out = <TgReaction>[];
+    for (final item in raw) {
+      final r = TgReaction.fromRaw(item);
+      if (r != null) out.add(r);
+    }
+    return out;
+  }
+}
+
 class TgMessage {
   TgMessage({
     required this.id,
@@ -570,6 +609,7 @@ class TgMessage {
     this.callDuration = 0,
     this.callIsVideo = false,
     this.callDiscardReason = '',
+    this.reactions = const [],
   });
 
   int id;
@@ -579,6 +619,19 @@ class TgMessage {
   String text;
   bool pending;
   bool failed;
+
+  /// 消息表情回应汇总；按次数从高到低展示。
+  List<TgReaction> reactions;
+  bool get hasReactions => reactions.isNotEmpty;
+
+  /// 用服务端下发的 updateMessageReactions 刷新回应列表。
+  void applyReactions(dynamic raw) {
+    reactions = TgReaction.listFromRaw(raw);
+  }
+
+  /// 当前账号是否已经选中了该表情。
+  bool hasChosenReaction(String emoji) =>
+      reactions.any((r) => r.chosen && r.emoji == emoji);
 
   /// 联系人名片消息字段；非名片消息为 null。
   TgContact? contact;
@@ -996,6 +1049,7 @@ class TgMessage {
     final contact = type == 'messageContact'
         ? TgContact.fromRaw(content?['contact'])
         : null;
+    final reactions = TgReaction.listFromRaw(raw['reactions']);
     var senderUserId = 0;
     var senderChatId = 0;
     final senderId = raw['sender_id'];
@@ -1308,6 +1362,7 @@ class TgMessage {
       text: messageTextFromContent(content),
       contact: contact,
       inlineKeyboard: inlineKeyboard,
+      reactions: reactions,
       caption: caption,
       textLinks: textLinks,
       captionLinks: captionLinks,

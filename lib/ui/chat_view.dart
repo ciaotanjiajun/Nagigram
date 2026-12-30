@@ -997,6 +997,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           m.stickerError = null;
           widget.account.downloadSticker(m);
         },
+        onReaction: (emoji) => _toggleReaction(m, emoji),
       ),
     );
     return _wrapSelection([m], bubble);
@@ -1557,6 +1558,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         label: '回复',
         icon: Icons.reply_rounded,
       ),
+      const MessageActionItem(
+        value: 'react',
+        label: '表情回应',
+        icon: Icons.add_reaction_outlined,
+      ),
       if (m.canEditText)
         const MessageActionItem(
           value: 'edit',
@@ -1612,6 +1618,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       case 'reply':
         _startReply(m);
         break;
+      case 'react':
+        await _showReactionPicker(m);
+        break;
       case 'edit':
         _startEdit(m);
         break;
@@ -1627,6 +1636,96 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       case 'delete':
         await _confirmDelete(m);
         break;
+    }
+  }
+
+  static const List<String> _quickReactions = [
+    '👍',
+    '❤️',
+    '🔥',
+    '🥰',
+    '👏',
+    '😁',
+    '🤔',
+    '🤯',
+    '😱',
+    '🎉',
+    '🤩',
+    '🙏',
+    '👎',
+    '👌',
+    '🤣',
+    '🥱',
+  ];
+
+  Future<void> _showReactionPicker(TgMessage m) async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final scheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 12),
+                  child: Text(
+                    '表情回应',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 10,
+                  children: [
+                    for (final emoji in _quickReactions)
+                      InkWell(
+                        onTap: () => Navigator.of(sheetContext).pop(emoji),
+                        borderRadius: BorderRadius.circular(22),
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: m.hasChosenReaction(emoji)
+                                ? scheme.primaryContainer
+                                : scheme.surfaceContainerHigh,
+                            border: m.hasChosenReaction(emoji)
+                                ? Border.all(color: scheme.primary, width: 1.4)
+                                : null,
+                          ),
+                          child: Text(
+                            emoji,
+                            style: const TextStyle(fontSize: 22),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (chosen == null || !mounted) return;
+    await _toggleReaction(m, chosen);
+  }
+
+  Future<void> _toggleReaction(TgMessage m, String emoji) async {
+    try {
+      await widget.account.toggleReaction(widget.chatId, m.id, emoji);
+    } catch (e) {
+      if (mounted) _toast('表情回应失败：${_errorText(e)}');
     }
   }
 
@@ -2641,6 +2740,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onPlayAudio,
     required this.onDownloadVideo,
     required this.onRetrySticker,
+    this.onReaction,
   });
 
   final TgMessage message;
@@ -2669,6 +2769,69 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onPlayAudio;
   final VoidCallback onDownloadVideo;
   final VoidCallback onRetrySticker;
+  final void Function(String emoji)? onReaction;
+
+  /// 消息下方的表情回应胶囊；点一下与长按菜单里的选择保持一致（再点一次取消）。
+  Widget _reactionBar(BuildContext context) {
+    final list = List<TgReaction>.from(message.reactions)
+      ..sort((a, b) => b.count.compareTo(a.count));
+    if (list.isEmpty) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 2),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final r in list)
+            InkWell(
+              onTap: onReaction == null ? null : () => onReaction!(r.emoji),
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: r.chosen
+                      ? scheme.primaryContainer
+                      : scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: r.chosen
+                        ? scheme.primary
+                        : scheme.outlineVariant.withValues(alpha: 0.45),
+                    width: r.chosen ? 1.2 : 0.7,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      r.emoji,
+                      style: const TextStyle(fontSize: 13, height: 1.1),
+                    ),
+                    if (r.count > 1) ...[
+                      const SizedBox(width: 3),
+                      Text(
+                        '${r.count}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: r.chosen
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   static String _formatBytes(int bytes) {
     if (bytes <= 0) return '';
@@ -3897,6 +4060,7 @@ class _MessageBubble extends StatelessWidget {
                     ),
                 ],
               ),
+              _reactionBar(context),
             ],
           ),
         ),
@@ -4260,6 +4424,7 @@ class _MessageBubble extends StatelessWidget {
               ),
             ),
           ),
+          _reactionBar(context),
           if (message.hasInlineKeyboard && onInlineButton != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),

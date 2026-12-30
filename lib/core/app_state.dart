@@ -294,8 +294,9 @@ class AppState extends ChangeNotifier {
       // 本次启动已确认直连不可用并切到免代理：后续新账号直接复用当前线路
       unawaited(direct.applyActiveToAccount(acc));
     } else if (direct.best != null) {
-      // 复用上次验证可用的代理线路：不再每次启动先直连超时、再重新拉列表测速。
-      unawaited(direct.applyCachedOnStart(acc));
+      // Rust 启动时已从磁盘读取同一代理并直接连接；这里只标记复用缓存路线，
+      // 避免再调用 enableProxy 重复触发一次代理重连。
+      direct.prepareCachedStart(acc);
     } else {
       // 首次启动尚无可用线路才默认直连
       unawaited(direct.resetToDirect(acc));
