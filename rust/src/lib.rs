@@ -27,13 +27,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-type Hmodule = *mut c_void;
-
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryW(lpLibFileName: *const u16) -> Hmodule;
-    fn GetProcAddress(hModule: Hmodule, lpProcName: *const u8) -> *mut c_void;
     fn SetDllDirectoryW(lpPathName: *const u16) -> i32;
     fn GetCurrentProcessId() -> u32;
 }
@@ -77,15 +73,6 @@ unsafe extern "system" fn find_own_window_proc(hwnd: *mut c_void, lparam: *mut c
     }
     1
 }
-
-#[cfg(unix)]
-extern "C" {
-    fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlerror() -> *const c_char;
-}
-
-
 
 #[cfg(target_os = "android")]
 const DEVICE_MODEL: &str = "Nagigram Android";
