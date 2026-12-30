@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/models.dart';
 import '../core/profile_models.dart';
 import '../core/td_account.dart';
+import 'chat_management_page.dart';
 import 'touch_feedback.dart';
 import 'widgets.dart';
 
@@ -62,6 +63,58 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
     if (text.trim().isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text.trim()));
     _snack('已复制$label');
+  }
+
+  Future<void> _toggleBlock() async {
+    final info = _info;
+    if (info == null || _busy) return;
+    final blocking = !info.isBlocked;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(blocking ? '拉黑用户' : '解除拉黑'),
+        content: Text(
+          blocking
+              ? '拉黑「${info.title}」后，对方将无法给你发消息或打电话。'
+              : '解除拉黑后，对方可以重新给你发消息。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: TouchFeedback.onTap(() => Navigator.pop(ctx, false)),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: TouchFeedback.onTap(() => Navigator.pop(ctx, true)),
+            child: Text(blocking ? '拉黑' : '解除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _busy = true);
+    final done = await widget.account.setUserBlocked(widget.chatId, blocking);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (done) {
+      await _load();
+      if (!mounted) return;
+      _snack(blocking ? '已拉黑该用户' : '已解除拉黑');
+    } else {
+      _snack(widget.account.lastError ?? '操作失败');
+    }
+  }
+
+  Future<void> _openManagement() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatManagementPage(
+          account: widget.account,
+          chatId: widget.chatId,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _load();
   }
 
   Future<void> _editProfile() async {
@@ -287,10 +340,49 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                     const SizedBox(height: 14),
                     if (!info.isChannel && chat?.isPrivate == true) ...[
                       _buildPrivateInfoCard(info),
+                      if (!info.isSelf) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 46,
+                          child: OutlinedButton.icon(
+                            onPressed: TouchFeedback.onTap(
+                              _busy ? null : _toggleBlock,
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: scheme.error,
+                              side: BorderSide(
+                                color: scheme.error.withValues(alpha: 0.55),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            icon: Icon(
+                              info.isBlocked
+                                  ? Icons.lock_open_rounded
+                                  : Icons.block_rounded,
+                            ),
+                            label: Text(info.isBlocked ? '解除拉黑' : '拉黑用户'),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                     ],
                     if (chat?.isGroup == true || chat?.isChannel == true) ...[
                       _buildDescriptionCard(info),
+                      if (info.canManage) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 46,
+                          child: FilledButton.tonalIcon(
+                            onPressed: TouchFeedback.onTap(
+                              _busy ? null : _openManagement,
+                            ),
+                            icon: const Icon(Icons.admin_panel_settings_outlined),
+                            label: Text(chat!.isChannel ? '频道管理' : '群组管理'),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       _buildInviteCard(info),
                       const SizedBox(height: 14),

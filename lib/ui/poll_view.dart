@@ -305,12 +305,14 @@ class PollMessageView extends StatefulWidget {
     required this.foreground,
     required this.onVote,
     this.onRefresh,
+    this.onStop,
   });
 
   final TgPoll poll;
   final Color foreground;
   final Future<void> Function(List<String> optionValues) onVote;
   final Future<void> Function()? onRefresh;
+  final Future<void> Function()? onStop;
 
   @override
   State<PollMessageView> createState() => _PollMessageViewState();
@@ -320,6 +322,7 @@ class _PollMessageViewState extends State<PollMessageView> {
   Set<String> _selected = <String>{};
   bool _busy = false;
   bool _refreshing = false;
+  bool _stopping = false;
   String? _error;
 
   @override
@@ -375,6 +378,42 @@ class _PollMessageViewState extends State<PollMessageView> {
       }
     } finally {
       if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  Future<void> _stop() async {
+    final onStop = widget.onStop;
+    if (onStop == null || _busy || _stopping || widget.poll.isClosed) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('截止投票'),
+        content: const Text('截止后成员将不能再投票，已投的结果会保留。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('截止'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _stopping = true;
+      _error = null;
+    });
+    try {
+      await onStop();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _stopping = false);
     }
   }
 
@@ -507,6 +546,28 @@ class _PollMessageViewState extends State<PollMessageView> {
                   ),
                 ),
               ),
+              if (widget.onStop != null && !poll.isClosed)
+                SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '截止投票',
+                    onPressed: (_busy || _stopping || _refreshing) ? null : _stop,
+                    icon: _stopping
+                        ? const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            Icons.lock_clock_outlined,
+                            size: 17,
+                            color: fg.withValues(alpha: 0.72),
+                          ),
+                  ),
+                ),
               if (widget.onRefresh != null && !poll.isClosed)
                 SizedBox(
                   width: 30,

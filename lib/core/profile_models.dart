@@ -32,6 +32,7 @@ class TgChatInfo {
     this.isMember = true,
     this.canManage = false,
     this.isSelf = false,
+    this.isBlocked = false,
     List<TgChatMember>? members,
   }) : members = members ?? <TgChatMember>[];
 
@@ -48,6 +49,7 @@ class TgChatInfo {
   bool isMember;
   bool canManage;
   bool isSelf;
+  bool isBlocked;
   List<TgChatMember> members;
 }
 
@@ -187,4 +189,118 @@ List<TgChatMember> parseTdChatMembers(
     );
   }
   return out;
+}
+
+class TgBlockedUser {
+  const TgBlockedUser({
+    required this.userId,
+    required this.name,
+    this.username = '',
+    this.blockedAt = 0,
+  });
+
+  final int userId;
+  final String name;
+  final String username;
+  final int blockedAt;
+}
+
+class TgPasswordState {
+  const TgPasswordState({
+    this.hasPassword = false,
+    this.hasRecovery = false,
+    this.hasSecureValues = false,
+    this.hint = '',
+    this.emailPattern = '',
+    this.pendingResetDate = 0,
+  });
+
+  final bool hasPassword;
+  final bool hasRecovery;
+  final bool hasSecureValues;
+  final String hint;
+  final String emailPattern;
+  final int pendingResetDate;
+}
+
+class TgInviteLink {
+  const TgInviteLink({
+    required this.link,
+    this.name = '',
+    this.date = 0,
+    this.expireDate = 0,
+    this.usageLimit = 0,
+    this.usage = 0,
+    this.requestNeeded = false,
+    this.revoked = false,
+    this.permanent = false,
+  });
+
+  final String link;
+  final String name;
+  final int date;
+  final int expireDate;
+  final int usageLimit;
+  final int usage;
+  final bool requestNeeded;
+  final bool revoked;
+  final bool permanent;
+}
+
+class TgChatManagement {
+  const TgChatManagement({
+    required this.chatId,
+    required this.isChannel,
+    this.slowModeSeconds = 0,
+    this.signaturesEnabled = false,
+    this.historyTtl = 0,
+    this.members = const [],
+    this.inviteLinks = const [],
+  });
+
+  final int chatId;
+  final bool isChannel;
+  final int slowModeSeconds;
+  final bool signaturesEnabled;
+  final int historyTtl;
+  final List<TgChatMember> members;
+  final List<TgInviteLink> inviteLinks;
+}
+
+class TgGifResult {
+  const TgGifResult({
+    required this.id,
+    required this.title,
+    this.description = '',
+    required this.documentId,
+    required this.accessHash,
+    required this.fileReference,
+    required this.thumbFileId,
+    required this.mimeType,
+    this.width = 0,
+    this.height = 0,
+  });
+
+  final String id;
+  final String title;
+  final String description;
+  final int documentId;
+  final int accessHash;
+  final String fileReference;
+  final int thumbFileId;
+  final String mimeType;
+  final int width;
+  final int height;
+}
+
+class TgGifSearchPage {
+  const TgGifSearchPage({
+    required this.queryId,
+    this.nextOffset = '',
+    this.results = const [],
+  });
+
+  final int queryId;
+  final String nextOffset;
+  final List<TgGifResult> results;
 }

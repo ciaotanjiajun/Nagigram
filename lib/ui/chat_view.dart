@@ -1019,6 +1019,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             widget.account.votePoll(widget.chatId, m.id, values),
         onRefreshPoll: () =>
             widget.account.refreshPollResults(widget.chatId, m.id),
+        onStopPoll: () => widget.account.stopPoll(widget.chatId, m.id),
       ),
     );
     return _wrapSelection([m], bubble);
@@ -2014,6 +2015,38 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _pickAndSendGif() async {
+    if (_sending || _sendingMedia) return;
+    _inputFocus.unfocus();
+    final picked = await showGifPicker(
+      context,
+      widget.account,
+      chatId: widget.chatId,
+    );
+    if (picked == null || !mounted) return;
+    final replying = _replyTarget;
+    setState(() => _sendingMedia = true);
+    try {
+      final ok = await widget.account.sendGif(
+        widget.chatId,
+        picked.queryId,
+        picked.gif.id,
+        replyToMessageId: replying?.id,
+      );
+      if (!mounted) return;
+      if (ok) {
+        setState(() => _replyTarget = null);
+        _scrollToBottom(animate: true);
+      } else {
+        _toast('发送 GIF 失败：${widget.account.lastError ?? '未知错误'}');
+      }
+    } catch (e) {
+      _toast('发送 GIF 失败：${_errorText(e)}');
+    } finally {
+      if (mounted) setState(() => _sendingMedia = false);
+    }
+  }
+
   Future<DateTime?> _pickScheduleTime() async {
     final picked = await showModalBottomSheet<String>(
       context: context,
@@ -2782,7 +2815,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                       PopupMenuButton<String>(
                         key: const ValueKey('chat-attach-button'),
                         popUpAnimationStyle: AnimationStyle.noAnimation,
-                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人 · 投票 · 贴纸 · 定时',
+                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人 · 投票 · 贴纸 · GIF · 定时',
                         enabled: !_sending && !_sendingMedia,
                         onSelected: (action) {
                           if (action == 'contact') {
@@ -2793,6 +2826,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                             unawaited(_createPoll());
                           } else if (action == 'sticker') {
                             unawaited(_pickAndSendSticker());
+                          } else if (action == 'gif') {
+                            unawaited(_pickAndSendGif());
                           } else if (action == 'schedule') {
                             unawaited(_scheduleCurrentDraft());
                           } else if (action == 'scheduled') {
@@ -2892,6 +2927,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 Icon(Icons.emoji_emotions_outlined, size: 20),
                                 SizedBox(width: 10),
                                 Text('发送贴纸'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'gif',
+                            child: Row(
+                              children: [
+                                Icon(Icons.gif_box_outlined, size: 20),
+                                SizedBox(width: 10),
+                                Text('发送 GIF'),
                               ],
                             ),
                           ),
@@ -3131,6 +3176,7 @@ class _MessageBubble extends StatelessWidget {
     this.onReaction,
     this.onVotePoll,
     this.onRefreshPoll,
+    this.onStopPoll,
   });
 
   final TgMessage message;
@@ -3162,6 +3208,7 @@ class _MessageBubble extends StatelessWidget {
   final void Function(String emoji)? onReaction;
   final Future<void> Function(List<String> optionValues)? onVotePoll;
   final Future<void> Function()? onRefreshPoll;
+  final Future<void> Function()? onStopPoll;
 
   Widget _locationView(BuildContext context, Color fg) {
     final scheme = Theme.of(context).colorScheme;
@@ -4603,6 +4650,7 @@ class _MessageBubble extends StatelessWidget {
                           await onVotePoll?.call(values);
                         },
                         onRefresh: onRefreshPoll,
+                        onStop: message.isOutgoing ? onStopPoll : null,
                       ),
                     ),
                   ] else if (message.isAnyLocation) ...[

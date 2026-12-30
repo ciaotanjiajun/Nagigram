@@ -199,6 +199,16 @@ class TdAccount extends ChangeNotifier {
   final Map<int, String> _demoDescriptions = <int, String>{};
   final Map<int, List<TgChatMember>> _demoExtraMembers =
       <int, List<TgChatMember>>{};
+  final Set<int> _demoBlockedUserIds = <int>{};
+  String _demoPassword = '';
+  String _demoPasswordHint = '';
+  final Map<int, int> _demoSlowModes = <int, int>{};
+  final Map<int, bool> _demoSignatures = <int, bool>{};
+  final Map<int, int> _demoHistoryTtl = <int, int>{};
+  final Map<int, List<TgInviteLink>> _demoInviteLinkLists =
+      <int, List<TgInviteLink>>{};
+  final Map<String, String> _demoMemberRoles = <String, String>{};
+  int _demoGifQueryId = 0;
   String _demoBio = '热爱跨平台工具与莫奈配色。';
   bool contactsLoaded = false;
   bool contactsLoading = false;
@@ -2056,6 +2066,9 @@ class TdAccount extends ChangeNotifier {
         isMember: true,
         canManage: true,
         isSelf: false,
+        isBlocked: chat.isPrivate &&
+            (_demoBlockedUserIds.contains(chatId) ||
+                _demoBlockedUserIds.contains(contactUserIds[chatId] ?? 0)),
         members: members,
       );
     }
@@ -2094,6 +2107,7 @@ class TdAccount extends ChangeNotifier {
                 'user_id': userId,
               }, const Duration(seconds: 15));
               info.bio = tdFormattedText(full['bio']);
+              info.isBlocked = full['is_blocked'] == true;
             } catch (_) {}
           }
           break;
@@ -6378,6 +6392,571 @@ class TdAccount extends ChangeNotifier {
 
   /// variant 0 = 主示例账号（Alice 等 6 个会话）；variant 1 = 「工作号」示例账号（Bob 等 3 个会话）
   /// loginPreview = true 时保留种子数据但先停在登录页（手机号步骤），用于演示/验证扫码登录界面。
+  // ─────────────── 黑名单 ───────────────
+
+  Future<List<TgBlockedUser>> fetchBlockedUsers({int offset = 0, int limit = 100}) async {
+    if (demo) {
+      final out = <TgBlockedUser>[];
+      for (final chat in chats.values) {
+        final uid = contactUserIds[chat.id] ?? chat.id;
+        if (!_demoBlockedUserIds.contains(chat.id) &&
+            !_demoBlockedUserIds.contains(uid)) {
+          continue;
+        }
+        out.add(TgBlockedUser(
+          userId: uid,
+          name: chat.title,
+          username: contactUsernames[uid] ?? '@${chat.title.toLowerCase()}',
+          blockedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        ));
+      }
+      return out;
+    }
+    try {
+      final raw = await invokeChecked('getBlockedUsers', {
+        'offset': offset,
+        'limit': limit,
+      }, const Duration(seconds: 30));
+      final list = raw['users'];
+      if (list is! List) return const [];
+      final out = <TgBlockedUser>[];
+      for (final item in list) {
+        if (item is! Map) continue;
+        final map = Map<String, dynamic>.from(item);
+        final uid = _int(map['id']);
+        if (uid <= 0) continue;
+        final name = tdUserDisplayName(map);
+        out.add(TgBlockedUser(
+          userId: uid,
+          name: name.isEmpty ? '已拉黑用户' : name,
+          username: tdUserUsername(map),
+          blockedAt: _int(map['blocked_at']),
+        ));
+      }
+      return out;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return const [];
+    }
+  }
+
+  Future<bool> setUserBlocked(int chatId, bool blocked) async {
+    if (demo) {
+      final uid = contactUserIds[chatId] ?? chatId;
+      if (blocked) {
+        _demoBlockedUserIds.add(chatId);
+        _demoBlockedUserIds.add(uid);
+      } else {
+        _demoBlockedUserIds.remove(chatId);
+        _demoBlockedUserIds.remove(uid);
+      }
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked(blocked ? 'blockUser' : 'unblockUser', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  // ─────────────── 两步验证 ───────────────
+
+  Future<TgPasswordState?> fetchPasswordState() async {
+    if (demo) {
+      return TgPasswordState(
+        hasPassword: _demoPassword.isNotEmpty,
+        hint: _demoPasswordHint,
+      );
+    }
+    try {
+      final raw = await invokeChecked('getPasswordState', const {},
+          const Duration(seconds: 20));
+      return TgPasswordState(
+        hasPassword: raw['has_password'] == true,
+        hasRecovery: raw['has_recovery'] == true,
+        hasSecureValues: raw['has_secure_values'] == true,
+        hint: ((raw['hint'] as String?) ?? '').trim(),
+        emailPattern: ((raw['email_unconfirmed_pattern'] as String?) ?? '').trim(),
+        pendingResetDate: _int(raw['pending_reset_date']),
+      );
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<bool> updatePassword({
+    required String currentPassword,
+    required String newPassword,
+    String hint = '',
+  }) async {
+    if (demo) {
+      if (_demoPassword.isNotEmpty && currentPassword != _demoPassword) {
+        lastError = '当前两步验证密码不正确';
+        return false;
+      }
+      if (newPassword.isNotEmpty && newPassword.length < 4) {
+        lastError = '两步验证密码至少需要 4 个字符';
+        return false;
+      }
+      _demoPassword = newPassword;
+      _demoPasswordHint = newPassword.isEmpty ? '' : hint.trim();
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('updatePassword', {
+        'current_password': currentPassword,
+        'new_password': newPassword,
+        'hint': hint,
+      }, const Duration(seconds: 30));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  // ─────────────── 群组与频道管理 ───────────────
+
+  Future<TgChatManagement?> fetchChatManagement(int chatId) async {
+    if (demo) {
+      final info = await fetchChatInfo(chatId);
+      final chat = chats[chatId];
+      if (info == null || chat == null) return null;
+      final members = <TgChatMember>[];
+      for (final m in info.members) {
+        final role = _demoMemberRoles['$chatId:${m.userId}'];
+        if (role == '已移除') continue;
+        members.add(TgChatMember(
+          userId: m.userId,
+          name: m.name,
+          username: m.username,
+          statusLabel: role ?? m.statusLabel,
+          photoFileId: m.photoFileId,
+          photoPath: m.photoPath,
+        ));
+      }
+      final links = _demoInviteLinkLists.putIfAbsent(chatId, () {
+        final primary = _demoInviteLinks[chatId] ?? '';
+        return primary.isEmpty
+            ? <TgInviteLink>[]
+            : [TgInviteLink(link: primary, permanent: true, date: 1700000000)];
+      });
+      return TgChatManagement(
+        chatId: chatId,
+        isChannel: chat.isChannel,
+        slowModeSeconds: _demoSlowModes[chatId] ?? 0,
+        signaturesEnabled: _demoSignatures[chatId] ?? chat.isChannel,
+        historyTtl: _demoHistoryTtl[chatId] ?? 0,
+        members: members,
+        inviteLinks: List.unmodifiable(links),
+      );
+    }
+    try {
+      final raw = await invokeChecked('getChatManagement', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 40));
+      final rawMembers = raw['members'];
+      var members = <TgChatMember>[];
+      if (rawMembers is List) {
+        final lookup = await _loadMemberUsers(rawMembers);
+        members = parseTdChatMembers(rawMembers, userLookup: lookup);
+      }
+      var links = <TgInviteLink>[];
+      try {
+        final rawLinks = await invokeChecked('listChatInviteLinks', {
+          'chat_id': chatId,
+        }, const Duration(seconds: 25));
+        final list = rawLinks['invite_links'];
+        if (list is List) {
+          for (final item in list) {
+            if (item is! Map) continue;
+            links.add(_parseInviteLink(item));
+          }
+        }
+      } catch (_) {}
+      return TgChatManagement(
+        chatId: chatId,
+        isChannel: raw['is_channel'] == true,
+        slowModeSeconds: _int(raw['slow_mode_seconds']),
+        signaturesEnabled: raw['signatures_enabled'] == true,
+        historyTtl: _int(raw['history_ttl']),
+        members: members,
+        inviteLinks: links,
+      );
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  TgInviteLink _parseInviteLink(Map<dynamic, dynamic> raw) {
+    return TgInviteLink(
+      link: ((raw['invite_link'] as String?) ?? '').trim(),
+      name: ((raw['name'] as String?) ?? '').trim(),
+      date: _int(raw['date']),
+      expireDate: _int(raw['expire_date']),
+      usageLimit: _int(raw['member_limit']),
+      usage: _int(raw['usage']),
+      requestNeeded: raw['request_needed'] == true,
+      revoked: raw['is_revoked'] == true,
+      permanent: raw['is_permanent'] == true,
+    );
+  }
+
+  Future<bool> setChatMemberRole(int chatId, int userId, String role) async {
+    if (demo) {
+      final label = switch (role) {
+        'admin' => '管理员',
+        'member' => '成员',
+        'ban' || 'kick' => '已移除',
+        _ => '成员',
+      };
+      _demoMemberRoles['$chatId:$userId'] = label;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setChatMemberRole', {
+        'chat_id': chatId,
+        'user_id': userId,
+        'role': role,
+      }, const Duration(seconds: 25));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> removeChatMember(int chatId, int userId) =>
+      setChatMemberRole(chatId, userId, 'kick');
+
+  Future<bool> setChatSlowMode(int chatId, int seconds) async {
+    if (demo) {
+      _demoSlowModes[chatId] = seconds;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setChatSlowMode', {
+        'chat_id': chatId,
+        'seconds': seconds,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> toggleChatSignatures(int chatId, bool enabled) async {
+    if (demo) {
+      _demoSignatures[chatId] = enabled;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('toggleChatSignatures', {
+        'chat_id': chatId,
+        'enabled': enabled,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> setChatHistoryTtl(int chatId, int period) async {
+    if (demo) {
+      _demoHistoryTtl[chatId] = period;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setChatHistoryTtl', {
+        'chat_id': chatId,
+        'period': period,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> setChatPhoto(int chatId, PickedLocalFile file) async {
+    if (demo) {
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('setChatPhoto', {
+        'chat_id': chatId,
+        'path': file.path,
+      }, const Duration(seconds: 60));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<TgInviteLink?> createChatInviteLinkNamed(
+    int chatId, {
+    String name = '',
+    int memberLimit = 0,
+  }) async {
+    if (demo) {
+      final link = 'https://t.me/+demo${DateTime.now().millisecondsSinceEpoch}';
+      final item = TgInviteLink(
+        link: link,
+        name: name.trim(),
+        date: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        usageLimit: memberLimit,
+        permanent: memberLimit <= 0,
+      );
+      _demoInviteLinkLists.putIfAbsent(chatId, () => <TgInviteLink>[]).add(item);
+      notifyListeners();
+      return item;
+    }
+    try {
+      final raw = await invokeChecked('createChatInviteLink', {
+        'chat_id': chatId,
+        if (name.trim().isNotEmpty) 'name': name.trim(),
+        if (memberLimit > 0) 'member_limit': memberLimit,
+      }, const Duration(seconds: 25));
+      notifyListeners();
+      return _parseInviteLink(raw);
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<bool> revokeChatInviteLink(int chatId, String link) async {
+    if (demo) {
+      final list = _demoInviteLinkLists[chatId];
+      if (list == null) return false;
+      final index = list.indexWhere((e) => e.link == link);
+      if (index < 0) return false;
+      final old = list[index];
+      list[index] = TgInviteLink(
+        link: old.link,
+        name: old.name,
+        date: old.date,
+        expireDate: old.expireDate,
+        usageLimit: old.usageLimit,
+        usage: old.usage,
+        requestNeeded: old.requestNeeded,
+        revoked: true,
+        permanent: old.permanent,
+      );
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('revokeChatInviteLink', {
+        'chat_id': chatId,
+        'invite_link': link,
+      }, const Duration(seconds: 25));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  // ─────────────── GIF 搜索与发送 ───────────────
+
+  Future<TgGifSearchPage?> searchGifs(
+    int chatId,
+    String query, {
+    String offset = '',
+  }) async {
+    if (demo) {
+      final results = <TgGifResult>[];
+      final clean = query.trim();
+      final titles = clean.isEmpty
+          ? ['庆祝', '加载中', '好的', '开心']
+          : ['$clean 结果 1', '$clean 结果 2', '$clean 结果 3'];
+      for (var i = 0; i < titles.length; i++) {
+        results.add(TgGifResult(
+          id: 'demo-gif-$i',
+          title: titles[i],
+          documentId: 0,
+          accessHash: 0,
+          fileReference: '',
+          thumbFileId: 0,
+          mimeType: 'image/gif',
+          width: 240,
+          height: 160,
+        ));
+      }
+      return TgGifSearchPage(
+        queryId: ++_demoGifQueryId,
+        nextOffset: '',
+        results: results,
+      );
+    }
+    try {
+      final raw = await invokeChecked('searchGifs', {
+        'chat_id': chatId,
+        'query': query,
+        'offset': offset,
+      }, const Duration(seconds: 35));
+      final list = raw['results'];
+      final out = <TgGifResult>[];
+      if (list is List) {
+        for (final item in list) {
+          if (item is! Map) continue;
+          final doc = item['document'];
+          if (doc is! Map) continue;
+          out.add(TgGifResult(
+            id: ((item['id'] as String?) ?? '').trim(),
+            title: ((item['title'] as String?) ?? '').trim(),
+            description: ((item['description'] as String?) ?? '').trim(),
+            documentId: _int(doc['id']),
+            accessHash: _int(doc['access_hash']),
+            fileReference: ((doc['file_reference'] as String?) ?? ''),
+            thumbFileId: _int(doc['thumb_file_id']),
+            mimeType: ((doc['mime_type'] as String?) ?? ''),
+            width: _int(item['width']),
+            height: _int(item['height']),
+          ));
+        }
+      }
+      return TgGifSearchPage(
+        queryId: _int(raw['query_id']),
+        nextOffset: ((raw['next_offset'] as String?) ?? '').trim(),
+        results: out,
+      );
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<String?> downloadGifThumb(TgGifResult gif) {
+    if (gif.thumbFileId <= 0) return Future<String?>.value(null);
+    return downloadStickerThumb(TgStickerResult(
+      id: gif.documentId,
+      accessHash: gif.accessHash,
+      fileReference: gif.fileReference,
+      thumbFileId: gif.thumbFileId,
+      mimeType: gif.mimeType,
+      width: gif.width,
+      height: gif.height,
+    ));
+  }
+
+  Future<bool> sendGif(
+    int chatId,
+    int queryId,
+    String resultId, {
+    int? replyToMessageId,
+  }) async {
+    if (demo) {
+      final msg = TgMessage(
+        id: _demoNextMessageId(chatId),
+        chatId: chatId,
+        isOutgoing: true,
+        date: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        text: '[GIF]',
+        isSticker: true,
+        stickerEmoji: 'GIF',
+      );
+      messages.putIfAbsent(chatId, () => <TgMessage>[]).add(msg);
+      final chat = chats[chatId];
+      if (chat != null) {
+        chat.lastText = '[GIF]';
+        chat.lastDate = msg.date;
+        chat.lastMessageId = msg.id;
+        chat.order = msg.date;
+      }
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('sendGif', {
+        'chat_id': chatId,
+        'query_id': queryId,
+        'result_id': resultId,
+        if (replyToMessageId != null && replyToMessageId > 0)
+          'reply_to': {
+            '@type': 'inputMessageReplyToMessage',
+            'message_id': replyToMessageId,
+          },
+      }, const Duration(seconds: 35));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> stopPoll(int chatId, int messageId) async {
+    if (demo) {
+      final list = messages[chatId];
+      if (list == null) return false;
+      final index = list.indexWhere((m) => m.id == messageId);
+      if (index < 0) return false;
+      final m = list[index];
+      final poll = m.poll;
+      if (poll == null) return false;
+      m.poll = TgPoll(
+        question: poll.question,
+        options: poll.options,
+        totalVoterCount: poll.totalVoterCount,
+        isClosed: true,
+        isAnonymous: poll.isAnonymous,
+        isQuiz: poll.isQuiz,
+        allowsMultipleAnswers: poll.allowsMultipleAnswers,
+        correctOptionId: poll.correctOptionId,
+        explanation: poll.explanation,
+        openPeriod: poll.openPeriod,
+        closeDate: poll.closeDate,
+      );
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('stopPoll', {
+        'chat_id': chatId,
+        'message_id': messageId,
+      }, const Duration(seconds: 30));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  int _demoNextMessageId(int chatId) {
+    final list = messages[chatId] ?? const <TgMessage>[];
+    var maxId = 0;
+    for (final m in list) {
+      if (m.id > maxId) maxId = m.id;
+    }
+    return maxId + 1;
+  }
   void initDemo({int variant = 0, bool loginPreview = false}) {
     demo = true;
     authState = 'ready';

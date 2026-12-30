@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 
 import 'builtin_api.dart';
-import 'app_lock.dart';
 import 'app_version.dart';
 import 'desktop_host.dart';
 import 'device_identity.dart';
@@ -612,35 +611,6 @@ class AppState extends ChangeNotifier {
   void markUpdateSeen(String version) => setSetting('app_update_seen', version);
 
   /// 消息通知总开关与分类开关。目前用于保存偏好并为 Android 本地通知/FCM 预留统一配置。
-  // ─────────────── 应用锁 ───────────────
-
-  bool get hasAppLockPin =>
-      (config['app_lock_pin_hash'] ?? '').isNotEmpty &&
-      (config['app_lock_salt'] ?? '').isNotEmpty;
-
-  bool get appLockEnabled =>
-      config['app_lock_enabled'] == 'true' && hasAppLockPin;
-
-  bool verifyAppLockPin(String pin) {
-    if (!hasAppLockPin || !isValidAppLockPin(pin)) return false;
-    final salt = config['app_lock_salt'] ?? '';
-    final expected = config['app_lock_pin_hash'] ?? '';
-    return hashAppLockPin(salt, pin) == expected;
-  }
-
-  /// 设置新的 PIN 并开启应用锁；已有 PIN 时由调用方先校验旧 PIN。
-  void setAppLockPin(String pin) {
-    final salt = generateAppLockSalt();
-    setSetting('app_lock_salt', salt);
-    setSetting('app_lock_pin_hash', hashAppLockPin(salt, pin));
-    setBoolSetting('app_lock_enabled', true);
-  }
-
-  void setAppLockEnabled(bool value) {
-    if (value && !hasAppLockPin) return;
-    setBoolSetting('app_lock_enabled', value);
-  }
-
   bool get notificationsEnabled => config['notifications_enabled'] != 'false';
   bool get notifyPrivate => config['notify_private'] != 'false';
   bool get notifyGroups => config['notify_groups'] != 'false';

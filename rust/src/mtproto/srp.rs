@@ -100,6 +100,19 @@ fn xor32(a: &[u8], b: &[u8]) -> Vec<u8> {
     a.iter().zip(b.iter()).map(|(x, y)| x ^ y).collect()
 }
 
+/// 计算 Telegram 客户端保存的 `new_password_hash`，用于设置或修改两步验证密码。
+pub fn calc_password_hash(algo: &TlObject, password: &str) -> Result<Vec<u8>, String> {
+    if schema().ctor_name(algo.ctor) != Some("passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow") {
+        return Err("不支持的 2FA 密码 KDF 算法".into());
+    }
+    let salt1 = algo.get_bytes("salt1");
+    let salt2 = algo.get_bytes("salt2");
+    let mut salt = salt1.clone();
+    salt.extend_from_slice(&salt2);
+    let ph = pbkdf2_sha512(password.as_bytes(), &salt, 100_000);
+    Ok(sha256_many(&[&salt1, &ph, &salt2]).to_vec())
+}
+
 /// 计算 `inputCheckPasswordSRP` 所需的 A 与 M1。
 pub fn calc_check_password(algo: &TlObject, password: &str, srp_b: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     if schema().ctor_name(algo.ctor) != Some("passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow") {

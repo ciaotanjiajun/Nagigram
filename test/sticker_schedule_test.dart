@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telegram_client/core/app_lock.dart';
 import 'package:telegram_client/core/models.dart';
 import 'package:telegram_client/core/rust_core.dart';
 import 'package:telegram_client/core/td_account.dart';
@@ -28,29 +27,6 @@ void main() {
       expect(s.emoji, '😂');
       expect(s.width, 512);
       expect(s.height, 512);
-    });
-  });
-
-  group('应用锁 PIN', () {
-    test('只接受 4 到 6 位纯数字', () {
-      expect(isValidAppLockPin('1234'), isTrue);
-      expect(isValidAppLockPin('123456'), isTrue);
-      expect(isValidAppLockPin('123'), isFalse);
-      expect(isValidAppLockPin('1234567'), isFalse);
-      expect(isValidAppLockPin('12a4'), isFalse);
-      expect(isValidAppLockPin(''), isFalse);
-    });
-
-    test('同一 PIN 同一盐稳定 · 换盐后摘要不同', () {
-      final a = hashAppLockPin('salt-a', '1234');
-      final b = hashAppLockPin('salt-a', '1234');
-      final c = hashAppLockPin('salt-b', '1234');
-      final d = generateAppLockSalt();
-      expect(a, b);
-      expect(a, hasLength(64));
-      expect(a, isNot(c));
-      expect(d, hasLength(32));
-      expect(d, isNot(generateAppLockSalt()));
     });
   });
 

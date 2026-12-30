@@ -9,7 +9,7 @@ import '../core/td_account.dart';
 import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
-import 'app_lock_page.dart';
+import 'blocked_users_page.dart';
 import 'brand_mark.dart';
 import 'cloud_page.dart';
 import 'device_sessions_page.dart';
@@ -20,6 +20,7 @@ import 'settings_sections.dart';
 import 'settings_widgets.dart';
 import 'touch_feedback.dart';
 import 'translator_labels.dart';
+import 'two_factor_page.dart';
 import 'update_row.dart';
 import 'widgets.dart';
 
@@ -288,13 +289,16 @@ class _SettingsPageState extends State<SettingsPage> {
                     title: '消息与隐私',
                     children: [
                       SettingsRow(
-                        icon: Icons.lock_outline_rounded,
-                        title: '应用锁',
-                        trailingText: state.appLockEnabled ? '已开启' : '已关闭',
+                        icon: Icons.verified_user_outlined,
+                        title: '两步验证',
                         showChevron: true,
-                        onTap: () => _openSection(
-                          AppLockSettingsPage(state: state),
-                        ),
+                        onTap: () => _openSection(TwoFactorPage(account: acc)),
+                      ),
+                      SettingsRow(
+                        icon: Icons.block_outlined,
+                        title: '黑名单',
+                        showChevron: true,
+                        onTap: () => _openSection(BlockedUsersPage(account: acc)),
                       ),
                       SettingsRow(
                         icon: Icons.auto_delete_outlined,
