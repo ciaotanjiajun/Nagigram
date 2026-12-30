@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::calls::{CallDhConfig, CallerDh, CalleeDh, SignalingCipher};
 use crate::json::{parse_json, Json};
 use crate::mtproto::proxy::ProxyConfig;
 use crate::mtproto::secret::{self, DhContext, SecretAction};
@@ -91,6 +92,7 @@ pub struct NativeAccount {
     pub dh_config: Option<(u32, Vec<u8>, i32)>,
     /// 内联 @gif 机器人的 user_id 与 access_hash 缓存。
     pub gif_bot: Option<(i64, i64)>,
+    calls: HashMap<i64, CallSession>,
 }
 
 #[derive(Clone)]
@@ -131,6 +133,25 @@ pub struct PendingSecret {
     pub user_id: i64,
     pub title: String,
     pub ctx: DhContext,
+}
+
+enum CallDhState {
+    Caller(CallerDh),
+    Callee(CalleeDh),
+}
+
+struct CallSession {
+    id: i64,
+    access_hash: i64,
+    user_id: i64,
+    video: bool,
+    outgoing: bool,
+    state: String,
+    peer_g_a_hash: Vec<u8>,
+    dh: Option<CallDhState>,
+    cipher: Option<SignalingCipher>,
+    key_fingerprint: i64,
+    started: i32,
 }
 
 #[derive(Clone)]
@@ -269,6 +290,7 @@ impl NativeAccount {
             secret_sent: HashMap::new(),
             dh_config: None,
             gif_bot: None,
+            calls: HashMap::new(),
         };
         acc
     }
@@ -618,6 +640,14 @@ impl NativeAccount {
             }
             "updateEncryption" => {
                 if let Some(chat) = u.get_obj("chat") { self.handle_encryption_update(chat); }
+            }
+            "updatePhoneCall" => {
+                if let Some(pc) = u.get_obj("phone_call").cloned() { self.handle_call_object(&pc); }
+            }
+            "updatePhoneCallSignalingData" => {
+                let id = u.get_i64("phone_call_id");
+                let data = u.get_bytes("data");
+                self.handle_call_signaling(id, &data);
             }
             "updateNewEncryptedMessage" => {
                 if let Some(msg) = u.get_obj("message") { self.handle_new_encrypted_message(msg); }
@@ -1055,6 +1085,12 @@ impl NativeAccount {
             "scheduleMessage" => self.schedule_message(req),
             "getPollResults" => self.get_poll_results(req),
             "stopPoll" => self.stop_poll(req),
+            "startCall" => self.start_call(req),
+            "acceptCall" => self.accept_call(req),
+            "confirmCall" => self.confirm_call(req),
+            "discardCall" => self.discard_call(req),
+            "sendCallSignaling" => self.send_call_signaling(req),
+            "getCallState" => self.get_call_state(req),
             "searchGifs" => self.search_gifs(req),
             "sendGif" => self.send_gif(req),
             "getBlockedUsers" => self.get_blocked_users(req),
@@ -6763,4 +6799,428 @@ impl NativeAccount {
         if let Ok(res) = self.call(refresh) { self.process_updates_result(&res); }
         Ok(empty_ok())
     }
+
+    fn call_dh_config(&mut self) -> Result<CallDhConfig, RpcError> {
+        let call = obj("messages.getDhConfig", vec![
+            ("version", int(0)),
+            ("random_length", int(256)),
+        ]);
+        let res = self.call(call)?;
+        let name = schema().ctor_name(res.ctor).unwrap_or("");
+        let (g, p, random) = match name {
+            "messages.dhConfig" => (
+                res.get_i32("g").max(2) as u32,
+                res.get_bytes("p"),
+                res.get_bytes("random"),
+            ),
+            "messages.dhConfigNotModified" => {
+                let (g, p, _) = self.ensure_dh_config()?;
+                (g, p, Vec::new())
+            }
+            _ => return Err(RpcError::new(500, "获取通话 DH 参数失败")),
+        };
+        let cfg = CallDhConfig { g, p, random };
+        cfg.validate().map_err(|e| RpcError::new(500, e))?;
+        Ok(cfg)
+    }
+
+    fn call_json_from_session(s: &CallSession) -> Json {
+        Json::obj(vec![
+            ("@type", "call".into()),
+            ("id", s.id.into()),
+            ("access_hash", s.access_hash.into()),
+            ("user_id", s.user_id.into()),
+            ("video", s.video.into()),
+            ("outgoing", s.outgoing.into()),
+            ("state", s.state.clone().into()),
+            ("key_fingerprint", s.key_fingerprint.into()),
+            ("started", s.started.into()),
+        ])
+    }
+
+    fn emit_call_update(&self, id: i64) {
+        if let Some(s) = self.calls.get(&id) {
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateCall".into()),
+                ("call", Self::call_json_from_session(s)),
+            ]));
+        }
+    }
+
+    fn other_call_user(&self, admin_id: i64, participant_id: i64) -> i64 {
+        if admin_id == self.me_id { participant_id } else { admin_id }
+    }
+
+    fn call_peer(id: i64, access_hash: i64) -> TlObject {
+        obj("inputPhoneCall", vec![
+            ("id", long(id)),
+            ("access_hash", long(access_hash)),
+        ])
+    }
+
+    fn call_protocol() -> TlObject {
+        obj("phoneCallProtocol", vec![
+            ("udp_p2p", bool_val(true)),
+            ("udp_reflector", bool_val(true)),
+            ("min_layer", int(65)),
+            ("max_layer", int(92)),
+            ("library_versions", vec(vec![string("9.0.0"), string("8.0.0")])),
+        ])
+    }
+
+    fn handle_call_object(&mut self, pc: &TlObject) {
+        let ctor = schema().ctor_name(pc.ctor).unwrap_or("").to_string();
+        let id = pc.get_i64("id");
+        if id == 0 { return; }
+        match ctor.as_str() {
+            "phoneCallRequested" => {
+                let admin_id = pc.get_i64("admin_id");
+                let participant_id = pc.get_i64("participant_id");
+                let user_id = self.other_call_user(admin_id, participant_id);
+                let access_hash = pc.get_i64("access_hash");
+                let g_a_hash = pc.get_bytes("g_a_hash");
+                let video = pc.get_bool("video");
+                let date = pc.get_i32("date");
+                let session = self.calls.entry(id).or_insert_with(|| CallSession {
+                    id,
+                    access_hash,
+                    user_id,
+                    video,
+                    outgoing: false,
+                    state: "requested".into(),
+                    peer_g_a_hash: g_a_hash,
+                    dh: None,
+                    cipher: None,
+                    key_fingerprint: 0,
+                    started: date,
+                });
+                session.access_hash = access_hash;
+                session.user_id = user_id;
+                session.video = video;
+                session.state = "requested".into();
+                session.peer_g_a_hash = pc.get_bytes("g_a_hash");
+                self.emit_call_update(id);
+                let _ = self.call(obj("phone.receivedCall", vec![
+                    ("peer", object(Self::call_peer(id, access_hash))),
+                ]));
+            }
+            "phoneCallAccepted" => {
+                let g_b = pc.get_bytes("g_b");
+                let (access_hash, user_id, video) = {
+                    let Some(s) = self.calls.get_mut(&id) else { return };
+                    s.state = "accepted".into();
+                    s.started = pc.get_i32("date");
+                    (s.access_hash, s.user_id, s.video)
+                };
+                if let Some(access_hash) = Some(access_hash) {
+                    let mut computed: Option<(Vec<u8>, i64)> = None;
+                    let mut restore_dh = None;
+                    if let Some(s) = self.calls.get_mut(&id) {
+                        if let Some(CallDhState::Caller(dh)) = s.dh.take() {
+                            match dh.compute_key(&g_b) {
+                                Ok((key, fp)) => {
+                                    s.cipher = SignalingCipher::new(&key, true).ok();
+                                    s.key_fingerprint = fp;
+                                    computed = Some((key, fp));
+                                    restore_dh = Some(dh);
+                                }
+                                Err(_) => { restore_dh = Some(dh); }
+                            }
+                        }
+                        if let Some(dh) = restore_dh.take() { s.dh = Some(CallDhState::Caller(dh)); }
+                    }
+                    if let Some((_key, fp)) = computed {
+                        let g_a = {
+                            let Some(s) = self.calls.get_mut(&id) else { return };
+                            match s.dh.as_ref() {
+                                Some(CallDhState::Caller(dh)) => dh.g_a().to_vec(),
+                                _ => Vec::new(),
+                            }
+                        };
+                        if !g_a.is_empty() {
+                            let confirm = obj("phone.confirmCall", vec![
+                                ("peer", object(Self::call_peer(id, access_hash))),
+                                ("g_a", bytes(g_a)),
+                                ("key_fingerprint", long(fp)),
+                                ("protocol", object(Self::call_protocol())),
+                            ]);
+                            if let Ok(res) = self.call(confirm) {
+                                if let Some(inner) = res.get_obj("phone_call").cloned() {
+                                    self.handle_call_object(&inner);
+                                }
+                            }
+                        }
+                    }
+                }
+                let (_user_id, _video) = (user_id, video);
+                self.emit_call_update(id);
+            }
+            "phoneCall" => {
+                let g_a_or_b = pc.get_bytes("g_a_or_b");
+                let key_fp = pc.get_i64("key_fingerprint");
+                let start_date = pc.get_i32("start_date");
+                let mut need_compute = false;
+                if let Some(s) = self.calls.get_mut(&id) {
+                    if s.cipher.is_none() && matches!(s.dh, Some(CallDhState::Callee(_))) {
+                        need_compute = true;
+                    }
+                }
+                if need_compute {
+                    let hash = self.calls.get(&id).map(|s| s.peer_g_a_hash.clone()).unwrap_or_default();
+                    let mut computed = None;
+                    if let Some(s) = self.calls.get_mut(&id) {
+                        if let Some(CallDhState::Callee(dh)) = s.dh.take() {
+                            match dh.compute_key(&g_a_or_b, &hash) {
+                                Ok((key, fp)) => {
+                                    s.cipher = SignalingCipher::new(&key, false).ok();
+                                    s.key_fingerprint = fp;
+                                    computed = Some(fp);
+                                }
+                                Err(_) => {}
+                            }
+                            if computed.is_none() { s.dh = Some(CallDhState::Callee(dh)); }
+                        }
+                    }
+                    let _ = computed;
+                }
+                if let Some(s) = self.calls.get_mut(&id) {
+                    s.state = "active".into();
+                    if start_date > 0 { s.started = start_date; }
+                    if s.key_fingerprint == 0 { s.key_fingerprint = key_fp; }
+                }
+                self.emit_call_update(id);
+            }
+            "phoneCallDiscarded" => {
+                if let Some(s) = self.calls.get_mut(&id) {
+                    s.state = "discarded".into();
+                    s.cipher = None;
+                }
+                self.emit_call_update(id);
+            }
+            "phoneCallEmpty" => {
+                if let Some(s) = self.calls.get_mut(&id) {
+                    s.state = "discarded".into();
+                    s.cipher = None;
+                }
+                self.emit_call_update(id);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_call_signaling(&mut self, id: i64, data: &[u8]) {
+        let mut payloads = Vec::new();
+        let mut ack_packet = None;
+        if let Some(s) = self.calls.get_mut(&id) {
+            if let Some(cipher) = s.cipher.as_mut() {
+                if let Ok(list) = cipher.decrypt_messages(data) {
+                    payloads = list;
+                }
+                let acks = cipher.drain_acks();
+                if let Ok(Some(packet)) = cipher.encrypt_acks(&acks) {
+                    ack_packet = Some(packet);
+                }
+            }
+        }
+        if let Some(packet) = ack_packet {
+            if let Some(s) = self.calls.get(&id) {
+                let _ = self.call(obj("phone.sendSignalingData", vec![
+                    ("peer", object(Self::call_peer(s.id, s.access_hash))),
+                    ("data", bytes(packet)),
+                ]));
+            }
+        }
+        for p in payloads {
+            let text = String::from_utf8_lossy(&p).to_string();
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateCallSignaling".into()),
+                ("call_id", id.into()),
+                ("payload", text.into()),
+            ]));
+        }
+    }
+
+    fn start_call(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        if user_id == 0 { return Err(RpcError::new(400, "缺少通话对象")); }
+        let video = req.get("video").and_then(|v| v.as_bool()).unwrap_or(false);
+        let access = match self.users.get(&user_id) {
+            Some(u) => u.access_hash,
+            None => {
+                let fetched = self.fetch_user(user_id, 0)?;
+                fetched.map(|u| u.get_i64("access_hash")).unwrap_or(0)
+            }
+        };
+        let cfg = self.call_dh_config()?;
+        let caller = CallerDh::new(cfg).map_err(|e| RpcError::new(500, format!("生成通话密钥失败：{e}")))?;
+        let random_id = random_i64() as i32;
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("user_id", object(input_user(user_id, access))),
+            ("random_id", int(random_id)),
+            ("g_a_hash", bytes(caller.g_a_hash())),
+            ("protocol", object(Self::call_protocol())),
+        ];
+        if video { fields.push(("video", bool_val(true))); }
+        let res = self.call(obj("phone.requestCall", fields))?;
+        let inner = res.get_obj("phone_call").cloned()
+            .ok_or_else(|| RpcError::new(500, "发起通话未返回通话对象"))?;
+        let id = inner.get_i64("id");
+        let access_hash = inner.get_i64("access_hash");
+        if id == 0 { return Err(RpcError::new(500, "发起通话返回的通话编号无效")); }
+        self.calls.insert(id, CallSession {
+            id,
+            access_hash,
+            user_id,
+            video,
+            outgoing: true,
+            state: "waiting".into(),
+            peer_g_a_hash: Vec::new(),
+            dh: Some(CallDhState::Caller(caller)),
+            cipher: None,
+            key_fingerprint: 0,
+            started: now_secs(),
+        });
+        self.emit_call_update(id);
+        Ok(Self::call_json_from_session(self.calls.get(&id).unwrap()))
+    }
+
+    fn accept_call(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let call_id = j_i64(req, "call_id");
+        let session_info = self.calls.get(&call_id).map(|s| (s.user_id, s.access_hash, s.video, s.peer_g_a_hash.clone()));
+        let Some((_user_id, access_hash, _video, peer_hash)) = session_info else {
+            return Err(RpcError::new(404, "来电不存在"));
+        };
+        if self.calls.get(&call_id).map(|s| s.dh.is_some()).unwrap_or(false) {
+            return Err(RpcError::new(400, "通话已经接起"));
+        }
+        let cfg = self.call_dh_config()?;
+        let callee = CalleeDh::new(cfg, &peer_hash).map_err(|e| RpcError::new(500, format!("生成通话密钥失败：{e}")))?;
+        let g_b = callee.g_b().to_vec();
+        let res = self.call(obj("phone.acceptCall", vec![
+            ("peer", object(Self::call_peer(call_id, access_hash))),
+            ("g_b", bytes(g_b)),
+            ("protocol", object(Self::call_protocol())),
+        ]))?;
+        if let Some(s) = self.calls.get_mut(&call_id) {
+            s.dh = Some(CallDhState::Callee(callee));
+            s.state = "accepted".into();
+        }
+        if let Some(inner) = res.get_obj("phone_call").cloned() {
+            self.handle_call_object(&inner);
+        } else {
+            self.emit_call_update(call_id);
+        }
+        let s = self.calls.get(&call_id).ok_or_else(|| RpcError::new(500, "接听通话后状态丢失"))?;
+        Ok(Self::call_json_from_session(s))
+    }
+
+    fn confirm_call(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let call_id = j_i64(req, "call_id");
+        let g_b = req.get("g_b").and_then(|v| v.as_str()).map(hex_to_bytes).unwrap_or_default();
+        if g_b.is_empty() { return Err(RpcError::new(400, "缺少对方的通话公钥")); }
+        let Some(s) = self.calls.get(&call_id) else { return Err(RpcError::new(404, "通话不存在")); };
+        if !s.outgoing { return Err(RpcError::new(400, "只有主叫可以确认通话")); }
+        let access_hash = s.access_hash;
+        let (key, fp, g_a) = {
+            let s = self.calls.get_mut(&call_id).unwrap();
+            let Some(CallDhState::Caller(dh)) = s.dh.take() else { return Err(RpcError::new(400, "通话密钥尚未生成")); };
+            match dh.compute_key(&g_b) {
+                Ok((key, fp)) => {
+                    let g_a = dh.g_a().to_vec();
+                    s.cipher = SignalingCipher::new(&key, true).ok();
+                    s.key_fingerprint = fp;
+                    s.dh = Some(CallDhState::Caller(dh));
+                    (key, fp, g_a)
+                }
+                Err(e) => {
+                    s.dh = Some(CallDhState::Caller(dh));
+                    return Err(RpcError::new(400, format!("计算通话密钥失败：{e}")));
+                }
+            }
+        };
+        let _ = key;
+        let res = self.call(obj("phone.confirmCall", vec![
+            ("peer", object(Self::call_peer(call_id, access_hash))),
+            ("g_a", bytes(g_a)),
+            ("key_fingerprint", long(fp)),
+            ("protocol", object(Self::call_protocol())),
+        ]))?;
+        if let Some(s) = self.calls.get_mut(&call_id) { s.state = "active".into(); }
+        if let Some(inner) = res.get_obj("phone_call").cloned() {
+            self.handle_call_object(&inner);
+        } else {
+            self.emit_call_update(call_id);
+        }
+        let s = self.calls.get(&call_id).ok_or_else(|| RpcError::new(500, "确认通话后状态丢失"))?;
+        Ok(Self::call_json_from_session(s))
+    }
+
+    fn discard_call(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let call_id = j_i64(req, "call_id");
+        let reason = req.text_of("reason");
+        let duration = j_i32(req, "duration").max(0);
+        let video = req.get("video").and_then(|v| v.as_bool()).unwrap_or(false);
+        let Some(s) = self.calls.get(&call_id) else { return Ok(empty_ok()); };
+        let access_hash = s.access_hash;
+        let reason_ctor = match reason.as_str() {
+            "missed" => "phoneCallDiscardReasonMissed",
+            "busy" => "phoneCallDiscardReasonBusy",
+            "disconnect" => "phoneCallDiscardReasonDisconnect",
+            _ => "phoneCallDiscardReasonHangup",
+        };
+        let mut fields: Vec<(&str, TlValue)> = vec![
+            ("peer", object(Self::call_peer(call_id, access_hash))),
+            ("duration", int(duration)),
+            ("reason", object(obj(reason_ctor, vec![]))),
+            ("connection_id", long(0)),
+        ];
+        if video { fields.insert(0, ("video", bool_val(true))); }
+        match self.call(obj("phone.discardCall", fields)) {
+            Ok(res) => self.process_updates_result(&res),
+            Err(e) if e.message.contains("CALL_PROTOCOL_LAYER_INVALID") || e.message.contains("CALL_ALREADY_DECLINED") => {}
+            Err(e) => return Err(e),
+        }
+        if let Some(s) = self.calls.get_mut(&call_id) {
+            s.state = "discarded".into();
+            s.cipher = None;
+        }
+        self.emit_call_update(call_id);
+        Ok(empty_ok())
+    }
+
+    fn send_call_signaling(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let call_id = j_i64(req, "call_id");
+        let payload = req.text_of("payload");
+        if payload.is_empty() { return Err(RpcError::new(400, "缺少通话信令内容")); }
+        let (access_hash, packet) = {
+            let Some(s) = self.calls.get_mut(&call_id) else { return Err(RpcError::new(404, "通话不存在")); };
+            let Some(cipher) = s.cipher.as_mut() else { return Err(RpcError::new(400, "通话密钥尚未就绪")); };
+            let packet = cipher.encrypt_message(payload.as_bytes()).map_err(|e| RpcError::new(500, e))?;
+            (s.access_hash, packet)
+        };
+        self.call(obj("phone.sendSignalingData", vec![
+            ("peer", object(Self::call_peer(call_id, access_hash))),
+            ("data", bytes(packet)),
+        ]))?;
+        Ok(empty_ok())
+    }
+
+    fn get_call_state(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let call_id = j_i64(req, "call_id");
+        let Some(s) = self.calls.get(&call_id) else { return Err(RpcError::new(404, "通话不存在")); };
+        Ok(Self::call_json_from_session(s))
+    }
+}
+
+fn hex_to_bytes(s: &str) -> Vec<u8> {
+    let clean: Vec<u8> = s.bytes().filter(|b| b.is_ascii_hexdigit()).collect();
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    let mut i = 0;
+    while i + 1 < clean.len() {
+        let hi = (clean[i] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (clean[i + 1] as char).to_digit(16).unwrap_or(0) as u8;
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    out
 }
