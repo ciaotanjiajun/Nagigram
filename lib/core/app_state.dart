@@ -264,7 +264,11 @@ class AppState extends ChangeNotifier {
 
   /// 用配置里的 api 凭据启动一个账号（真实模式）。
   TdAccount _startAccount(String key) {
-    final acc = TdAccount(core)..key = key;
+    final acc = TdAccount(
+      core,
+      cacheDir:
+          '$dataDir${Platform.pathSeparator}accounts${Platform.pathSeparator}$key',
+    )..key = key;
     _attachAccount(acc);
     acc.start(apiId, apiHash, key);
     if (acc.handle <= 0) {

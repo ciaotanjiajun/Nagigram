@@ -620,6 +620,9 @@ class TgMessage {
   bool pending;
   bool failed;
 
+  /// TDLib 原始消息 JSON，用于本地缓存落盘后原样恢复。
+  Map<String, dynamic>? rawSource;
+
   /// 消息表情回应汇总；按次数从高到低展示。
   List<TgReaction> reactions;
   bool get hasReactions => reactions.isNotEmpty;
@@ -1354,7 +1357,7 @@ class TgMessage {
 
     final inlineKeyboard = parseInlineKeyboardReplyMarkup(raw['reply_markup']);
 
-    return TgMessage(
+    final message = TgMessage(
       id: (raw['id'] is num) ? (raw['id'] as num).toInt() : 0,
       chatId: (raw['chat_id'] is num) ? (raw['chat_id'] as num).toInt() : 0,
       isOutgoing: raw['is_outgoing'] == true,
@@ -1434,6 +1437,8 @@ class TgMessage {
       callIsVideo: callIsVideo,
       callDiscardReason: callDiscardReason,
     );
+    message.rawSource = raw;
+    return message;
   }
 }
 

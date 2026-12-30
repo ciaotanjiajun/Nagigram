@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import 'chat_history_logic.dart';
 import 'contact_share.dart';
+import 'local_cache.dart';
 import 'downloads_store.dart';
 import 'fcm_bridge.dart';
 import 'local_file_picker.dart';
@@ -119,9 +120,18 @@ bool isValidContactPhone(String raw) {
 
 /// 单个 Telegram 账号的 TDLib 状态机（一个 handle = 一个 TDLib client）。
 class TdAccount extends ChangeNotifier {
-  TdAccount(this._core);
+  TdAccount(this._core, {this.cacheDir = ''});
 
   final RustCore _core;
+
+  /// 账号数据目录，Rust 核心也把 mtproto_auth.bin 放在这里；
+  /// 界面缓存写在同目录的 ui_chats.json 与 ui_msgs_<chatId>.json。
+  final String cacheDir;
+  LocalCacheStore? _cacheStore;
+  LocalCacheStore? get _store {
+    if (demo || cacheDir.isEmpty) return null;
+    return _cacheStore ??= LocalCacheStore(cacheDir);
+  }
 
   /// 视频缩略图下载去重：同一个 file_id 同时只发一次 downloadFile。
 
@@ -151,6 +161,7 @@ class TdAccount extends ChangeNotifier {
   String mePhotoPath = '';
   bool mePhotoLoading = false;
   bool mePhotoRequested = false;
+
   /// 头像下载失败后的冷却时间，避免列表重建时反复请求同一张失败的头像。
   final Map<int, DateTime> _avatarFailAt = {};
   final List<TgChat> _avatarQueue = [];
@@ -215,6 +226,11 @@ class TdAccount extends ChangeNotifier {
   bool _onReadyRunning = false;
   bool _chatsLoaded = false;
   Timer? _readyRetryTimer;
+  Timer? _chatsCacheTimer;
+  Timer? _messagesCacheTimer;
+  final Set<int> _messageCacheChats = <int>{};
+  final Set<int> _dirtyMessageChats = <int>{};
+  bool _uiLoadedFromCache = false;
   bool _disposed = false;
   int _avatarPaused = 0;
 
@@ -261,14 +277,157 @@ class TdAccount extends ChangeNotifier {
 
   int start(int apiId, String apiHash, String accountKey) {
     lastError = null;
+    key = accountKey;
+    final restored = _restoreUiCacheFromDisk();
     authState = 'starting';
     handle = _core.accountCreate(apiId, apiHash, accountKey);
     if (handle <= 0) {
       lastError = _core.lastError();
       authState = 'error';
+    } else if (restored) {
+      // 有上次的登录密钥与会话快照：先直接进入主界面展示本地内容，
+      // Rust 在后台连接并同步，连接状态仍保持“连接中”。
+      authState = 'ready';
+      connectionState = 'connectionStateConnecting';
+      lastError = null;
     }
     notifyListeners();
+    if (restored && handle > 0) {
+      Future<void>.microtask(_kickReady);
+    }
     return handle;
+  }
+
+  bool _restoreUiCacheFromDisk() {
+    final store = _store;
+    if (store == null || !store.hasAuthKey) return false;
+    final raw = store.readChatsSync();
+    if (raw == null || raw.isEmpty) return false;
+    final snapshot = decodeChatCache(raw);
+    if (snapshot == null) return false;
+    meId = snapshot.meId;
+    meName = snapshot.meName;
+    mePhone = snapshot.mePhone;
+    mePhotoFileId = snapshot.mePhotoFileId;
+    mePhotoPath = snapshot.mePhotoPath;
+    userNames
+      ..clear()
+      ..addAll(snapshot.userNames);
+    chats
+      ..clear()
+      ..addEntries(snapshot.chats.map((c) => MapEntry(c.id, c)));
+    _uiLoadedFromCache = true;
+    return true;
+  }
+
+  void _scheduleChatsCacheSave() {
+    if (demo || cacheDir.isEmpty || _disposed) return;
+    if (_chatsCacheTimer != null) return;
+    _chatsCacheTimer = Timer(const Duration(milliseconds: 450), () {
+      _chatsCacheTimer = null;
+      _saveChatsCacheNow();
+    });
+  }
+
+  void _saveChatsCacheNow() {
+    final store = _store;
+    if (store == null || _disposed) return;
+    if (meId == 0 && chats.isEmpty) return;
+    try {
+      store.writeChats(
+        encodeChatCache(
+          CachedChats(
+            meId: meId,
+            meName: meName,
+            mePhone: mePhone,
+            mePhotoFileId: mePhotoFileId,
+            mePhotoPath: mePhotoPath,
+            userNames: Map<int, String>.from(userNames),
+            chats: chats.values.toList(growable: false),
+          ),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  void _markMessageCacheDirty(int chatId) {
+    if (demo || cacheDir.isEmpty || _disposed) return;
+    if (!_messageCacheChats.contains(chatId)) return;
+    _dirtyMessageChats.add(chatId);
+    _scheduleMessageCacheSave();
+  }
+
+  void _scheduleMessageCacheSave() {
+    if (demo || cacheDir.isEmpty || _disposed) return;
+    if (_dirtyMessageChats.isEmpty) return;
+    if (_messagesCacheTimer != null) return;
+    _messagesCacheTimer = Timer(const Duration(milliseconds: 650), () {
+      _messagesCacheTimer = null;
+      _saveDirtyMessageCachesNow();
+    });
+  }
+
+  void _saveDirtyMessageCachesNow() {
+    final store = _store;
+    if (store == null || _disposed) return;
+    final ids = _dirtyMessageChats.toList(growable: false);
+    _dirtyMessageChats.clear();
+    for (final id in ids) {
+      final list = messages[id];
+      if (list == null) continue;
+      final start = list.length > 80 ? list.length - 80 : 0;
+      try {
+        store.writeMessages(id, encodeMessageCache(list.sublist(start)));
+      } catch (_) {}
+    }
+  }
+
+  void _rememberMessageCacheChat(int chatId) {
+    if (demo || cacheDir.isEmpty || chatId == 0) return;
+    _messageCacheChats.remove(chatId);
+    _messageCacheChats.add(chatId);
+    while (_messageCacheChats.length > 12) {
+      _messageCacheChats.remove(_messageCacheChats.first);
+    }
+  }
+
+  Future<void> _clearUiCacheOnLogout() async {
+    _chatsCacheTimer?.cancel();
+    _chatsCacheTimer = null;
+    _messagesCacheTimer?.cancel();
+    _messagesCacheTimer = null;
+    _dirtyMessageChats.clear();
+    _messageCacheChats.clear();
+    _uiLoadedFromCache = false;
+    try {
+      await _store?.clear();
+    } catch (_) {}
+  }
+
+  void _resetUiStateAfterLogout() {
+    chats.clear();
+    messages.clear();
+    userNames.clear();
+    users.clear();
+    contactChatIds.clear();
+    contactUserIds.clear();
+    contactPhones.clear();
+    contactUsernames.clear();
+    userStatusTexts.clear();
+    _senderChatRequested.clear();
+    _historyLoading.clear();
+    _videoMessages.clear();
+    _videoStartFutures.clear();
+    _videoPathWaiters.clear();
+    _videoPrepared.clear();
+    meId = 0;
+    meName = '';
+    mePhone = '';
+    mePhotoFileId = 0;
+    mePhotoPath = '';
+    mePhotoRequested = false;
+    mePhotoLoading = false;
+    contactsLoaded = false;
   }
 
   void setInitError(String msg) {
@@ -281,6 +440,10 @@ class TdAccount extends ChangeNotifier {
     _disposed = true;
     _readyRetryTimer?.cancel();
     _readyRetryTimer = null;
+    _chatsCacheTimer?.cancel();
+    _chatsCacheTimer = null;
+    _messagesCacheTimer?.cancel();
+    _messagesCacheTimer = null;
     final h = handle;
     handle = 0;
     for (final c in _pending.values) {
@@ -417,6 +580,20 @@ class TdAccount extends ChangeNotifier {
         final raw = d['chat'];
         if (raw is Map) {
           final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+          final old = chats[chat.id];
+          if (old != null) {
+            if (old.photoFileId == chat.photoFileId &&
+                old.photoPath.isNotEmpty) {
+              chat.photoPath = old.photoPath;
+              chat.photoRequested = true;
+              chat.photoLoading = false;
+            }
+            if (chat.lastDate == 0 && old.lastDate > 0) {
+              chat.lastText = old.lastText;
+              chat.lastDate = old.lastDate;
+              chat.lastMessageId = old.lastMessageId;
+            }
+          }
           chats[chat.id] = chat;
           notifyListeners();
         }
@@ -538,6 +715,9 @@ class TdAccount extends ChangeNotifier {
         final file = d['file'];
         if (file is Map) {
           _applyFileUpdate(Map<String, dynamic>.from(file));
+          if (_messageCacheChats.isNotEmpty) {
+            _dirtyMessageChats.addAll(_messageCacheChats);
+          }
         }
         break;
       case 'updateNewMessage':
@@ -595,7 +775,10 @@ class TdAccount extends ChangeNotifier {
         if (list != null && content is Map) {
           final i = list.indexWhere((x) => x.id == msgId);
           if (i >= 0) {
-            list[i].updateFromContent(Map<String, dynamic>.from(content));
+            final copy = Map<String, dynamic>.from(content);
+            list[i].updateFromContent(copy);
+            list[i].rawSource?['content'] = copy;
+            _markMessageCacheDirty(chatId);
             notifyListeners();
           }
         }
@@ -608,7 +791,12 @@ class TdAccount extends ChangeNotifier {
           final i = list.indexWhere((x) => x.id == msgId);
           if (i >= 0) {
             list[i].editDate = _int(d['edit_date']);
+            list[i].rawSource?['edit_date'] = list[i].editDate;
             list[i].applyReplyMarkup(d['reply_markup']);
+            if (d['reply_markup'] != null) {
+              list[i].rawSource?['reply_markup'] = d['reply_markup'];
+            }
+            _markMessageCacheDirty(chatId);
             notifyListeners();
           }
         }
@@ -621,6 +809,10 @@ class TdAccount extends ChangeNotifier {
           final i = list.indexWhere((x) => x.id == msgId);
           if (i >= 0) {
             list[i].applyReactions(d['reactions']);
+            if (d['reactions'] != null) {
+              list[i].rawSource?['reactions'] = d['reactions'];
+            }
+            _markMessageCacheDirty(chatId);
             notifyListeners();
           }
         }
@@ -633,6 +825,7 @@ class TdAccount extends ChangeNotifier {
           final i = list.indexWhere((x) => x.id == msgId);
           if (i >= 0) {
             list[i].isPinned = d['is_pinned'] == true;
+            _markMessageCacheDirty(chatId);
             notifyListeners();
           }
         }
@@ -644,12 +837,15 @@ class TdAccount extends ChangeNotifier {
         if (list != null && ids is List) {
           final set = ids.map(_int).toSet();
           list.removeWhere((m) => set.contains(m.id));
+          _markMessageCacheDirty(chatId);
           notifyListeners();
         }
         break;
       default:
         break;
     }
+    _scheduleChatsCacheSave();
+    _scheduleMessageCacheSave();
   }
 
   int _int(dynamic v) =>
@@ -814,6 +1010,10 @@ class TdAccount extends ChangeNotifier {
       _chatsLoaded = false;
       _readyRetryTimer?.cancel();
       _readyRetryTimer = null;
+      if (_uiLoadedFromCache || chats.isNotEmpty || messages.isNotEmpty) {
+        _resetUiStateAfterLogout();
+        unawaited(_clearUiCacheOnLogout());
+      }
     }
   }
 
@@ -913,6 +1113,7 @@ class TdAccount extends ChangeNotifier {
   Future<void> checkCode(String code) async {
     await invokeChecked('checkAuthenticationCode', {'code': code});
   }
+
   Future<void> registerUser(String firstName, String lastName) async {
     final f = firstName.trim();
     if (f.isEmpty) throw Exception('请输入名字');
@@ -1039,6 +1240,8 @@ class TdAccount extends ChangeNotifier {
     ) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
+    await _clearUiCacheOnLogout();
+    _resetUiStateAfterLogout();
     _core.log('logout wait done state=$authState');
   }
 
@@ -1102,61 +1305,70 @@ class TdAccount extends ChangeNotifier {
       }
       return;
     }
+    final store = _store;
+    _rememberMessageCacheChat(chatId);
+    if (messages[chatId] == null || messages[chatId]!.isEmpty) {
+      final cached = store?.readMessagesSync(chatId) ?? const <TgMessage>[];
+      if (cached.isNotEmpty) {
+        messages[chatId] = cached.toList();
+        notifyListeners();
+      }
+    }
     _pauseAvatars();
     try {
-    try {
-      final res = await invokeChecked('getChatHistory', {
-        'chat_id': chatId,
-        'from_message_id': 0,
-        'offset': 0,
-        'limit': 60,
-        'only_local': false,
-      }, const Duration(seconds: 50));
-      final rawMsgs = res['messages'];
-      if (rawMsgs is List) {
-        for (final raw in rawMsgs.reversed) {
-          if (raw is Map) {
-            _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+      try {
+        final res = await invokeChecked('getChatHistory', {
+          'chat_id': chatId,
+          'from_message_id': 0,
+          'offset': 0,
+          'limit': 60,
+          'only_local': false,
+        }, const Duration(seconds: 50));
+        final rawMsgs = res['messages'];
+        if (rawMsgs is List) {
+          for (final raw in rawMsgs.reversed) {
+            if (raw is Map) {
+              _upsertMessage(TgMessage.fromRaw(Map<String, dynamic>.from(raw)));
+            }
           }
         }
-      }
-      final chat = chats[chatId];
-      final list = messages[chatId];
-      if (chat != null) {
-        if (list != null && list.isNotEmpty) {
-          final ids = list
-              .where((m) => !m.isOutgoing)
-              .map((m) => m.id)
-              .take(40)
-              .toList();
-          if (ids.isNotEmpty) {
-            // 标记已读；老版本 TDLib 可能没有该方法，忽略失败
+        final chat = chats[chatId];
+        final list = messages[chatId];
+        if (chat != null) {
+          if (list != null && list.isNotEmpty) {
+            final ids = list
+                .where((m) => !m.isOutgoing)
+                .map((m) => m.id)
+                .take(40)
+                .toList();
+            if (ids.isNotEmpty) {
+              // 标记已读；老版本 TDLib 可能没有该方法，忽略失败
+              unawaited(
+                invoke('viewMessages', {
+                  'chat_id': chatId,
+                  'message_ids': ids,
+                  'source': {'@type': 'messageSourceChatHistory'},
+                  'force_read': true,
+                }, const Duration(seconds: 8)).then((_) {}, onError: (_) {}),
+              );
+            }
+          }
+          if (chat.isMarkedAsUnread) {
             unawaited(
-              invoke('viewMessages', {
+              invoke('toggleChatIsMarkedAsUnread', {
                 'chat_id': chatId,
-                'message_ids': ids,
-                'source': {'@type': 'messageSourceChatHistory'},
-                'force_read': true,
+                'is_marked_as_unread': false,
               }, const Duration(seconds: 8)).then((_) {}, onError: (_) {}),
             );
           }
+          chat.unreadCount = 0;
+          chat.isMarkedAsUnread = false;
         }
-        if (chat.isMarkedAsUnread) {
-          unawaited(
-            invoke('toggleChatIsMarkedAsUnread', {
-              'chat_id': chatId,
-              'is_marked_as_unread': false,
-            }, const Duration(seconds: 8)).then((_) {}, onError: (_) {}),
-          );
-        }
-        chat.unreadCount = 0;
-        chat.isMarkedAsUnread = false;
+        notifyListeners();
+      } catch (e) {
+        lastError = e.toString();
+        notifyListeners();
       }
-      notifyListeners();
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
-    }
     } finally {
       _resumeAvatars();
     }
@@ -2341,7 +2553,9 @@ class TdAccount extends ChangeNotifier {
       return;
     if (chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) return;
     final failedAt = _avatarFailAt[chat.id];
-    if (failedAt != null && DateTime.now().difference(failedAt) < _avatarRetryCooldown) return;
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < _avatarRetryCooldown)
+      return;
     chat.photoRequested = true;
     chat.photoLoading = true;
     if (!_avatarQueue.contains(chat)) _avatarQueue.add(chat);
@@ -2424,7 +2638,9 @@ class TdAccount extends ChangeNotifier {
       return;
     if (mePhotoPath.isNotEmpty && File(mePhotoPath).existsSync()) return;
     final failedAt = _meAvatarFailAt;
-    if (failedAt != null && DateTime.now().difference(failedAt) < _avatarRetryCooldown) return;
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < _avatarRetryCooldown)
+      return;
     mePhotoRequested = true;
     mePhotoLoading = true;
     final fid = mePhotoFileId;
@@ -4869,11 +5085,7 @@ class TdAccount extends ChangeNotifier {
 
   /// 给消息添加表情回应；如果当前账号已经选过该表情则取消回应。
   /// 先在本地立即更新，再等 Rust 下发 updateMessageReactions 校正。
-  Future<void> toggleReaction(
-    int chatId,
-    int messageId,
-    String emoji,
-  ) async {
+  Future<void> toggleReaction(int chatId, int messageId, String emoji) async {
     final list = messages[chatId];
     final i = list?.indexWhere((m) => m.id == messageId) ?? -1;
     if (list == null || i < 0) return;
@@ -5179,6 +5391,10 @@ class TdAccount extends ChangeNotifier {
       final old = list[idx];
       _unregisterVideoMessage(old);
       if (old.translation != null) m.translation = old.translation;
+      if (m.speechRecognitionText.isEmpty &&
+          old.speechRecognitionText.isNotEmpty) {
+        m.speechRecognitionText = old.speechRecognitionText;
+      }
       if (m.photoPath.isEmpty && old.photoPath.isNotEmpty)
         m.photoPath = old.photoPath;
       if (m.docPath.isEmpty && old.docPath.isNotEmpty) m.docPath = old.docPath;
@@ -5204,6 +5420,7 @@ class TdAccount extends ChangeNotifier {
       list.sort((a, b) => a.id.compareTo(b.id));
     }
     _registerVideoMessage(m);
+    _markMessageCacheDirty(m.chatId);
   }
 
   void _replaceMessage(int chatId, int oldId, TgMessage fresh) {
@@ -5224,6 +5441,7 @@ class TdAccount extends ChangeNotifier {
       list[i] = fresh;
       list.sort((a, b) => a.id.compareTo(b.id));
       _registerVideoMessage(fresh);
+      _markMessageCacheDirty(chatId);
     } else {
       _upsertMessage(fresh);
     }

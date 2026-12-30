@@ -1299,6 +1299,7 @@ impl NativeAccount {
     fn reconnect_client(&mut self) -> Result<(), RpcError> {
         let saved = self
             .current_saved()
+            .or_else(|| SavedAuth::load(&self.auth_path()))
             .ok_or_else(|| RpcError::new(401, "尚未连接 Telegram，请先登录或稍后重试"))?;
         self.client = None;
         self.media_clients.clear();
@@ -1318,6 +1319,11 @@ impl NativeAccount {
     }
 
     fn call(&mut self, request: TlObject) -> Result<TlObject, RpcError> {
+        // 冷启动可能先展示本地缓存，随后后台第一次同步时连接尚未建立或上次启动连接失败，
+        // 有保存的 auth key 就现场重连一次，让后台同步自动恢复而不用重启客户端。
+        if self.client.is_none() {
+            self.reconnect_client()?;
+        }
         let mut last_err: Option<RpcError> = None;
         // 最多一次重连重试：两次超时 + 重连耗时仍要落在 Dart 侧调用超时之内，
         // 避免 Dart 已放弃等待而 Rust 还在重试、把单线程 worker 堵住后续请求。
