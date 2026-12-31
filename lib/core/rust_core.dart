@@ -30,10 +30,10 @@ class RustCore {
     _log = _lib.lookupFunction<Void Function(Pointer<Uint8>), void Function(Pointer<Uint8>)>('tg_log');
     _setWindowTitle = _lib.lookupFunction<Int32 Function(Pointer<Uint8>), int Function(Pointer<Uint8>)>('tg_set_window_title');
     _setLibDir = _lib.lookupFunction<Int32 Function(Pointer<Uint8>), int Function(Pointer<Uint8>)>('tg_set_lib_dir');
-    _pushVideoFrame = _lib.lookupFunction<
+    _pushYuvFrame = _lib.lookupFunction<
       Int32 Function(Int64, Int64, Int32, Int32, Pointer<Uint8>, IntPtr),
       int Function(int, int, int, int, Pointer<Uint8>, int)
-    >('tg_call_push_video_frame');
+    >('tg_call_push_yuv_frame');
   }
 
   final DynamicLibrary _lib;
@@ -61,7 +61,7 @@ class RustCore {
   late final void Function(Pointer<Uint8>) _log;
   late final int Function(Pointer<Uint8>) _setWindowTitle;
   late final int Function(Pointer<Uint8>) _setLibDir;
-  late final int Function(int, int, int, int, Pointer<Uint8>, int) _pushVideoFrame;
+  late final int Function(int, int, int, int, Pointer<Uint8>, int) _pushYuvFrame;
 
   Timer? _pollTimer;
   void Function(int handle, Map<String, dynamic> data)? _onEvent;
@@ -239,18 +239,18 @@ class RustCore {
     return s;
   }
 
-  /// 把系统摄像头桥接的一帧 RGBA 画面送入 Rust 通话引擎。
-  bool callPushVideoFrame(int handle, int userId, int width, int height, Uint8List rgba) {
-    if (handle == 0 || userId == 0 || width <= 0 || height <= 0 || rgba.isEmpty) {
+  /// 把系统摄像头桥接的一帧原始 YUV 画面送入 Rust 通话引擎，由 Rust 完成转 RGBA 与旋转。
+  bool callPushYuvFrame(int handle, int userId, int width, int height, Uint8List yuv) {
+    if (handle == 0 || userId == 0 || width <= 0 || height <= 0 || yuv.isEmpty) {
       return false;
     }
-    final ptr = _alloc(rgba.length);
+    final ptr = _alloc(yuv.length);
     if (ptr.address == 0) return false;
     try {
-      ptr.asTypedList(rgba.length).setAll(0, rgba);
-      return _pushVideoFrame(handle, userId, width, height, ptr, rgba.length) == 0;
+      ptr.asTypedList(yuv.length).setAll(0, yuv);
+      return _pushYuvFrame(handle, userId, width, height, ptr, yuv.length) == 0;
     } finally {
-      _freeBuf(ptr, rgba.length);
+      _freeBuf(ptr, yuv.length);
     }
   }
 }

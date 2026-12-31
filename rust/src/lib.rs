@@ -672,27 +672,29 @@ pub extern "C" fn tg_account_count() -> i32 {
 #[allow(dead_code)]
 fn _keep(_: Duration) {}
 
-/// 系统摄像头桥接把一帧 RGBA 画面送入当前通话（Android Camera2 → Dart FFI → Rust）。
+/// Android Camera2 系统桥接把一帧 YUV_420_888 原始平面送入当前通话，
+/// 由 Rust 完成 YUV 转 RGBA 与画面旋转后再进入 VP8 编码管线。
 #[no_mangle]
-pub extern "C" fn tg_call_push_video_frame(
+pub extern "C" fn tg_call_push_yuv_frame(
     handle: i64,
     user_id: i64,
     width: i32,
     height: i32,
-    rgba: *const u8,
+    data: *const u8,
     len: usize,
 ) -> i32 {
     let result = std::panic::catch_unwind(|| {
-        if handle == 0 || user_id == 0 || width <= 0 || height <= 0 || rgba.is_null() {
+        if handle == 0 || user_id == 0 || width <= 0 || height <= 0 || data.is_null() || len == 0 {
             return -1;
         }
-        let need = (width as usize).saturating_mul(height as usize).saturating_mul(4);
-        if len < need {
-            return -1;
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        match calls::camera::push_android_yuv_frame(handle, user_id, width as u32, height as u32, bytes) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("Android YUV 帧处理失败：{e}");
+                -1
+            }
         }
-        let bytes = unsafe { std::slice::from_raw_parts(rgba, need) };
-        calls::engine::push_camera_frame(handle, user_id, width as u32, height as u32, bytes);
-        0
     });
     result.unwrap_or(-1)
 }

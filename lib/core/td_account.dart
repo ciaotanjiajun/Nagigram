@@ -131,7 +131,7 @@ class TdAccount extends ChangeNotifier {
   bool _cameraBound = false;
   int _cameraCallUserId = 0;
 
-  /// Android 系统 Camera2 桥接通过此通道推送 RGBA 画面，再经 FFI 进入 Rust VP8 编码。
+  /// Android 系统 Camera2 桥接通过此通道推送原始 YUV 画面，转 RGBA、旋转与 VP8 编码全部在 Rust 完成。
   void _bindCameraFrames() {
     if (_cameraBound) return;
     _cameraBound = true;
@@ -141,13 +141,13 @@ class TdAccount extends ChangeNotifier {
       if (raw == null) return null;
       final w = _int(raw['width']);
       final h = _int(raw['height']);
-      final rawBytes = raw['bytes'];
+      final rawBytes = raw['yuv'];
       final Uint8List? bytes = rawBytes is Uint8List
           ? rawBytes
           : (rawBytes is List ? Uint8List.fromList(rawBytes.cast<int>()) : null);
       final userId = _cameraCallUserId;
       if (handle > 0 && userId != 0 && bytes != null && w > 0 && h > 0) {
-        _core.callPushVideoFrame(handle, userId, w, h, bytes);
+        _core.callPushYuvFrame(handle, userId, w, h, bytes);
       }
       return null;
     });

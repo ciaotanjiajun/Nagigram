@@ -137,6 +137,68 @@ pub fn i420_to_rgba(i420: &[u8], out: &mut [u8], width: u32, height: u32) {
     }
 }
 
+
+/// 把 Android Camera2 的 YUV_420_888 原始平面转换为 RGBA，并按顺时针方向旋转 0/90/180/270 度。
+/// 支持带行/像素步长的平面数据，所有颜色转换与旋转均在 Rust 完成。
+#[allow(clippy::too_many_arguments)]
+pub fn yuv420_to_rgba_rotated(
+    width: u32,
+    height: u32,
+    rotation: u32,
+    y_plane: &[u8],
+    y_row_stride: usize,
+    y_pixel_stride: usize,
+    u_plane: &[u8],
+    u_row_stride: usize,
+    u_pixel_stride: usize,
+    v_plane: &[u8],
+    v_row_stride: usize,
+    v_pixel_stride: usize,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return Err("无效的 YUV 画面尺寸".to_string());
+    }
+    if !matches!(rotation, 0 | 90 | 180 | 270) {
+        return Err("无效的旋转角度".to_string());
+    }
+    let sw = width as usize;
+    let sh = height as usize;
+    let (out_w, out_h) = if rotation == 90 || rotation == 270 {
+        (sh, sw)
+    } else {
+        (sw, sh)
+    };
+    let mut out = vec![0u8; out_w * out_h * 4];
+    for sy in 0..sh {
+        let y_row = sy * y_row_stride;
+        let u_row = (sy / 2) * u_row_stride;
+        let v_row = (sy / 2) * v_row_stride;
+        for sx in 0..sw {
+            let y_idx = y_row + sx * y_pixel_stride;
+            let y = *y_plane.get(y_idx).ok_or_else(|| "Y 平面数据长度不足".to_string())? as i32;
+            let u_idx = u_row + (sx / 2) * u_pixel_stride;
+            let v_idx = v_row + (sx / 2) * v_pixel_stride;
+            let u = *u_plane.get(u_idx).ok_or_else(|| "U 平面数据长度不足".to_string())? as i32 - 128;
+            let v = *v_plane.get(v_idx).ok_or_else(|| "V 平面数据长度不足".to_string())? as i32 - 128;
+            let r = (y + ((1436 * v) >> 10)).clamp(0, 255) as u8;
+            let g = (y - ((352 * u + 731 * v) >> 10)).clamp(0, 255) as u8;
+            let b = (y + ((1815 * u) >> 10)).clamp(0, 255) as u8;
+            let (dx, dy) = match rotation {
+                0 => (sx, sy),
+                90 => (sh - 1 - sy, sx),
+                180 => (sw - 1 - sx, sh - 1 - sy),
+                _ => (sy, sw - 1 - sx),
+            };
+            let oi = (dy * out_w + dx) * 4;
+            out[oi] = r;
+            out[oi + 1] = g;
+            out[oi + 2] = b;
+            out[oi + 3] = 255;
+        }
+    }
+    Ok((out_w as u32, out_h as u32, out))
+}
+
 /// 把 RGBA 画面最近邻缩放到目标尺寸（界面显示用的缩略预览）。
 pub fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     let mut out = vec![0u8; (dw * dh * 4) as usize];
@@ -177,5 +239,25 @@ mod tests {
         assert_eq!((w, h), (160, 120));
         assert_eq!(out.len(), 160 * 120 * 4);
         assert!(out.iter().any(|b| *b != 0));
+    }
+
+    #[test]
+    fn yuv420_rotation_matches_clockwise() {
+        let (w, h, out) = yuv420_to_rgba_rotated(
+            2, 2, 90,
+            &[10, 20, 30, 40], 2, 1,
+            &[128], 2, 1,
+            &[128], 2, 1,
+        )
+        .unwrap();
+        assert_eq!((w, h), (2, 2));
+        let lum = |i: usize| out[i * 4];
+        assert_eq!([lum(0), lum(1), lum(2), lum(3)], [30, 10, 40, 20]);
+        let (_, _, flat) = yuv420_to_rgba_rotated(
+            2, 2, 0, &[10, 20, 30, 40], 2, 1, &[128], 2, 1, &[128], 2, 1,
+        )
+        .unwrap();
+        let lum0 = |i: usize| flat[i * 4];
+        assert_eq!([lum0(0), lum0(1), lum0(2), lum0(3)], [10, 20, 30, 40]);
     }
 }

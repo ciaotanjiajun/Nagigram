@@ -78,3 +78,49 @@ pub fn start_capture(
 ) -> Result<(), String> {
     Ok(())
 }
+
+/// 解析 Android Camera2 桥接打包的原始 YUV_420_888 帧并交给引擎。
+/// 负载前 40 字节为 10 个小端 u32：rotation、y_row、y_pix、u_row、u_pix、v_row、v_pix、y_len、u_len、v_len，
+/// 其后依次是 Y、U、V 三个平面的原始字节；颜色转换与旋转全部在 Rust 内完成。
+pub fn push_android_yuv_frame(
+    handle: i64,
+    user_id: i64,
+    width: u32,
+    height: u32,
+    payload: &[u8],
+) -> Result<(), String> {
+    const HEADER: usize = 40;
+    if width == 0 || height == 0 {
+        return Err("无效的画面尺寸".to_string());
+    }
+    if payload.len() < HEADER {
+        return Err("YUV 帧头不完整".to_string());
+    }
+    let field = |i: usize| -> usize {
+        u32::from_le_bytes([payload[i * 4], payload[i * 4 + 1], payload[i * 4 + 2], payload[i * 4 + 3]]) as usize
+    };
+    let rotation = field(0) as u32;
+    let y_row = field(1);
+    let y_pix = field(2);
+    let u_row = field(3);
+    let u_pix = field(4);
+    let v_row = field(5);
+    let v_pix = field(6);
+    let y_len = field(7);
+    let u_len = field(8);
+    let v_len = field(9);
+    let mut off = HEADER;
+    let y_end = off.checked_add(y_len).ok_or_else(|| "Y 平面长度溢出".to_string())?;
+    let y_plane = payload.get(off..y_end).ok_or_else(|| "Y 平面数据不完整".to_string())?;
+    off = y_end;
+    let u_end = off.checked_add(u_len).ok_or_else(|| "U 平面长度溢出".to_string())?;
+    let u_plane = payload.get(off..u_end).ok_or_else(|| "U 平面数据不完整".to_string())?;
+    off = u_end;
+    let v_end = off.checked_add(v_len).ok_or_else(|| "V 平面长度溢出".to_string())?;
+    let v_plane = payload.get(off..v_end).ok_or_else(|| "V 平面数据不完整".to_string())?;
+    let (out_w, out_h, rgba) = crate::calls::video::yuv420_to_rgba_rotated(
+        width, height, rotation, y_plane, y_row, y_pix, u_plane, u_row, u_pix, v_plane, v_row, v_pix,
+    )?;
+    crate::calls::engine::push_camera_frame(handle, user_id, out_w, out_h, &rgba);
+    Ok(())
+}

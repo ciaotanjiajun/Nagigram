@@ -15,11 +15,13 @@ import android.os.HandlerThread
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.MethodChannel
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
-/// Android 系统 Camera2 摄像头桥接：采集 YUV_420_888 帧，转为 RGBA 后经 MethodChannel 交给 Dart，
-/// 再由 Dart FFI 送入 Rust 通话引擎完成 VP8 编码与 WebRTC 发送。
+/// Android 系统 Camera2 摄像头桥接：只采集并原样转交 YUV_420_888 平面，
+/// YUV 转 RGBA、旋转、VP8 编码与 WebRTC 发送全部由 Rust 完成。
 object NagigramCamera {
     private var channel: MethodChannel? = null
     private var thread: HandlerThread? = null
@@ -146,6 +148,7 @@ object NagigramCamera {
         sending.set(false)
     }
 
+    /// 只做系统平面的原始字节拷贝与桥接头打包，YUV 转 RGBA、旋转与编码全部在 Rust 内完成。
     private fun sendFrame(image: Image) {
         if (!sending.compareAndSet(false, true)) return
         val w = image.width
@@ -155,42 +158,27 @@ object NagigramCamera {
             sending.set(false)
             return
         }
-        val yBuf = planes[0].buffer
-        val uBuf = planes[1].buffer
-        val vBuf = planes[2].buffer
-        val yRow = planes[0].rowStride
-        val yPix = planes[0].pixelStride
-        val uRow = planes[1].rowStride
-        val vRow = planes[2].rowStride
-        val uvPix = planes[1].pixelStride
-        val dw = h
-        val dh = w
-        val out = ByteArray(dw * dh * 4)
-        for (sy in 0 until h) {
-            val yBase = sy * yRow
-            val uvIndexBase = (sy / 2) * uRow
-            val vIndexBase = (sy / 2) * vRow
-            for (sx in 0 until w) {
-                val y = (yBuf.get(yBase + sx * yPix).toInt()) and 0xFF
-                val uvIndex = uvIndexBase + (sx / 2) * uvPix
-                val u = (uBuf.get(uvIndex).toInt() and 0xFF) - 128
-                val v = (vBuf.get(vIndexBase + (sx / 2) * uvPix).toInt() and 0xFF) - 128
-                val r = (y + ((1436 * v) shr 10)).coerceIn(0, 255)
-                val g = (y - ((352 * u + 731 * v) shr 10)).coerceIn(0, 255)
-                val b = (y + ((1815 * u) shr 10)).coerceIn(0, 255)
-                val dx = h - 1 - sy
-                val dy = sx
-                val oi = (dy * dw + dx) * 4
-                out[oi] = r.toByte()
-                out[oi + 1] = g.toByte()
-                out[oi + 2] = b.toByte()
-                out[oi + 3] = 0xFF.toByte()
-            }
-        }
+        val y = copyPlane(planes[0])
+        val u = copyPlane(planes[1])
+        val v = copyPlane(planes[2])
+        val buf = ByteBuffer.allocate(40 + y.size + u.size + v.size).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(90)
+        buf.putInt(planes[0].rowStride)
+        buf.putInt(planes[0].pixelStride)
+        buf.putInt(planes[1].rowStride)
+        buf.putInt(planes[1].pixelStride)
+        buf.putInt(planes[2].rowStride)
+        buf.putInt(planes[2].pixelStride)
+        buf.putInt(y.size)
+        buf.putInt(u.size)
+        buf.putInt(v.size)
+        buf.put(y)
+        buf.put(u)
+        buf.put(v)
         val payload = HashMap<String, Any>()
-        payload["width"] = dw
-        payload["height"] = dh
-        payload["bytes"] = out
+        payload["width"] = w
+        payload["height"] = h
+        payload["yuv"] = buf.array()
         mainHandler.post {
             try {
                 channel?.invokeMethod("videoFrame", payload)
@@ -199,5 +187,12 @@ object NagigramCamera {
                 sending.set(false)
             }
         }
+    }
+
+    private fun copyPlane(plane: Image.Plane): ByteArray {
+        val buffer = plane.buffer
+        val out = ByteArray(buffer.remaining())
+        buffer.get(out)
+        return out
     }
 }
