@@ -13,7 +13,7 @@ use crate::mtproto::rpc::{
     input_channel, input_peer_channel, input_peer_chat, input_peer_empty, input_peer_self, input_peer_user, input_user, input_user_self,
     ClientIdentity, MtClient, RpcError, SavedAuth,
 };
-use crate::mtproto::schema::{bool_val, bytes, int, long, obj, object, schema, string, vec, TlObject, TlValue};
+use crate::mtproto::schema::{bool_val, bytes, deserialize_object, int, long, obj, object, schema, serialize_tl, string, vec, TlObject, TlValue};
 use crate::native::convert::*;
 
 const LIST_MAIN: i32 = 0;
@@ -70,6 +70,8 @@ pub struct NativeAccount {
     pub chats: HashMap<i64, ChatRec>,
     pub pending_me: Option<TlObject>,
     pub files: HashMap<i64, FileLoc>,
+    /// 文件位置索引有变更，等待写回 file_locations.json。
+    pub files_dirty: bool,
     /// 通过头像资料接口解析出的文件：失败后丢弃位置缓存，下次重新取最新 file_reference。
     pub profile_files: HashSet<i64>,
     pub password_algo: Option<TlObject>,
@@ -276,6 +278,7 @@ impl NativeAccount {
             chats: HashMap::new(),
             pending_me: None,
             files: HashMap::new(),
+            files_dirty: false,
             profile_files: HashSet::new(),
             password_algo: None,
             password_srp_id: 0,
@@ -298,6 +301,7 @@ impl NativeAccount {
             gif_bot: None,
             calls: HashMap::new(),
         };
+        acc.load_file_index();
         acc
     }
 
@@ -1005,17 +1009,20 @@ impl NativeAccount {
                 Ok(line) => {
                     let resp = self.handle_line(&line);
                     self.emit_response(resp);
+                    self.flush_file_index();
                     continue;
                 }
                 Err(TryRecvError::Disconnected) => break,
                 Err(TryRecvError::Empty) => {}
             }
             self.poll_updates();
+            self.flush_file_index();
             self.step_stream_downloads();
             match rx.recv_timeout(Duration::from_millis(8)) {
                 Ok(line) => {
                     let resp = self.handle_line(&line);
                     self.emit_response(resp);
+                    self.flush_file_index();
                 }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -4697,6 +4704,70 @@ impl NativeAccount {
         self.account_dir.join("files").join(format!("{id}{ext}"))
     }
 
+    fn file_index_path(&self) -> PathBuf {
+        self.account_dir.join("file_locations.json")
+    }
+
+    /// 把消息/贴纸里拿到的文件位置写入内存，并标记需要落盘。
+    /// 同一文件在后续消息里会带更新的 file_reference，必须覆盖旧位置，
+    /// 否则旧引用过期后贴纸、图片会在下载时报 FILE_REFERENCE_EXPIRED。
+    fn put_file_loc(&mut self, id: i64, info: FileLoc) {
+        if self.files.get(&id).map(|f| f.decrypt.is_some()).unwrap_or(false) {
+            return;
+        }
+        self.files.insert(id, info);
+        self.files_dirty = true;
+    }
+
+    /// 冷启动先展示本地缓存消息时，原生层还没有收到任何历史消息；
+    /// 把文件位置索引持久化后，缓存里的贴纸/图片/文档才能立刻下载，
+    /// 不必等后台同步历史把位置重新注册一遍。
+    fn load_file_index(&mut self) {
+        let Ok(text) = fs::read_to_string(self.file_index_path()) else { return };
+        let Ok(doc) = parse_json(&text) else { return };
+        for e in doc.get("files").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+            let fid = e.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            if fid == 0 { continue; }
+            let raw = base64_decode(&e.text_of("location"));
+            if raw.is_empty() { continue; }
+            let Ok(location) = deserialize_object(&raw) else { continue };
+            let path = PathBuf::from(e.text_of("path"));
+            if path.as_os_str().is_empty() { continue; }
+            let size = e.get("size").and_then(|v| v.as_i64()).unwrap_or(0);
+            let kind = e.get("kind").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+            let dc_id = e.get("dc_id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            self.files.insert(fid, FileLoc { location, size, path, kind, decrypt: None, dc_id });
+        }
+    }
+
+    fn flush_file_index(&mut self) {
+        if !self.files_dirty { return; }
+        let mut arr = Vec::new();
+        for (fid, info) in &self.files {
+            // 私密文件密钥、头像文件不写入索引：头像失败时会走资料接口重新解析。
+            if info.decrypt.is_some() || self.profile_files.contains(fid) { continue; }
+            let Ok(raw) = serialize_tl(&info.location) else { continue };
+            arr.push(Json::obj(vec![
+                ("id", (*fid).into()),
+                ("location", base64_encode(&raw).into()),
+                ("size", info.size.into()),
+                ("path", info.path.to_string_lossy().to_string().into()),
+                ("kind", info.kind.into()),
+                ("dc_id", info.dc_id.into()),
+            ]));
+        }
+        let doc = Json::obj(vec![
+            ("@type", "fileLocations".into()),
+            ("v", 1.into()),
+            ("files", Json::Arr(arr)),
+        ]);
+        let tmp = self.account_dir.join("file_locations.json.tmp");
+        if fs::write(&tmp, doc.to_json_string()).is_ok() {
+            let _ = fs::rename(&tmp, self.file_index_path());
+        }
+        self.files_dirty = false;
+    }
+
     pub fn register_message_files(&mut self, m: &TlObject) {
         let Some(media) = m.get_obj("media") else { return };
         match schema().ctor_name(media.ctor).unwrap_or("") {
@@ -4732,7 +4803,7 @@ impl NativeAccount {
                         ]);
                         let path = self.file_path_for(id, ".jpg");
                         let dc_id = photo.get_i32("dc_id");
-                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size, path, kind: 0, decrypt: None, dc_id });
+                        self.put_file_loc(id, FileLoc { location: loc, size, path, kind: 0, decrypt: None, dc_id });
                     }
                 }
             }
@@ -4753,7 +4824,7 @@ impl NativeAccount {
                         let dsize = doc.get_i64("size");
                         let path = self.file_path_for(id, &ext);
                         let dc_id = doc.get_i32("dc_id");
-                        self.files.entry(id).or_insert_with(|| FileLoc { location: loc, size: dsize, path, kind: 1, decrypt: None, dc_id });
+                        self.put_file_loc(id, FileLoc { location: loc, size: dsize, path, kind: 1, decrypt: None, dc_id });
                     }
                 }
             }
@@ -5422,7 +5493,7 @@ impl NativeAccount {
             let path = self.file_path_for(thumb_fid, &ext_for_mime(&mime, ""));
             (loc, path, size.max(1))
         };
-        self.files.entry(thumb_fid).or_insert_with(|| FileLoc {
+        self.put_file_loc(thumb_fid, FileLoc {
             location: loc,
             size: file_size,
             path,
