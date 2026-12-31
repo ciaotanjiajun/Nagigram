@@ -2949,7 +2949,9 @@ impl NativeAccount {
             {
                 return Ok(true);
             }
-            let dialogs = res.get_vec("dialogs").cloned().unwrap_or_default();
+            let Some(dialogs) = res.get_vec("dialogs") else {
+                break;
+            };
             let Some(TlValue::Object(last)) = dialogs.last() else {
                 break;
             };
