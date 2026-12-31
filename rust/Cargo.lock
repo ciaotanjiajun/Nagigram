@@ -2284,6 +2284,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "cpal",
+ "jni",
  "miniz_oxide",
  "nokhwa",
  "rusty-opus",

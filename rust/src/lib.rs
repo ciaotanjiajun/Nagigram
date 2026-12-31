@@ -15,6 +15,7 @@ pub mod calls;
 pub mod json;
 pub mod mtproto;
 pub mod native;
+pub mod push;
 
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr, CString};

@@ -385,8 +385,8 @@ class MainActivity : FlutterActivity() {
                 }
                 "getPushSecret" -> {
                     // 256 字节 hex；Dart 注册推送时作为 account.registerDevice 的 secret，
-                    // Kotlin 侧解密 p 字段时读取同一把 key。
-                    result.success(NagigramPushCrypto.getOrCreateSecretHex(this))
+                    // Kotlin 侧只负责存取，生成与解密都在 Rust。
+                    result.success(NagigramPushNative.getOrCreateSecretHex(this))
                 }
                 "ensureCallPermissions" -> {
                     val wantsVideo = call.argument<Boolean>("video") == true
