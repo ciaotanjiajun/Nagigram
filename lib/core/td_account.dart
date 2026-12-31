@@ -1096,6 +1096,16 @@ class TdAccount extends ChangeNotifier {
             final copy = Map<String, dynamic>.from(content);
             list[i].updateFromContent(copy);
             list[i].rawSource?['content'] = copy;
+            // 机器人编辑消息时可能同时替换内联键盘，必须跟着更新，否则点击旧按钮会 DATA_INVALID。
+            if (d.containsKey('reply_markup')) {
+              final markup = d['reply_markup'];
+              list[i].applyReplyMarkup(markup);
+              if (markup == null) {
+                list[i].rawSource?.remove('reply_markup');
+              } else {
+                list[i].rawSource?['reply_markup'] = markup;
+              }
+            }
             _markMessageCacheDirty(chatId);
             notifyListeners();
           }

@@ -53,6 +53,24 @@ void main() {
       expect(e.inviteHash, 'Hash1234');
     });
 
+    test('解析省略双斜杠的 tg: 深链', () {
+      // Telegram 官网「VIEW IN TELEGRAM」按钮实际给出的是 tg:resolve?domain=...。
+      final a = parse('tg:resolve?domain=saltplayerupdate')!;
+      expect(a.username, 'saltplayerupdate');
+      expect(a.messageId, isNull);
+      final b = parse('tg:resolve?domain=saltplayerupdate&post=88')!;
+      expect(b.username, 'saltplayerupdate');
+      expect(b.messageId, 88);
+      final c = parse('tg:openmessage?chat_id=-1001234567890&message_id=9')!;
+      expect(c.chatId, -1001234567890);
+      expect(c.messageId, 9);
+      final d = parse('tg:join?invite=Hash1234')!;
+      expect(d.inviteHash, 'Hash1234');
+      final e = parse('tg:privatepost?channel=1234567890&post=77')!;
+      expect(e.chatId, -1001234567890);
+      expect(e.messageId, 77);
+    });
+
     test('拒绝普通网站与危险协议', () {
       expect(parse('https://example.com/telegram'), isNull);
       expect(parse('mailto:dev@example.com'), isNull);
@@ -65,6 +83,54 @@ void main() {
       );
       expect(parse('https://t.me/addstickers/PackName'), isNull);
     });
+  });
+
+  test('内联键盘回调按钮保留 base64 数据，机器人编辑消息后可替换或移除键盘', () {
+    final m = TgMessage.fromRaw({
+      'id': 21,
+      'chat_id': 20,
+      'is_outgoing': false,
+      'date': 100,
+      'reply_markup': {
+        '@type': 'replyMarkupInlineKeyboard',
+        'rows': [
+          [
+            {
+              '@type': 'inlineKeyboardButton',
+              'text': '下一页',
+              'type': {
+                '@type': 'inlineKeyboardButtonTypeCallback',
+                'data': 'bmV4dF9wYWdl',
+              },
+            },
+          ],
+        ],
+      },
+      'content': {
+        '@type': 'messageText',
+        'text': {'text': '第一页', 'entities': []},
+      },
+    });
+    expect(m.inlineKeyboard.single.single.kind, TgInlineButtonKind.callback);
+    expect(m.inlineKeyboard.single.single.data, 'bmV4dF9wYWdl');
+    m.applyReplyMarkup({
+      '@type': 'replyMarkupInlineKeyboard',
+      'rows': [
+        [
+          {
+            '@type': 'inlineKeyboardButton',
+            'text': '第二页',
+            'type': {
+              '@type': 'inlineKeyboardButtonTypeCallback',
+              'data': 'cGFnZV90d28=',
+            },
+          },
+        ],
+      ],
+    });
+    expect(m.inlineKeyboard.single.single.data, 'cGFnZV90d28=');
+    m.applyReplyMarkup(null);
+    expect(m.hasInlineKeyboard, isFalse);
   });
 
   test('TgMessage.fromRaw 解析 web_page 链接预览，无正文时用标题兜底', () {

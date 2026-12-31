@@ -166,7 +166,17 @@ TelegramLinkTarget? _parseTmePath(Uri uri) {
 }
 
 TelegramLinkTarget? _parseTgScheme(Uri uri) {
-  final action = uri.host.toLowerCase();
+  // Telegram 官网「VIEW IN TELEGRAM」按钮给出的是省略双斜杠的 tg:resolve?domain=...，
+  // 站内链接也可能写成 tg://resolve?...；两种形态都要按动作名解析。
+  var action = uri.host.trim().toLowerCase();
+  if (action.isEmpty) {
+    for (final segment in uri.pathSegments) {
+      if (segment.isNotEmpty) {
+        action = segment.toLowerCase();
+        break;
+      }
+    }
+  }
   final query = uri.queryParameters;
   if (action == 'resolve') {
     final username = _validUsername(query['domain']);

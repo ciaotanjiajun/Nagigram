@@ -560,6 +560,9 @@ impl NativeAccount {
                             ("chat_id", cid.into()),
                             ("message_id", jm.get("id").cloned().unwrap_or(Json::Null)),
                             ("new_content", jm.get("content").cloned().unwrap_or(Json::Null)),
+                            // 机器人翻页或切换筛选时常用 editMessage 更新正文并换掉内联键盘；
+                            // 把编辑后消息的最新 reply_markup 一并下发，否则旧按钮的 callback data 会失效并报 DATA_INVALID。
+                            ("reply_markup", jm.get("reply_markup").cloned().unwrap_or(Json::Null)),
                         ]));
                     } else {
                         emit(self.handle, Json::obj(vec![
