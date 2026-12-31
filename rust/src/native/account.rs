@@ -546,7 +546,7 @@ impl NativeAccount {
             "updateNewMessage" | "updateNewChannelMessage" | "updateEditMessage" | "updateEditChannelMessage" => {
                 if let Some(m) = u.get_obj("message") {
                     self.ingest_tl_message(m, true);
-                    let jm = message_to_td(m, self.me_id);
+                    let jm = self.message_json_cached(m);
                     let cid = jm.text_of("chat_id").parse::<i64>().unwrap_or(0);
                     let typ = if name.starts_with("updateEdit") { "updateMessageContent" } else { "updateNewMessage" };
                     if typ == "updateMessageContent" {
@@ -827,7 +827,7 @@ impl NativeAccount {
 
     fn ingest_tl_message(&mut self, m: &TlObject, emit_chat_update: bool) -> Json {
         self.register_message_files(m);
-        let jm = message_to_td(m, self.me_id);
+        let jm = self.message_json_cached(m);
         let chat_id = jm.get("chat_id").and_then(|v| v.as_i64()).unwrap_or(0);
         let msg_id = m.get_i32("id");
         if chat_id != 0 && msg_id > 0 {
@@ -2178,6 +2178,105 @@ impl NativeAccount {
             _ => {}
         }
         jm.set("content", content);
+    }
+
+    /// 文件已经在本地且长度完整时返回它的路径，供历史消息/冷启动缓存直接展示，
+    /// 不必等网络下载接口再跑一遍。
+    fn file_done_path(&self, fid: i64) -> Option<String> {
+        if fid == 0 { return None; }
+        let info = self.files.get(&fid)?;
+        let md = fs::metadata(&info.path).ok()?;
+        if md.len() == 0 { return None; }
+        // 图片与缩略图是整文件原子写入，服务端声明的 size 偶尔与真实字节数有偏差，
+        // 非空即可作为本地缓存展示；视频等流式文件仍要求长度完整。
+        if info.kind != 0 && fid > 0 && info.size > 0 && md.len() as i64 != info.size {
+            return None;
+        }
+        Some(info.path.to_string_lossy().to_string())
+    }
+
+    fn patch_thumbnail_local(jm: &mut Json, path: &str) {
+        let Some(mut content) = jm.remove("content") else { return };
+        let outer = match content.text_of("@type").as_str() {
+            "messageVideo" => "video",
+            "messageAnimation" => "animation",
+            "messageVideoNote" => "video_note",
+            _ => {
+                jm.set("content", content);
+                return;
+            }
+        };
+        let Some(mut box_obj) = content.remove(outer) else {
+            jm.set("content", content);
+            return;
+        };
+        if let Some(mut th) = box_obj.remove("thumbnail") {
+            if let Some(f) = th.remove("file") {
+                th.set("file", Self::patch_local_file(f, path));
+            }
+            box_obj.set("thumbnail", th);
+        }
+        content.set(outer, box_obj);
+        jm.set("content", content);
+    }
+
+    /// 把已下载到本地的图片、视频和视频封面回填到 TDLib 风格的 local 字段，
+    /// 让前端按缓存直接加载；未下载的文件保持空路径交给 downloadFile 处理。
+    fn fill_cached_local_paths(&mut self, jm: &mut Json) {
+        let ids = {
+            let Some(content) = jm.get("content") else { return };
+            let ctype = content.text_of("@type");
+            let (outer, inner) = match ctype.as_str() {
+                "messagePhoto" => ("photo", ""),
+                "messageVideo" => ("video", "video"),
+                "messageAnimation" => ("animation", "animation"),
+                "messageVideoNote" => ("video_note", "video"),
+                "messageSticker" => ("sticker", "sticker"),
+                "messageVoiceNote" => ("voice_note", "voice"),
+                "messageAudio" => ("audio", "audio"),
+                "messageDocument" => ("document", "document"),
+                _ => return,
+            };
+            let Some(box_obj) = content.get(outer) else { return };
+            let fid = if ctype == "messagePhoto" {
+                box_obj
+                    .get("sizes")
+                    .and_then(|v| v.as_arr())
+                    .and_then(|arr| {
+                        arr.iter().find_map(|s| {
+                            s.get("photo")
+                                .and_then(|f| f.get("id"))
+                                .and_then(|v| v.as_i64())
+                        })
+                    })
+            } else {
+                box_obj
+                    .get(inner)
+                    .and_then(|f| f.get("id"))
+                    .and_then(|v| v.as_i64())
+            };
+            let thumb_fid = box_obj
+                .get("thumbnail")
+                .and_then(|t| t.get("file"))
+                .and_then(|f| f.get("id"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            (fid.unwrap_or(0), thumb_fid)
+        };
+        if let Some(path) = self.file_done_path(ids.0) {
+            Self::patch_local_media(jm, &path);
+        }
+        if ids.1 != 0 {
+            if let Some(path) = self.file_done_path(ids.1) {
+                Self::patch_thumbnail_local(jm, &path);
+            }
+        }
+    }
+
+    fn message_json_cached(&mut self, m: &TlObject) -> Json {
+        let mut jm = message_to_td(m, self.me_id);
+        self.fill_cached_local_paths(&mut jm);
+        jm
     }
 
     fn secret_media_to_tl(fid: i64, access_hash: i64, media: &secret::SecretMedia) -> Option<TlObject> {
@@ -4825,6 +4924,35 @@ impl NativeAccount {
                         let path = self.file_path_for(id, &ext);
                         let dc_id = doc.get_i32("dc_id");
                         self.put_file_loc(id, FileLoc { location: loc, size: dsize, path, kind: 1, decrypt: None, dc_id });
+                        // 视频/动图的封面缩略图用负数文件编号单独登记：下载位置必须带
+                        // inputDocumentFileLocation 的真实 thumb_size，不能拿完整文档位置下载封面。
+                        if let Some(th) = best_doc_thumb(doc) {
+                            let thumb_fid = if id > 0 { -id } else { id };
+                            let mut thumb_size = th.size.max(1);
+                            let thumb_path = self.file_path_for(thumb_fid, ".jpg");
+                            if let Some(bytes) = th.inline.as_ref() {
+                                if !bytes.is_empty() {
+                                    if let Some(parent) = thumb_path.parent() { let _ = fs::create_dir_all(parent); }
+                                    if fs::write(&thumb_path, bytes).is_ok() {
+                                        thumb_size = bytes.len() as i64;
+                                    }
+                                }
+                            }
+                            let thumb_loc = obj("inputDocumentFileLocation", vec![
+                                ("id", long(id)),
+                                ("access_hash", long(doc.get_i64("access_hash"))),
+                                ("file_reference", bytes(doc.get_bytes("file_reference"))),
+                                ("thumb_size", string(th.typ.clone())),
+                            ]);
+                            self.put_file_loc(thumb_fid, FileLoc {
+                                location: thumb_loc,
+                                size: thumb_size,
+                                path: thumb_path,
+                                kind: 1,
+                                decrypt: None,
+                                dc_id,
+                            });
+                        }
                     }
                 }
             }
@@ -5056,8 +5184,15 @@ impl NativeAccount {
         // 同步全量下载
         if info.size > 0 && info.path.exists() {
             if let Ok(md) = fs::metadata(&info.path) {
-                if md.len() as i64 == info.size {
-                    return Ok(Self::file_state_json(fid, &info, true));
+                let cache_ok = if info.kind == 0 || fid < 0 {
+                    md.len() > 0
+                } else {
+                    md.len() as i64 == info.size
+                };
+                if cache_ok {
+                    let mut done = info.clone();
+                    done.size = md.len() as i64;
+                    return Ok(Self::file_state_json(fid, &done, true));
                 }
             }
         }
@@ -5075,15 +5210,21 @@ impl NativeAccount {
             }
             out
         };
+        if data.is_empty() {
+            return Err(RpcError::new(502, "下载内容为空，请稍后重试"));
+        }
         // 账号目录下的 files/ 可能尚未创建；全量同步下载必须自己补建父目录，
 // 否则头像等首次下载会在写入阶段 ENOENT，界面一直停留在字母占位头像。
         if let Some(parent) = info.path.parent() {
             fs::create_dir_all(parent).map_err(|e| RpcError::new(-1, format!("创建文件目录失败：{e}")))?;
         }
         fs::write(&info.path, &data).map_err(|e| RpcError::new(-1, format!("写入文件失败：{e}")))?;
+        let written = data.len() as i64;
         let mut done = info.clone();
-        if done.size <= 0 { done.size = data.len() as i64; }
-        if let Some(f) = self.files.get_mut(&fid) { if f.size <= 0 { f.size = data.len() as i64; } }
+        // 服务端返回的长度才是真实字节数（photoSizeProgressive 的 size 字段偶尔会有偏差），
+        // 这里以实际写入长度为准，后续缓存命中检查才能正确显示本地图片。
+        done.size = written;
+        if let Some(f) = self.files.get_mut(&fid) { f.size = written; }
         self.stream_downloads.retain(|t| t.fid != fid);
         Ok(Self::file_state_json(fid, &done, true))
     }
@@ -5586,7 +5727,7 @@ impl NativeAccount {
         for m in res.get_vec("messages").unwrap_or(&[]) {
             if let TlValue::Object(mo) = m {
                 if ctor_is(mo, "message") {
-                    result.push(message_to_td(mo, self.me_id));
+                    result.push(self.message_json_cached(mo));
                 }
             }
         }

@@ -470,7 +470,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           m.stickerError == null) {
         unawaited(widget.account.downloadSticker(m));
       }
-      if (m.isVideo && m.videoThumbFileId > 0 && m.videoThumbPath.isEmpty) {
+      if (m.isVideo && m.videoThumbFileId != 0 && m.videoThumbPath.isEmpty) {
         unawaited(widget.account.downloadVideoThumb(m));
       }
     }

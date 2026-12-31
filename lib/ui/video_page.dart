@@ -256,7 +256,7 @@ class _VideoCardState extends State<_VideoCard> {
 
   Future<void> _ensureThumb() async {
     final m = widget.message;
-    if (!mounted || m.videoThumbFileId <= 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
+    if (!mounted || m.videoThumbFileId == 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
     await widget.account.downloadVideoThumb(m);
     if (mounted) setState(() {});
   }

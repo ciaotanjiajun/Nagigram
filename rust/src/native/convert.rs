@@ -220,6 +220,66 @@ pub fn photo_td(photo: &TlObject) -> Json {
     ])
 }
 
+#[derive(Clone, Debug)]
+pub struct DocThumb {
+    pub typ: String,
+    pub width: i32,
+    pub height: i32,
+    pub size: i64,
+    pub inline: Option<Vec<u8>>,
+}
+
+/// 从文档的 thumbs 中挑一张最适合做封面/缩略图的尺寸。
+/// `photoStrippedSize` 只有极小的内联片段，不能作为 upload.getFile 的缩略图位置；
+/// `photoCachedSize` 自带字节，可以直接落盘；普通 `photoSize`/`photoSizeProgressive`
+/// 通过 inputDocumentFileLocation + thumb_size 下载。
+pub fn best_doc_thumb(doc: &TlObject) -> Option<DocThumb> {
+    let mut best: Option<DocThumb> = None;
+    let mut best_key: (i64, i32, i32) = (-1, -1, -1);
+    for t in doc.get_vec("thumbs").unwrap_or(&[]) {
+        let TlValue::Object(so) = t else { continue };
+        let typ = so.get_str("type");
+        if typ.is_empty() { continue; }
+        let (width, height, size, inline) = if ctor_is(so, "photoSizeProgressive") {
+            let last = so
+                .get_vec("sizes")
+                .and_then(|v| v.last())
+                .map(|v| match v { TlValue::Int(x) => *x as i64, _ => 0 })
+                .unwrap_or(0);
+            (so.get_i32("w"), so.get_i32("h"), last.max(0), None)
+        } else if ctor_is(so, "photoCachedSize") {
+            let bytes = so.get_bytes("bytes").to_vec();
+            (so.get_i32("w"), so.get_i32("h"), bytes.len() as i64, Some(bytes))
+        } else if ctor_is(so, "photoSize") {
+            (so.get_i32("w"), so.get_i32("h"), so.get_i32("size") as i64, None)
+        } else {
+            continue;
+        };
+        let area = width.max(0) as i64 * height.max(0) as i64;
+        let key = (area.max(size), width, height);
+        if area <= 0 && size <= 0 { continue; }
+        if best.is_none() || key > best_key {
+            best_key = key;
+            best = Some(DocThumb { typ, width, height, size, inline });
+        }
+    }
+    best
+}
+
+/// 构造 TDLib 形状的 thumbnail 对象，`thumb_fid` 必须与文件位置索引里登记的 id 一致。
+pub fn doc_thumbnail_td(doc: &TlObject, fid: i64) -> Json {
+    let Some(th) = best_doc_thumb(doc) else { return Json::Null };
+    let thumb_fid = if fid > 0 { -fid } else { fid };
+    let size = th.size.max(th.inline.as_ref().map(|v| v.len() as i64).unwrap_or(0)).max(1);
+    let f = file_json(thumb_fid, size, "", false, "image/jpeg");
+    Json::obj(vec![
+        ("@type", "thumbnail".into()),
+        ("width", th.width.into()),
+        ("height", th.height.into()),
+        ("file", f),
+    ])
+}
+
 fn entity_to_td(e: &TlObject) -> Option<Json> {
     let offset = e.get_i32("offset");
     let length = e.get_i32("length");
@@ -616,6 +676,7 @@ fn content_from_message(msg: &TlObject) -> Json {
                     let mime = doc.get_str("mime_type");
                     let file_name = doc_filename(doc);
                     let f = file_json(fid, size, "", false, &mime);
+                    let thumb = doc_thumbnail_td(doc, fid);
                     if let Some(audio) = doc_attr(doc, "documentAttributeAudio") {
                         let is_voice = audio.get_bool("voice");
                         if is_voice {
@@ -659,7 +720,7 @@ fn content_from_message(msg: &TlObject) -> Json {
                                     ("duration", duration.into()),
                                     ("length", video.get_i32("w").into()),
                                     ("minithumbnail", Json::Null),
-                                    ("thumbnail", Json::Null),
+                                    ("thumbnail", thumb.clone()),
                                     ("speech_recognition_result", Json::Null),
                                     ("video", f),
                                 ])),
@@ -679,7 +740,7 @@ fn content_from_message(msg: &TlObject) -> Json {
                                 ("has_stickers", false.into()),
                                 ("supports_streaming", video.get_bool("supports_streaming").into()),
                                 ("minithumbnail", Json::Null),
-                                ("thumbnail", Json::Null),
+                                ("thumbnail", thumb.clone()),
                                 ("video", f),
                             ])),
                             ("caption", formatted),
@@ -720,7 +781,7 @@ fn content_from_message(msg: &TlObject) -> Json {
                                 ("file_name", file_name.into()),
                                 ("mime_type", mime.into()),
                                 ("minithumbnail", Json::Null),
-                                ("thumbnail", Json::Null),
+                                ("thumbnail", thumb.clone()),
                                 ("animation", f),
                             ])),
                             ("caption", formatted),
@@ -928,6 +989,37 @@ pub fn user_to_td(u: &TlObject, me_id: i64) -> Json {
         ("type", Json::obj(vec![("@type", "userTypeRegular".into())])),
         ("language_code", u.get_str("lang_code").into()),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mtproto::schema::{bytes, int, long, obj, string, vec, TlValue};
+
+    #[test]
+    fn video_thumbnail_uses_negative_file_id_and_best_size() {
+        let doc = obj("document", vec![
+            ("id", long(12345)),
+            ("thumbs", vec(vec![
+                TlValue::Object(obj("photoSize", vec![
+                    ("type", string("s")), ("w", int(90)), ("h", int(90)), ("size", int(900)),
+                ])),
+                TlValue::Object(obj("photoSize", vec![
+                    ("type", string("m")), ("w", int(320)), ("h", int(180)), ("size", int(4200)),
+                ])),
+                TlValue::Object(obj("photoCachedSize", vec![
+                    ("type", string("x")), ("w", int(640)), ("h", int(360)), ("bytes", bytes(vec![1, 2, 3])),
+                ])),
+            ])),
+        ]);
+        let th = best_doc_thumb(&doc).expect("thumb");
+        assert_eq!(th.typ, "x");
+        assert_eq!(th.width, 640);
+        assert!(th.inline.is_some());
+        let j = doc_thumbnail_td(&doc, 12345);
+        assert_eq!(j.get("file").and_then(|f| f.get("id")).and_then(|v| v.as_i64()), Some(-12345));
+        assert_eq!(j.get("width").and_then(|v| v.as_i64()), Some(640));
+    }
 }
 
 pub fn empty_ok() -> Json {

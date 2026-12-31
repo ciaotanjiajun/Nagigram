@@ -593,7 +593,7 @@ class _SavedRowState extends State<_SavedRow> {
   }
 
   Future<void> _ensureThumb() async {
-    if (!mounted || m.videoThumbFileId <= 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
+    if (!mounted || m.videoThumbFileId == 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
     await acc.downloadVideoThumb(m);
     if (mounted) setState(() {});
   }
@@ -931,7 +931,7 @@ class _SavedRowState extends State<_SavedRow> {
   }
 
   Widget _videoCoverPlaceholder(ColorScheme scheme) {
-    final loading = m.videoThumbLoading || (m.videoThumbFileId > 0 && m.videoThumbPath.isEmpty);
+    final loading = m.videoThumbLoading || (m.videoThumbFileId != 0 && m.videoThumbPath.isEmpty);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: scheme.primary.withValues(alpha: 0.14),
@@ -1116,7 +1116,7 @@ class _MediaRowState extends State<_MediaRow> {
 
   Future<void> _ensureThumb() async {
     final m = widget.message;
-    if (!mounted || m.videoThumbFileId <= 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
+    if (!mounted || m.videoThumbFileId == 0 || m.videoThumbPath.isNotEmpty || m.videoThumbRequested) return;
     await widget.account.downloadVideoThumb(m);
     if (mounted) setState(() {});
   }

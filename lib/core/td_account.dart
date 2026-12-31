@@ -2857,6 +2857,7 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         m.photoPath = path;
+        _markMessageCacheDirty(m.chatId);
       } else {
         m.photoError = '图片下载未完成';
       }
@@ -3986,6 +3987,7 @@ class TdAccount extends ChangeNotifier {
       final done = local is Map && local['is_downloading_completed'] == true;
       if (done && path.isNotEmpty && File(path).existsSync()) {
         m.stickerPath = path;
+        _markMessageCacheDirty(m.chatId);
       } else {
         m.stickerError = '贴纸下载未完成';
       }
@@ -4001,7 +4003,7 @@ class TdAccount extends ChangeNotifier {
   Future<void> downloadVideoThumb(TgMessage m) async {
     if (demo ||
         !m.isVideo ||
-        m.videoThumbFileId <= 0 ||
+        m.videoThumbFileId == 0 ||
         m.videoThumbRequested ||
         m.videoThumbLoading)
       return;
@@ -4022,8 +4024,10 @@ class TdAccount extends ChangeNotifier {
       final local = res['local'];
       final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
       final done = local is Map && local['is_downloading_completed'] == true;
-      if (done && path.isNotEmpty && File(path).existsSync())
+      if (done && path.isNotEmpty && File(path).existsSync()) {
         m.videoThumbPath = path;
+        _markMessageCacheDirty(m.chatId);
+      }
     } catch (_) {
       // 缩略图加载失败保持占位，不打扰用户
     } finally {
