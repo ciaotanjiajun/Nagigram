@@ -29,10 +29,13 @@ mkdir -p "$BUNDLE/data/flutter_assets/assets"
 cp -f assets/app_icon.png "$BUNDLE/data/flutter_assets/assets/app_icon.png"
 # 2) 原生库：仅自研 Rust MTProto 核心，不再打包 TDLib
 mkdir -p "$BUNDLE/lib"
-if [ -f rust/target/x86_64-unknown-linux-gnu/release/libtelegram_core.so ]; then
+if [ -f rust/target/release/libtelegram_core.so ]; then
+  cp -f rust/target/release/libtelegram_core.so "$BUNDLE/lib/libtelegram_core.so"
+elif [ -f rust/target/x86_64-unknown-linux-gnu/release/libtelegram_core.so ]; then
   cp -f rust/target/x86_64-unknown-linux-gnu/release/libtelegram_core.so "$BUNDLE/lib/libtelegram_core.so"
 fi
-rm -f "$BUNDLE/lib/libtdjson.so"
+# 纯 Rust 通话媒体引擎不再携带 ntgcalls 与 TDLib 动态库
+rm -f "$BUNDLE/lib/libntgcalls.so" "$BUNDLE/lib/libtdjson.so"
 if [ -f "$BUNDLE/lib/libtelegram_core.so" ]; then :; else
   echo "缺少原生库：请先把 libtelegram_core.so 放到 $BUNDLE/lib/" >&2; exit 1
 fi
@@ -82,7 +85,7 @@ Depends: libc6 (>= 2.35), libstdc++6, libgtk-3-0, libglu1-mesa | libglu1, xdg-ut
 Maintainer: Rinagi <106035468+ciaotanjiajun@users.noreply.github.com>
 Homepage: https://github.com/ciaotanjiajun/Nagigram
 Description: Nagigram - 第三方 Telegram 客户端
- Rust 核心（telegram_core + TDLib 1.8.72）+ Flutter UI。
+ Rust 核心 telegram_core · 纯 Rust WebRTC 通话媒体引擎 + Flutter 界面。
  支持扫码登录、多账号、频道、消息、翻译、广告过滤、隐私检测与免代理直连。
  非官方客户端，与 Telegram 官方无关联。
 CONTROL

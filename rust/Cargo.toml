@@ -10,6 +10,14 @@ crate-type = ["cdylib"]
 [dependencies]
 # 纯 Rust GZIP/DEFLATE 解压，用于 Telegram gzip_packed 响应
 miniz_oxide = "0.8"
+webrtc = "=0.22.0-alpha.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+async-trait = "0.1"
+bytes = "1"
+rusty-opus = "1.2.4"
+vp8-encoder = "0.1.3"
+vp8-decoder = "0.1.3"
+cpal = "0.18.2"
 
 # 构建走 x86_64-pc-windows-gnu + rust-lld + link-self-contained
 
@@ -18,3 +26,9 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = "symbols"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nokhwa = { version = "0.10", default-features = false, features = ["input-v4l"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"] }

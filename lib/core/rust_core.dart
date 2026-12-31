@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 /// Rust 核心 telegram_core.dll 的 FFI 绑定。
 /// 所有跨边界字符串统一 UTF-8 + NUL 结尾，内存由 Rust 侧的 tg_alloc / tg_free_* 管理。
@@ -29,6 +30,10 @@ class RustCore {
     _log = _lib.lookupFunction<Void Function(Pointer<Uint8>), void Function(Pointer<Uint8>)>('tg_log');
     _setWindowTitle = _lib.lookupFunction<Int32 Function(Pointer<Uint8>), int Function(Pointer<Uint8>)>('tg_set_window_title');
     _setLibDir = _lib.lookupFunction<Int32 Function(Pointer<Uint8>), int Function(Pointer<Uint8>)>('tg_set_lib_dir');
+    _pushVideoFrame = _lib.lookupFunction<
+      Int32 Function(Int64, Int64, Int32, Int32, Pointer<Uint8>, IntPtr),
+      int Function(int, int, int, int, Pointer<Uint8>, int)
+    >('tg_call_push_video_frame');
   }
 
   final DynamicLibrary _lib;
@@ -56,6 +61,7 @@ class RustCore {
   late final void Function(Pointer<Uint8>) _log;
   late final int Function(Pointer<Uint8>) _setWindowTitle;
   late final int Function(Pointer<Uint8>) _setLibDir;
+  late final int Function(int, int, int, int, Pointer<Uint8>, int) _pushVideoFrame;
 
   Timer? _pollTimer;
   void Function(int handle, Map<String, dynamic> data)? _onEvent;
@@ -231,5 +237,20 @@ class RustCore {
     final s = _readString(p);
     _freeString(p);
     return s;
+  }
+
+  /// 把系统摄像头桥接的一帧 RGBA 画面送入 Rust 通话引擎。
+  bool callPushVideoFrame(int handle, int userId, int width, int height, Uint8List rgba) {
+    if (handle == 0 || userId == 0 || width <= 0 || height <= 0 || rgba.isEmpty) {
+      return false;
+    }
+    final ptr = _alloc(rgba.length);
+    if (ptr.address == 0) return false;
+    try {
+      ptr.asTypedList(rgba.length).setAll(0, rgba);
+      return _pushVideoFrame(handle, userId, width, height, ptr, rgba.length) == 0;
+    } finally {
+      _freeBuf(ptr, rgba.length);
+    }
   }
 }

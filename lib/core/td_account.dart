@@ -124,45 +124,41 @@ bool isValidContactPhone(String raw) {
 /// 单个 Telegram 账号的 TDLib 状态机（一个 handle = 一个 TDLib client）。
 class TdAccount extends ChangeNotifier {
   TdAccount(this._core, {this.cacheDir = ''}) {
-    _bindAndroidCallEvents();
+    _bindCameraFrames();
   }
 
-  static const MethodChannel _callsChannel = MethodChannel('nagigram/calls');
-  bool _androidCallEventsBound = false;
+  static const MethodChannel _cameraChannel = MethodChannel('nagigram/camera');
+  bool _cameraBound = false;
+  int _cameraCallUserId = 0;
 
-  /// Android 通话媒体引擎的事件从原生 Kotlin 桥直接进入账号层事件流；
-  /// 桌面端同事件由 Rust 动态加载 ntgcalls 后经核心事件通道推送。
-  void _bindAndroidCallEvents() {
-    if (!Platform.isAndroid || _androidCallEventsBound) return;
-    _androidCallEventsBound = true;
-    _callsChannel.setMethodCallHandler((call) async {
-      if (call.method != 'callEngineEvent') return null;
-      final rawMap = call.arguments as Map?;
-      if (rawMap == null) return null;
-      final d = rawMap.map((k, v) => MapEntry(k.toString(), v));
-      final event = (d['event'] ?? '').toString();
-      final userId = _int(d['user_id']);
-      final dataHex = (d['data_hex'] ?? '').toString();
-      final rawPixels = d['pixels'];
-      final pixels = rawPixels is Uint8List
-          ? rawPixels
-          : (rawPixels is List ? Uint8List.fromList(rawPixels.cast<int>()) : null);
-      if (userId != 0 && event.isNotEmpty && !_callEngineController.isClosed) {
-        _callEngineController.add(
-          TgCallEngineEvent(
-            event: event,
-            userId: userId,
-            data: dataHex.isEmpty ? const <int>[] : _hexBytes(dataHex),
-            state: _int(d['state']),
-            kind: _int(d['kind']),
-            width: _int(d['width']),
-            height: _int(d['height']),
-            pixels: pixels,
-          ),
-        );
+  /// Android 系统 Camera2 桥接通过此通道推送 RGBA 画面，再经 FFI 进入 Rust VP8 编码。
+  void _bindCameraFrames() {
+    if (_cameraBound) return;
+    _cameraBound = true;
+    _cameraChannel.setMethodCallHandler((call) async {
+      if (call.method != 'videoFrame') return null;
+      final raw = call.arguments as Map?;
+      if (raw == null) return null;
+      final w = _int(raw['width']);
+      final h = _int(raw['height']);
+      final rawBytes = raw['bytes'];
+      final Uint8List? bytes = rawBytes is Uint8List
+          ? rawBytes
+          : (rawBytes is List ? Uint8List.fromList(rawBytes.cast<int>()) : null);
+      final userId = _cameraCallUserId;
+      if (handle > 0 && userId != 0 && bytes != null && w > 0 && h > 0) {
+        _core.callPushVideoFrame(handle, userId, w, h, bytes);
       }
       return null;
     });
+  }
+
+  Future<void> _stopCameraBridge() async {
+    _cameraCallUserId = 0;
+    if (!Platform.isAndroid) return;
+    try {
+      await _cameraChannel.invokeMethod('stopCamera');
+    } catch (_) {}
   }
 
   final RustCore _core;
@@ -7271,37 +7267,6 @@ class TdAccount extends ChangeNotifier {
       lastError = '演示模式不支持通话媒体引擎';
       return null;
     }
-    if (Platform.isAndroid && method != 'callEngineGetDhConfig') {
-      try {
-        final raw = await _callsChannel.invokeMethod<Object?>(
-          'engine',
-          <String, dynamic>{'op': method, ...args},
-        );
-        if (raw is Map) {
-          final map = raw.map((k, v) => MapEntry(k.toString(), v));
-          final err = map['error']?.toString() ?? '';
-          if (err.isNotEmpty) {
-            lastError = err;
-            return null;
-          }
-          return map;
-        }
-        if (raw == null) return <String, dynamic>{};
-        lastError = '通话引擎返回异常';
-        return null;
-      } on MissingPluginException {
-        lastError = '当前设备不支持通话';
-        return null;
-      } on PlatformException catch (e) {
-        lastError = (e.message ?? '').trim().isEmpty
-            ? '通话引擎调用失败'
-            : e.message!.trim();
-        return null;
-      } catch (e) {
-        lastError = e.toString().replaceFirst('Exception: ', '');
-        return null;
-      }
-    }
     try {
       final raw = await invokeChecked(method, args, timeout);
       return Map<String, dynamic>.from(raw);
@@ -7364,7 +7329,29 @@ class TdAccount extends ChangeNotifier {
       'user_id': userId,
       'video': video,
     });
-    return r != null;
+    if (r == null) return false;
+    if (Platform.isAndroid) {
+      if (video) {
+        try {
+          final ok = await _cameraChannel.invokeMethod<bool>('startCamera');
+          if (ok != true) {
+            final keep = lastError ?? '';
+            await callEngineStop(userId);
+            lastError = keep.isEmpty ? '打开摄像头失败' : keep;
+            return false;
+          }
+          _cameraCallUserId = userId;
+        } on MissingPluginException {
+          // 没有系统摄像头桥接时仅使用音频。
+        } catch (e) {
+          lastError = '打开摄像头失败：$e';
+          return false;
+        }
+      } else {
+        await _stopCameraBridge();
+      }
+    }
+    return true;
   }
 
   Future<bool> callEngineConnect(
@@ -7418,6 +7405,7 @@ class TdAccount extends ChangeNotifier {
   }
 
   Future<void> callEngineStop(int userId) async {
+    await _stopCameraBridge();
     await _callEngineRequest('callEngineStop', {
       'user_id': userId,
     }, timeout: const Duration(seconds: 10));

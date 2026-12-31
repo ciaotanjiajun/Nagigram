@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'call_models.dart';
 import 'td_account.dart';
 
-/// 一对一通话控制器：把 Rust 协议层、ntgcalls 媒体引擎与界面状态串起来。
+/// 一对一通话控制器：把 Rust 协议层、纯 Rust WebRTC 媒体引擎与界面状态串起来。
 class CallManager extends ChangeNotifier {
   CallManager(this.account) {
     _callSub = account.callUpdates.listen(_onCallUpdate);

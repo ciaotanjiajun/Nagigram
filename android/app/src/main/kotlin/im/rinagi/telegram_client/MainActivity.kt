@@ -55,19 +55,16 @@ class MainActivity : FlutterActivity() {
         // 给 Dart 侧提供 Android 数据目录、nativeLibraryDir、外部链接打开与 APK 安装能力
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/platform")
         platformChannel = channel
-        val callChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/calls")
-        NagigramCalls.listener = { event ->
-            callChannel.invokeMethod("callEngineEvent", event)
-        }
-        callChannel.setMethodCallHandler { call, result ->
-            if (call.method == "engine") {
-                val args = (call.arguments as? Map<*, *>)?.entries?.associate {
-                    it.key.toString() to it.value
-                } ?: emptyMap()
-                val op = (args["op"] as? String).orEmpty()
-                result.success(NagigramCalls.handle(op, args - "op"))
-            } else {
-                result.notImplemented()
+        val cameraChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/camera")
+        NagigramCamera.attach(cameraChannel)
+        cameraChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startCamera" -> result.success(NagigramCamera.start(this))
+                "stopCamera" -> {
+                    NagigramCamera.stop()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
             }
         }
         channel.setMethodCallHandler { call, result ->

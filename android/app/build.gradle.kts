@@ -31,7 +31,8 @@ android {
 
     defaultConfig {
         applicationId = "im.rinagi.telegram_client"
-        minSdk = flutter.minSdkVersion
+        // cpal AAudio 与 WebRTC NDK 需要 Android 8.0（API 26）。
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -71,9 +72,6 @@ flutter {
 dependencies {
     // 本地轻量二维码解码核心，仅用于设备管理里的「扫码关联桌面设备」
     implementation(files("libs/zxing-core-3.5.3.jar"))
-    // 通话媒体引擎 ntgcalls 的 Java 接口与 WebRTC Java 类（原生库在 jniLibs/arm64-v8a）
-    implementation(files("libs/ntgcalls-classes.jar"))
-    implementation(files("libs/webrtc.jar"))
     // FCM：不依赖 google-services 插件，google-services.json 由 configure_fcm.ps1 放入 assets 后运行时解析。
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")

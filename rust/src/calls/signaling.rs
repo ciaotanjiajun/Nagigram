@@ -14,6 +14,7 @@ pub const TYPE_NEGOTIATE_CHANNELS: &str = "NegotiateChannels";
 pub const AUDIO_PAYLOAD_TYPE: i32 = 111;
 pub const VIDEO_PAYLOAD_TYPE: i32 = 100;
 
+#[derive(Clone)]
 pub struct Fingerprint {
     pub hash: String,
     pub fingerprint: String,

@@ -154,7 +154,7 @@ struct CallSession {
     peer_g_a_or_b: Vec<u8>,
     dh: Option<CallDhState>,
     cipher: Option<SignalingCipher>,
-    /// 为 true 时 DH 交换与信令加解密由外部媒体引擎（ntgcalls）负责，
+    /// 为 true 时 DH 交换与信令加解密由 Rust 通话媒体引擎负责，
     /// Rust 只透传原始信令与电话 RPC。
     external: bool,
     key_fingerprint: i64,
