@@ -1991,6 +1991,106 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openAttachmentMenu() async {
+    if (_sending || _sendingMedia) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final scheme = Theme.of(sheetContext).colorScheme;
+        const items = <(String, IconData, String)>[
+          ('photo', Icons.image_outlined, '图片'),
+          ('video', Icons.videocam_outlined, '视频'),
+          ('voice', Icons.mic_none_rounded, '语音'),
+          ('file', Icons.attach_file_rounded, '文件'),
+          ('contact', Icons.contact_page_outlined, '联系人'),
+          ('poll', Icons.poll_outlined, '投票'),
+          ('sticker', Icons.emoji_emotions_outlined, '贴纸'),
+          ('gif', Icons.gif_box_outlined, 'GIF'),
+          ('scheduled', Icons.upcoming_outlined, '定时消息'),
+        ];
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 6, bottom: 10),
+                  child: Text(
+                    '发送',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+                GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: 3,
+                  childAspectRatio: 1.35,
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  children: [
+                    for (final item in items)
+                      Material(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(16),
+                        child: InkWell(
+                          key: ValueKey('chat-attach-${item.$1}'),
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: TouchFeedback.onTap(
+                            () => Navigator.of(sheetContext).pop(item.$1),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(item.$2, size: 24, color: scheme.primary),
+                              const SizedBox(height: 6),
+                              Text(
+                                item.$3,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (action == null || !mounted) return;
+    _handleAttachmentAction(action);
+  }
+
+  void _handleAttachmentAction(String action) {
+    if (action == 'contact') {
+      unawaited(_pickAndSendContact());
+    } else if (action == 'voice') {
+      unawaited(_pickAndSendVoice());
+    } else if (action == 'poll') {
+      unawaited(_createPoll());
+    } else if (action == 'sticker') {
+      unawaited(_pickAndSendSticker());
+    } else if (action == 'gif') {
+      unawaited(_pickAndSendGif());
+    } else if (action == 'scheduled') {
+      unawaited(_showScheduledMessages());
+    } else {
+      unawaited(_pickAndSendMedia(localMediaKindFromAction(action)));
+    }
+  }
+
   Future<void> _pickAndSendSticker() async {
     if (_sending || _sendingMedia) return;
     _inputFocus.unfocus();
@@ -2812,34 +2912,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     if (_editTarget == null)
-                      PopupMenuButton<String>(
+                      IconButton(
                         key: const ValueKey('chat-attach-button'),
-                        popUpAnimationStyle: AnimationStyle.noAnimation,
-                        tooltip: '发送图片 · 视频 · 语音 · 音频 · 文件 · 联系人 · 投票 · 贴纸 · GIF · 定时',
-                        enabled: !_sending && !_sendingMedia,
-                        onSelected: (action) {
-                          if (action == 'contact') {
-                            unawaited(_pickAndSendContact());
-                          } else if (action == 'voice') {
-                            unawaited(_pickAndSendVoice());
-                          } else if (action == 'poll') {
-                            unawaited(_createPoll());
-                          } else if (action == 'sticker') {
-                            unawaited(_pickAndSendSticker());
-                          } else if (action == 'gif') {
-                            unawaited(_pickAndSendGif());
-                          } else if (action == 'schedule') {
-                            unawaited(_scheduleCurrentDraft());
-                          } else if (action == 'scheduled') {
-                            unawaited(_showScheduledMessages());
-                          } else {
-                            unawaited(
-                              _pickAndSendMedia(
-                                localMediaKindFromAction(action),
-                              ),
-                            );
-                          }
-                        },
+                        tooltip: '发送图片 · 视频 · 文件等',
+                        onPressed: (_sending || _sendingMedia)
+                            ? null
+                            : _openAttachmentMenu,
                         icon: _sendingMedia
                             ? const SizedBox(
                                 width: 20,
@@ -2848,119 +2926,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                   strokeWidth: 2,
                                 ),
                               )
-                            : const Icon(Icons.attach_file_rounded, size: 22),
-                        itemBuilder: (_) => const [
-                          PopupMenuItem<String>(
-                            value: 'photo',
-                            child: Row(
-                              children: [
-                                Icon(Icons.image_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送图片'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'video',
-                            child: Row(
-                              children: [
-                                Icon(Icons.videocam_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送视频'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'voice',
-                            child: Row(
-                              children: [
-                                Icon(Icons.mic_none_rounded, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送语音'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'audio',
-                            child: Row(
-                              children: [
-                                Icon(Icons.library_music_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送音频'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'file',
-                            child: Row(
-                              children: [
-                                Icon(Icons.attach_file_rounded, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送文件'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'contact',
-                            child: Row(
-                              children: [
-                                Icon(Icons.contact_page_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送联系人'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'poll',
-                            child: Row(
-                              children: [
-                                Icon(Icons.poll_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('创建投票'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'sticker',
-                            child: Row(
-                              children: [
-                                Icon(Icons.emoji_emotions_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送贴纸'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'gif',
-                            child: Row(
-                              children: [
-                                Icon(Icons.gif_box_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('发送 GIF'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'schedule',
-                            child: Row(
-                              children: [
-                                Icon(Icons.schedule_send_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('定时发送'),
-                              ],
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'scheduled',
-                            child: Row(
-                              children: [
-                                Icon(Icons.upcoming_outlined, size: 20),
-                                SizedBox(width: 10),
-                                Text('定时消息'),
-                              ],
-                            ),
-                          ),
-                        ],
+                            : const Icon(Icons.add_rounded, size: 24),
                       ),
                     Expanded(
                       child: TextField(
@@ -2992,9 +2958,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                     Tooltip(
                       message: widget.state.translateBeforeSend
                           ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
-                          : (_editTarget != null ? '保存' : '发送'),
+                          : (_editTarget != null ? '保存' : '发送 · 长按定时发送'),
                       child: FilledButton(
                         onPressed: (_sending || _sendingMedia) ? null : _send,
+                        onLongPress: (_sending || _sendingMedia || _editTarget != null)
+                            ? null
+                            : () => unawaited(_scheduleCurrentDraft()),
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(52, 48),
                           padding: const EdgeInsets.symmetric(horizontal: 16),

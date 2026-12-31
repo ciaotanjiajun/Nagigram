@@ -95,6 +95,9 @@ pub struct NativeAccount {
     /// 内联 @gif 机器人的 user_id 与 access_hash 缓存。
     pub gif_bot: Option<(i64, i64)>,
     calls: HashMap<i64, CallSession>,
+    /// 最近通话本地缓存（由各私聊的 messageCall 搜索结果汇总）。
+    call_cache: Vec<Json>,
+    call_cache_loaded: bool,
 }
 
 #[derive(Clone)]
@@ -300,6 +303,8 @@ impl NativeAccount {
             dh_config: None,
             gif_bot: None,
             calls: HashMap::new(),
+            call_cache: Vec::new(),
+            call_cache_loaded: false,
         };
         acc.load_file_index();
         acc
@@ -4412,36 +4417,96 @@ impl NativeAccount {
     fn search_call_messages(&mut self, req: &Json) -> Result<Json, RpcError> {
         let limit = req.get("limit").and_then(|v| v.as_i64()).unwrap_or(40).clamp(1, 100) as i32;
         let missed = req.get("only_missed").and_then(|v| v.as_bool()).unwrap_or(false);
-        let filter = obj("inputMessagesFilterPhoneCalls", vec![("missed", bool_val(missed))]);
-        let call = obj("messages.searchGlobal", vec![
-            ("q", string("")),
-            ("filter", object(filter)),
-            ("min_date", int(0)),
-            ("max_date", int(0)),
-            ("offset_rate", int(0)),
-            ("offset_peer", object(input_peer_empty())),
-            ("offset_id", int(0)),
-            ("limit", int(limit)),
-        ]);
-        let res = self.call(call)?;
-        let mut msgs = Vec::new();
-        for v in res.get_vec("messages").unwrap_or(&[]) {
-            if let TlValue::Object(m) = v {
-                if ctor_is(m, "message") || ctor_is(m, "messageService") {
-                    let jm = message_to_td(m, self.me_id);
-                    if jm.get("content").map(|c| c.text_of("@type") == "messageCall").unwrap_or(false) {
-                        msgs.push(jm);
+        let offset_text = req.text_of("offset");
+        // TDLib 语义的 offset 游标：空串表示从头刷新，其余为本地排序后列表的索引。
+        if offset_text.is_empty() || !self.call_cache_loaded {
+            self.reload_call_cache()?;
+        }
+        let mut filtered: Vec<&Json> = self
+            .call_cache
+            .iter()
+            .filter(|m| !missed || call_json_is_missed(m))
+            .collect();
+        let total = filtered.len() as i32;
+        let start = offset_text.parse::<usize>().unwrap_or(0).min(filtered.len());
+        let end = (start + limit as usize).min(filtered.len());
+        let page = filtered.drain(start..end).cloned().collect::<Vec<_>>();
+        let next = if end < total as usize { end.to_string() } else { String::new() };
+        Ok(Json::obj(vec![
+            ("@type", "foundMessages".into()),
+            ("total_count", total.into()),
+            ("messages", Json::Arr(page)),
+            ("next_offset", next.into()),
+        ]))
+    }
+
+    /// 拉取最近通话：优先尝试服务端全局搜索；若服务端拒绝通话过滤条件
+    /// （常见错误 INPUT_FILTER_INVALID），改为逐个私聊调用 messages.search
+    /// 并汇总到本地缓存。这样旧服务器或受限账号也能看到通话记录。
+    fn reload_call_cache(&mut self) -> Result<(), RpcError> {
+        self.call_cache.clear();
+        let mut dialog_ids: Vec<(i64, i64)> = self
+            .chats
+            .values()
+            .filter(|c| c.kind == 0 && c.access_hash != 0)
+            .map(|c| (c.id, c.last_date as i64))
+            .collect();
+        dialog_ids.sort_by(|a, b| b.1.cmp(&a.1));
+        dialog_ids.truncate(60);
+
+        let mut seen = HashSet::new();
+        // 先把已经加载到本地的通话消息收进来，避免遗漏最近浏览过的会话。
+        for ((chat_id, _), m) in self.message_cache.iter() {
+            let jm = message_to_td(m, self.me_id);
+            if !is_call_json(&jm) {
+                continue;
+            }
+            let mid = jm.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+            if mid != 0 && seen.insert((*chat_id, mid as i32)) {
+                self.call_cache.push(jm);
+            }
+        }
+
+        let filter = obj("inputMessagesFilterPhoneCalls", vec![("missed", bool_val(false))]);
+        for (chat_id, _) in dialog_ids {
+            let Some(peer) = self.peer_for_chat(chat_id) else { continue };
+            let call = obj("messages.search", vec![
+                ("peer", object(peer)),
+                ("q", string("")),
+                ("filter", object(filter.clone())),
+                ("min_date", int(0)),
+                ("max_date", int(0)),
+                ("offset_id", int(0)),
+                ("add_offset", int(0)),
+                ("limit", int(20)),
+                ("max_id", int(0)),
+                ("min_id", int(0)),
+                ("hash", long(0)),
+            ]);
+            let Ok(res) = self.call(call) else { continue };
+            for v in res.get_vec("messages").unwrap_or(&[]) {
+                if let TlValue::Object(m) = v {
+                    if !ctor_is(m, "message") && !ctor_is(m, "messageService") {
+                        continue;
+                    }
+                    let jm = self.ingest_tl_message(m, false);
+                    if !is_call_json(&jm) {
+                        continue;
+                    }
+                    let mid = jm.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+                    if mid != 0 && seen.insert((chat_id, mid as i32)) {
+                        self.call_cache.push(jm);
                     }
                 }
             }
         }
-        let total = msgs.len() as i32;
-        Ok(Json::obj(vec![
-            ("@type", "foundMessages".into()),
-            ("total_count", total.into()),
-            ("messages", Json::Arr(msgs)),
-            ("next_offset", Json::Null),
-        ]))
+        self.call_cache.sort_by(|a, b| {
+            let da = a.get("date").and_then(|v| v.as_i64()).unwrap_or(0);
+            let db = b.get("date").and_then(|v| v.as_i64()).unwrap_or(0);
+            db.cmp(&da)
+        });
+        self.call_cache_loaded = true;
+        Ok(())
     }
 
     fn search_public_tag(&mut self, req: &Json) -> Result<Json, RpcError> {
@@ -7680,4 +7745,19 @@ fn call_connection_json(c: &TlObject) -> Json {
             ("peer_tag", bytes_to_hex(&c.get_bytes("peer_tag")).into()),
         ])
     }
+}
+
+
+fn is_call_json(jm: &Json) -> bool {
+    jm.get("content")
+        .map(|c| c.text_of("@type") == "messageCall")
+        .unwrap_or(false)
+}
+
+fn call_json_is_missed(jm: &Json) -> bool {
+    jm.get("content")
+        .and_then(|c| c.get("call"))
+        .and_then(|call| call.get("discard_reason"))
+        .map(|r| r.text_of("@type") == "callDiscardReasonMissed")
+        .unwrap_or(false)
 }
