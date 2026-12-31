@@ -63,4 +63,11 @@ void main() {
     final call = TgCall.fromRaw({'id': 1, 'state': 'discarded'});
     expect(call.isEnded, isTrue);
   });
+
+  test('TgCallSignaling 携带外部媒体引擎原始信令字节', () {
+    final sig = TgCallSignaling(callId: 7, payload: '', data: [1, 2, 255]);
+    expect(sig.callId, 7);
+    expect(sig.payload, isEmpty);
+    expect(sig.data, [1, 2, 255]);
+  });
 }

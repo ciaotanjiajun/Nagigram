@@ -94,9 +94,17 @@ class TgCall {
 }
 
 class TgCallSignaling {
-  TgCallSignaling({required this.callId, required this.payload});
+  TgCallSignaling({
+    required this.callId,
+    required this.payload,
+    this.data = const <int>[],
+  });
+
   final int callId;
   final String payload;
+
+  /// 外部媒体引擎模式下的原始信令字节，已由引擎完成加密与解密。
+  final List<int> data;
 }
 
 int _toInt(Object? v) {

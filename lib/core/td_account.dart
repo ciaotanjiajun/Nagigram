@@ -787,10 +787,12 @@ class TdAccount extends ChangeNotifier {
       case 'updateCallSignaling':
         final _callId = _int(d['call_id']);
         final _payload = (d['payload'] ?? '').toString();
-        if (_callId != 0 && _payload.isNotEmpty) {
+        final _dataHex = (d['data_hex'] ?? '').toString();
+        final _data = _dataHex.isEmpty ? const <int>[] : _hexBytes(_dataHex);
+        if (_callId != 0 && (_payload.isNotEmpty || _data.isNotEmpty)) {
           if (!_callSignalingController.isClosed) {
             _callSignalingController.add(
-              TgCallSignaling(callId: _callId, payload: _payload),
+              TgCallSignaling(callId: _callId, payload: _payload, data: _data),
             );
           }
         }
@@ -6999,7 +7001,11 @@ class TdAccount extends ChangeNotifier {
     return null;
   }
 
-  Future<TgCall?> startCall(int userId, {bool video = false}) async {
+  Future<TgCall?> startCall(
+    int userId, {
+    bool video = false,
+    String? gAHashHex,
+  }) async {
     if (demo) {
       lastError = '演示模式不支持通话';
       return null;
@@ -7008,6 +7014,7 @@ class TdAccount extends ChangeNotifier {
       final raw = await invokeChecked('startCall', {
         'user_id': userId,
         'video': video,
+        if (gAHashHex != null && gAHashHex.isNotEmpty) 'g_a_hash': gAHashHex,
       }, const Duration(seconds: 35));
       final call = _callFromResponse(raw);
       if (call != null) {
@@ -7021,11 +7028,12 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  Future<TgCall?> acceptCall(int callId) async {
+  Future<TgCall?> acceptCall(int callId, {String? gBHex}) async {
     if (demo) return null;
     try {
       final raw = await invokeChecked('acceptCall', {
         'call_id': callId,
+        if (gBHex != null && gBHex.isNotEmpty) 'g_b': gBHex,
       }, const Duration(seconds: 35));
       final call = _callFromResponse(raw);
       if (call != null) {
@@ -7039,12 +7047,20 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  Future<TgCall?> confirmCall(int callId, String gBHex) async {
+  Future<TgCall?> confirmCall(
+    int callId,
+    String gBHex, {
+    int? keyFingerprint,
+  }) async {
     if (demo) return null;
     try {
       final raw = await invokeChecked('confirmCall', {
         'call_id': callId,
-        'g_b': gBHex,
+        if (keyFingerprint != null) ...{
+          'g_a': gBHex,
+          'key_fingerprint': keyFingerprint,
+        } else
+          'g_b': gBHex,
       }, const Duration(seconds: 35));
       final call = _callFromResponse(raw);
       if (call != null) {
@@ -7100,6 +7116,25 @@ class TdAccount extends ChangeNotifier {
       await invokeChecked('sendCallSignaling', {
         'call_id': callId,
         'payload': payload,
+      }, const Duration(seconds: 25));
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 发送由外部通话媒体引擎加密好的原始信令数据。
+  Future<bool> sendCallRawSignaling(int callId, List<int> data) async {
+    if (demo || data.isEmpty) return false;
+    try {
+      final hex = StringBuffer();
+      for (final b in data) {
+        hex.write((b & 0xff).toRadixString(16).padLeft(2, '0'));
+      }
+      await invokeChecked('sendCallRawSignaling', {
+        'call_id': callId,
+        'data_hex': hex.toString(),
       }, const Duration(seconds: 25));
       return true;
     } catch (e) {
@@ -7597,4 +7632,13 @@ class TdAccount extends ChangeNotifier {
     }
     notifyListeners();
   }
+}
+
+List<int> _hexBytes(String hex) {
+  final clean = hex.replaceAll(RegExp(r'[^0-9a-fA-F]'), '');
+  final out = <int>[];
+  for (var i = 0; i + 1 < clean.length; i += 2) {
+    out.add(int.parse(clean.substring(i, i + 2), radix: 16));
+  }
+  return out;
 }

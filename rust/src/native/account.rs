@@ -150,6 +150,9 @@ struct CallSession {
     peer_g_a_hash: Vec<u8>,
     dh: Option<CallDhState>,
     cipher: Option<SignalingCipher>,
+    /// 为 true 时 DH 交换与信令加解密由外部媒体引擎（ntgcalls）负责，
+    /// Rust 只透传原始信令与电话 RPC。
+    external: bool,
     key_fingerprint: i64,
     started: i32,
     connections: Vec<Json>,
@@ -1091,6 +1094,7 @@ impl NativeAccount {
             "confirmCall" => self.confirm_call(req),
             "discardCall" => self.discard_call(req),
             "sendCallSignaling" => self.send_call_signaling(req),
+            "sendCallRawSignaling" => self.send_call_raw_signaling(req),
             "getCallState" => self.get_call_state(req),
             "searchGifs" => self.search_gifs(req),
             "sendGif" => self.send_gif(req),
@@ -6893,6 +6897,7 @@ impl NativeAccount {
                     peer_g_a_hash: g_a_hash,
                     dh: None,
                     cipher: None,
+                    external: true,
                     key_fingerprint: 0,
                     started: date,
                     connections: Vec::new(),
@@ -6902,6 +6907,7 @@ impl NativeAccount {
                 session.video = video;
                 session.state = "requested".into();
                 session.peer_g_a_hash = pc.get_bytes("g_a_hash");
+                session.external = true;
                 self.emit_call_update(id);
                 let _ = self.call(obj("phone.receivedCall", vec![
                     ("peer", object(Self::call_peer(id, access_hash))),
@@ -6915,6 +6921,11 @@ impl NativeAccount {
                     s.started = pc.get_i32("date");
                     (s.access_hash, s.user_id, s.video)
                 };
+                // 外部媒体引擎模式：主叫拿到 g_b 后自行 exchangeKeys 并 confirmCall。
+                if self.calls.get(&id).map(|s| s.external).unwrap_or(false) {
+                    self.emit_call_update(id);
+                    return;
+                }
                 if let Some(access_hash) = Some(access_hash) {
                     let mut computed: Option<(Vec<u8>, i64)> = None;
                     let mut restore_dh = None;
@@ -6964,7 +6975,7 @@ impl NativeAccount {
                 let start_date = pc.get_i32("start_date");
                 let mut need_compute = false;
                 if let Some(s) = self.calls.get_mut(&id) {
-                    if s.cipher.is_none() && matches!(s.dh, Some(CallDhState::Callee(_))) {
+                    if !s.external && s.cipher.is_none() && matches!(s.dh, Some(CallDhState::Callee(_))) {
                         need_compute = true;
                     }
                 }
@@ -7019,6 +7030,16 @@ impl NativeAccount {
     }
 
     fn handle_call_signaling(&mut self, id: i64, data: &[u8]) {
+        if self.calls.get(&id).map(|s| s.external).unwrap_or(false) {
+            let data_hex = bytes_to_hex(data);
+            emit(self.handle, Json::obj(vec![
+                ("@type", "updateCallSignaling".into()),
+                ("call_id", id.into()),
+                ("payload", String::new().into()),
+                ("data_hex", data_hex.into()),
+            ]));
+            return;
+        }
         let mut payloads = Vec::new();
         let mut ack_packet = None;
         if let Some(s) = self.calls.get_mut(&id) {
@@ -7061,13 +7082,24 @@ impl NativeAccount {
                 fetched.map(|u| u.get_i64("access_hash")).unwrap_or(0)
             }
         };
-        let cfg = self.call_dh_config()?;
-        let caller = CallerDh::new(cfg).map_err(|e| RpcError::new(500, format!("生成通话密钥失败：{e}")))?;
+        let g_a_hash_req = req.get("g_a_hash").and_then(|v| v.as_str()).map(hex_to_bytes).unwrap_or_default();
+        let (caller, g_a_hash): (Option<CallerDh>, Vec<u8>) = if !g_a_hash_req.is_empty() {
+            if g_a_hash_req.len() != 32 {
+                return Err(RpcError::new(400, "通话公钥哈希长度无效"));
+            }
+            (None, g_a_hash_req)
+        } else {
+            let cfg = self.call_dh_config()?;
+            let caller = CallerDh::new(cfg).map_err(|e| RpcError::new(500, format!("生成通话密钥失败：{e}")))?;
+            let hash = caller.g_a_hash().to_vec();
+            (Some(caller), hash)
+        };
+        let external = caller.is_none();
         let random_id = random_i64() as i32;
         let mut fields: Vec<(&str, TlValue)> = vec![
             ("user_id", object(input_user(user_id, access))),
             ("random_id", int(random_id)),
-            ("g_a_hash", bytes(caller.g_a_hash())),
+            ("g_a_hash", bytes(g_a_hash)),
             ("protocol", object(Self::call_protocol())),
         ];
         if video { fields.push(("video", bool_val(true))); }
@@ -7085,8 +7117,9 @@ impl NativeAccount {
             outgoing: true,
             state: "waiting".into(),
             peer_g_a_hash: Vec::new(),
-            dh: Some(CallDhState::Caller(caller)),
+            dh: caller.map(CallDhState::Caller),
             cipher: None,
+            external,
             key_fingerprint: 0,
             started: now_secs(),
             connections: Vec::new(),
@@ -7101,20 +7134,28 @@ impl NativeAccount {
         let Some((_user_id, access_hash, _video, peer_hash)) = session_info else {
             return Err(RpcError::new(404, "来电不存在"));
         };
-        if self.calls.get(&call_id).map(|s| s.dh.is_some()).unwrap_or(false) {
+        if !self.calls.get(&call_id).map(|s| s.state == "requested").unwrap_or(false) {
             return Err(RpcError::new(400, "通话已经接起"));
         }
-        let cfg = self.call_dh_config()?;
-        let callee = CalleeDh::new(cfg, &peer_hash).map_err(|e| RpcError::new(500, format!("生成通话密钥失败：{e}")))?;
-        let g_b = callee.g_b().to_vec();
+        let g_b_req = req.get("g_b").and_then(|v| v.as_str()).map(hex_to_bytes).unwrap_or_default();
+        let (g_b, callee): (Vec<u8>, Option<CalleeDh>) = if !g_b_req.is_empty() {
+            (g_b_req, None)
+        } else {
+            let cfg = self.call_dh_config()?;
+            let callee = CalleeDh::new(cfg, &peer_hash).map_err(|e| RpcError::new(500, format!("生成通话密钥失败：{e}")))?;
+            let g_b = callee.g_b().to_vec();
+            (g_b, Some(callee))
+        };
+        let external = callee.is_none();
         let res = self.call(obj("phone.acceptCall", vec![
             ("peer", object(Self::call_peer(call_id, access_hash))),
             ("g_b", bytes(g_b)),
             ("protocol", object(Self::call_protocol())),
         ]))?;
         if let Some(s) = self.calls.get_mut(&call_id) {
-            s.dh = Some(CallDhState::Callee(callee));
+            s.dh = callee.map(CallDhState::Callee);
             s.state = "accepted".into();
+            s.external = external;
         }
         if let Some(inner) = res.get_obj("phone_call").cloned() {
             self.handle_call_object(&inner);
@@ -7128,28 +7169,39 @@ impl NativeAccount {
     fn confirm_call(&mut self, req: &Json) -> Result<Json, RpcError> {
         let call_id = j_i64(req, "call_id");
         let g_b = req.get("g_b").and_then(|v| v.as_str()).map(hex_to_bytes).unwrap_or_default();
-        if g_b.is_empty() { return Err(RpcError::new(400, "缺少对方的通话公钥")); }
+        let external_g_a = req.get("g_a").and_then(|v| v.as_str()).map(hex_to_bytes).unwrap_or_default();
+        let external_fp = req.get("key_fingerprint").and_then(|v| v.as_i64()).unwrap_or(0);
         let Some(s) = self.calls.get(&call_id) else { return Err(RpcError::new(404, "通话不存在")); };
         if !s.outgoing { return Err(RpcError::new(400, "只有主叫可以确认通话")); }
         let access_hash = s.access_hash;
-        let (key, fp, g_a) = {
-            let s = self.calls.get_mut(&call_id).unwrap();
-            let Some(CallDhState::Caller(dh)) = s.dh.take() else { return Err(RpcError::new(400, "通话密钥尚未生成")); };
-            match dh.compute_key(&g_b) {
-                Ok((key, fp)) => {
-                    let g_a = dh.g_a().to_vec();
-                    s.cipher = SignalingCipher::new(&key, true).ok();
-                    s.key_fingerprint = fp;
-                    s.dh = Some(CallDhState::Caller(dh));
-                    (key, fp, g_a)
-                }
-                Err(e) => {
-                    s.dh = Some(CallDhState::Caller(dh));
-                    return Err(RpcError::new(400, format!("计算通话密钥失败：{e}")));
-                }
+        let (fp, g_a) = if !external_g_a.is_empty() && external_fp != 0 && g_b.is_empty() {
+            if let Some(s) = self.calls.get_mut(&call_id) {
+                s.external = true;
+                s.key_fingerprint = external_fp;
             }
+            (external_fp, external_g_a)
+        } else {
+            if g_b.is_empty() { return Err(RpcError::new(400, "缺少对方的通话公钥")); }
+            let (key, fp, g_a) = {
+                let s = self.calls.get_mut(&call_id).unwrap();
+                let Some(CallDhState::Caller(dh)) = s.dh.take() else { return Err(RpcError::new(400, "通话密钥尚未生成")); };
+                match dh.compute_key(&g_b) {
+                    Ok((key, fp)) => {
+                        let g_a = dh.g_a().to_vec();
+                        s.cipher = SignalingCipher::new(&key, true).ok();
+                        s.key_fingerprint = fp;
+                        s.dh = Some(CallDhState::Caller(dh));
+                        (key, fp, g_a)
+                    }
+                    Err(e) => {
+                        s.dh = Some(CallDhState::Caller(dh));
+                        return Err(RpcError::new(400, format!("计算通话密钥失败：{e}")));
+                    }
+                }
+            };
+            let _ = key;
+            (fp, g_a)
         };
-        let _ = key;
         let res = self.call(obj("phone.confirmCall", vec![
             ("peer", object(Self::call_peer(call_id, access_hash))),
             ("g_a", bytes(g_a)),
@@ -7209,6 +7261,21 @@ impl NativeAccount {
             let packet = cipher.encrypt_message(payload.as_bytes()).map_err(|e| RpcError::new(500, e))?;
             (s.access_hash, packet)
         };
+        self.call(obj("phone.sendSignalingData", vec![
+            ("peer", object(Self::call_peer(call_id, access_hash))),
+            ("data", bytes(packet)),
+        ]))?;
+        Ok(empty_ok())
+    }
+
+    /// 外部媒体引擎模式：直接发送已由引擎加密的信令数据。
+    fn send_call_raw_signaling(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let call_id = j_i64(req, "call_id");
+        let data = req.text_of("data_hex");
+        let packet = hex_to_bytes(&data);
+        if packet.is_empty() { return Err(RpcError::new(400, "缺少通话信令数据")); }
+        let Some(s) = self.calls.get(&call_id) else { return Err(RpcError::new(404, "通话不存在")); };
+        let access_hash = s.access_hash;
         self.call(obj("phone.sendSignalingData", vec![
             ("peer", object(Self::call_peer(call_id, access_hash))),
             ("data", bytes(packet)),
