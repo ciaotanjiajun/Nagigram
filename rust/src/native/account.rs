@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::calls::{CallDhConfig, CallerDh, CalleeDh, SignalingCipher};
+use crate::calls::{engine, CallDhConfig, CallerDh, CalleeDh, SignalingCipher};
 use crate::json::{parse_json, Json};
 use crate::mtproto::proxy::ProxyConfig;
 use crate::mtproto::secret::{self, DhContext, SecretAction};
@@ -148,6 +148,8 @@ struct CallSession {
     outgoing: bool,
     state: String,
     peer_g_a_hash: Vec<u8>,
+    peer_g_b: Vec<u8>,
+    peer_g_a_or_b: Vec<u8>,
     dh: Option<CallDhState>,
     cipher: Option<SignalingCipher>,
     /// 为 true 时 DH 交换与信令加解密由外部媒体引擎（ntgcalls）负责，
@@ -1096,6 +1098,17 @@ impl NativeAccount {
             "sendCallSignaling" => self.send_call_signaling(req),
             "sendCallRawSignaling" => self.send_call_raw_signaling(req),
             "getCallState" => self.get_call_state(req),
+            "callEngineStatus" => self.call_engine_status(),
+            "callEngineGetDhConfig" => self.call_engine_dh_config(),
+            "callEngineCreateCall" => self.call_engine_create_call(req),
+            "callEngineInitExchange" => self.call_engine_init_exchange(req),
+            "callEngineExchangeKeys" => self.call_engine_exchange_keys(req),
+            "callEngineConnect" => self.call_engine_connect(req),
+            "callEngineSetAudio" => self.call_engine_set_audio(req),
+            "callEngineSendSignaling" => self.call_engine_send_signaling(req),
+            "callEngineMute" => self.call_engine_mute(req, true),
+            "callEngineUnmute" => self.call_engine_mute(req, false),
+            "callEngineStop" => self.call_engine_stop(req),
             "searchGifs" => self.search_gifs(req),
             "sendGif" => self.send_gif(req),
             "getBlockedUsers" => self.get_blocked_users(req),
@@ -6839,6 +6852,9 @@ impl NativeAccount {
             ("outgoing", s.outgoing.into()),
             ("state", s.state.clone().into()),
             ("key_fingerprint", s.key_fingerprint.into()),
+            ("g_a_hash_hex", bytes_to_hex(&s.peer_g_a_hash).into()),
+            ("g_b_hex", bytes_to_hex(&s.peer_g_b).into()),
+            ("g_a_or_b_hex", bytes_to_hex(&s.peer_g_a_or_b).into()),
             ("started", s.started.into()),
             ("connections", Json::Arr(s.connections.clone())),
         ])
@@ -6865,12 +6881,17 @@ impl NativeAccount {
     }
 
     fn call_protocol() -> TlObject {
+        let mut versions = engine::protocol_versions();
+        if versions.is_empty() {
+            versions = vec!["9.0.0".to_string(), "8.0.0".to_string()];
+        }
+        let lib_versions: Vec<TlValue> = versions.iter().map(|v| string(v)).collect();
         obj("phoneCallProtocol", vec![
             ("udp_p2p", bool_val(true)),
             ("udp_reflector", bool_val(true)),
             ("min_layer", int(65)),
             ("max_layer", int(92)),
-            ("library_versions", vec(vec![string("9.0.0"), string("8.0.0")])),
+            ("library_versions", vec(lib_versions)),
         ])
     }
 
@@ -6895,6 +6916,8 @@ impl NativeAccount {
                     outgoing: false,
                     state: "requested".into(),
                     peer_g_a_hash: g_a_hash,
+                    peer_g_b: Vec::new(),
+                    peer_g_a_or_b: Vec::new(),
                     dh: None,
                     cipher: None,
                     external: true,
@@ -6919,6 +6942,7 @@ impl NativeAccount {
                     let Some(s) = self.calls.get_mut(&id) else { return };
                     s.state = "accepted".into();
                     s.started = pc.get_i32("date");
+                    s.peer_g_b = g_b.clone();
                     (s.access_hash, s.user_id, s.video)
                 };
                 // 外部媒体引擎模式：主叫拿到 g_b 后自行 exchangeKeys 并 confirmCall。
@@ -7001,6 +7025,7 @@ impl NativeAccount {
                     s.state = "active".into();
                     if start_date > 0 { s.started = start_date; }
                     if s.key_fingerprint == 0 { s.key_fingerprint = key_fp; }
+                    s.peer_g_a_or_b = g_a_or_b.clone();
                     if let Some(list) = pc.get_vec("connections") {
                         let parsed: Vec<Json> = list.iter().filter_map(|v| match v {
                             TlValue::Object(c) => Some(call_connection_json(c)),
@@ -7117,6 +7142,8 @@ impl NativeAccount {
             outgoing: true,
             state: "waiting".into(),
             peer_g_a_hash: Vec::new(),
+            peer_g_b: Vec::new(),
+            peer_g_a_or_b: Vec::new(),
             dh: caller.map(CallDhState::Caller),
             cipher: None,
             external,
@@ -7280,6 +7307,111 @@ impl NativeAccount {
             ("peer", object(Self::call_peer(call_id, access_hash))),
             ("data", bytes(packet)),
         ]))?;
+        Ok(empty_ok())
+    }
+
+    fn call_engine_status(&mut self) -> Result<Json, RpcError> {
+        match engine::available() {
+            Ok(()) => Ok(Json::obj(vec![
+                ("@type", "callEngineStatus".into()),
+                ("available", true.into()),
+                ("versions", Json::Arr(engine::protocol_versions().into_iter().map(Json::Str).collect())),
+            ])),
+            Err(e) => Ok(Json::obj(vec![
+                ("@type", "callEngineStatus".into()),
+                ("available", false.into()),
+                ("error", e.into()),
+            ])),
+        }
+    }
+
+    fn call_engine_dh_config(&mut self) -> Result<Json, RpcError> {
+        let cfg = self.call_dh_config()?;
+        Ok(Json::obj(vec![
+            ("@type", "callEngineDhConfig".into()),
+            ("g", (cfg.g as i64).into()),
+            ("p_hex", bytes_to_hex(&cfg.p).into()),
+            ("random_hex", bytes_to_hex(&cfg.random).into()),
+        ]))
+    }
+
+    fn call_engine_create_call(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        if user_id == 0 { return Err(RpcError::new(400, "缺少通话对象")); }
+        engine::create_call(self.handle, user_id).map_err(|e| RpcError::new(500, e))?;
+        Ok(empty_ok())
+    }
+
+    fn call_engine_init_exchange(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let g = j_i32(req, "g");
+        let p = hex_to_bytes(&req.text_of("p_hex"));
+        let random = hex_to_bytes(&req.text_of("random_hex"));
+        let hash_hex = req.text_of("g_a_hash_hex");
+        let hash = if hash_hex.is_empty() { None } else { Some(hex_to_bytes(&hash_hex)) };
+        let out = engine::init_exchange(
+            self.handle,
+            user_id,
+            g,
+            &p,
+            &random,
+            hash.as_deref(),
+        ).map_err(|e| RpcError::new(500, e))?;
+        Ok(Json::obj(vec![
+            ("@type", "callEngineExchange".into()),
+            ("key_hex", bytes_to_hex(&out).into()),
+        ]))
+    }
+
+    fn call_engine_exchange_keys(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let g_a_or_b = hex_to_bytes(&req.text_of("g_a_or_b_hex"));
+        if g_a_or_b.is_empty() { return Err(RpcError::new(400, "缺少通话公钥")); }
+        let fingerprint = req.get("key_fingerprint").and_then(|v| v.as_i64()).unwrap_or(0);
+        let (fp, key) = engine::exchange_keys(self.handle, user_id, &g_a_or_b, fingerprint)
+            .map_err(|e| RpcError::new(500, e))?;
+        Ok(Json::obj(vec![
+            ("@type", "callEngineAuth".into()),
+            ("key_fingerprint", fp.into()),
+            ("g_a_or_b_hex", bytes_to_hex(&key).into()),
+        ]))
+    }
+
+    fn call_engine_connect(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let connections = req.get("connections").and_then(|v| v.as_arr()).unwrap_or(&[]);
+        if connections.is_empty() { return Err(RpcError::new(400, "通话连接列表为空")); }
+        let p2p_allowed = req.get("p2p_allowed").and_then(|v| v.as_bool()).unwrap_or(true);
+        engine::connect(self.handle, user_id, connections, p2p_allowed)
+            .map_err(|e| RpcError::new(500, e))?;
+        Ok(empty_ok())
+    }
+
+    fn call_engine_set_audio(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let video = req.get("video").and_then(|v| v.as_bool()).unwrap_or(false);
+        engine::set_audio(self.handle, user_id, video).map_err(|e| RpcError::new(500, e))?;
+        Ok(empty_ok())
+    }
+
+    fn call_engine_send_signaling(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let data = hex_to_bytes(&req.text_of("data_hex"));
+        if data.is_empty() { return Err(RpcError::new(400, "缺少通话信令数据")); }
+        engine::send_signaling(self.handle, user_id, &data).map_err(|e| RpcError::new(500, e))?;
+        Ok(empty_ok())
+    }
+
+    fn call_engine_mute(&mut self, req: &Json, mute: bool) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let res = if mute { engine::mute(self.handle, user_id) } else { engine::unmute(self.handle, user_id) };
+        res.map_err(|e| RpcError::new(500, e))?;
+        Ok(empty_ok())
+    }
+
+    fn call_engine_stop(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let user_id = j_i64(req, "user_id");
+        let _ = engine::stop(self.handle, user_id);
         Ok(empty_ok())
     }
 

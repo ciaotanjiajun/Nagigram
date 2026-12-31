@@ -7,5 +7,6 @@ class NagigramApplication : Application() {
         super.onCreate()
         FirebaseBootstrap.ensureInitialized(this)
         NagigramNotifications.ensureChannel(this)
+        NagigramCalls.initContext(this)
     }
 }

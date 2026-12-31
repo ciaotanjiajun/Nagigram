@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/models.dart';
 import '../core/profile_models.dart';
 import '../core/td_account.dart';
+import 'call_page.dart';
 import 'chat_management_page.dart';
 import 'touch_feedback.dart';
 import 'widgets.dart';
@@ -102,6 +103,18 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
     } else {
       _snack(widget.account.lastError ?? '操作失败');
     }
+  }
+
+  Future<void> _openCall({bool video = false}) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CallPage(
+          account: widget.account,
+          userId: widget.chatId,
+          video: video,
+        ),
+      ),
+    );
   }
 
   Future<void> _openManagement() async {
@@ -341,6 +354,36 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                     if (!info.isChannel && chat?.isPrivate == true) ...[
                       _buildPrivateInfoCard(info),
                       if (!info.isSelf) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SizedBox(
+                                height: 46,
+                                child: FilledButton.tonalIcon(
+                                  onPressed: TouchFeedback.onTap(
+                                    () => _openCall(),
+                                  ),
+                                  icon: const Icon(Icons.call_rounded),
+                                  label: const Text('语音通话'),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: SizedBox(
+                                height: 46,
+                                child: FilledButton.tonalIcon(
+                                  onPressed: TouchFeedback.onTap(
+                                    () => _openCall(video: true),
+                                  ),
+                                  icon: const Icon(Icons.videocam_rounded),
+                                  label: const Text('视频通话'),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                         const SizedBox(height: 12),
                         SizedBox(
                           height: 46,

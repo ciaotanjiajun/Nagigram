@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'chat_history_logic.dart';
 import 'call_models.dart';
@@ -121,7 +123,47 @@ bool isValidContactPhone(String raw) {
 
 /// 单个 Telegram 账号的 TDLib 状态机（一个 handle = 一个 TDLib client）。
 class TdAccount extends ChangeNotifier {
-  TdAccount(this._core, {this.cacheDir = ''});
+  TdAccount(this._core, {this.cacheDir = ''}) {
+    _bindAndroidCallEvents();
+  }
+
+  static const MethodChannel _callsChannel = MethodChannel('nagigram/calls');
+  bool _androidCallEventsBound = false;
+
+  /// Android 通话媒体引擎的事件从原生 Kotlin 桥直接进入账号层事件流；
+  /// 桌面端同事件由 Rust 动态加载 ntgcalls 后经核心事件通道推送。
+  void _bindAndroidCallEvents() {
+    if (!Platform.isAndroid || _androidCallEventsBound) return;
+    _androidCallEventsBound = true;
+    _callsChannel.setMethodCallHandler((call) async {
+      if (call.method != 'callEngineEvent') return null;
+      final rawMap = call.arguments as Map?;
+      if (rawMap == null) return null;
+      final d = rawMap.map((k, v) => MapEntry(k.toString(), v));
+      final event = (d['event'] ?? '').toString();
+      final userId = _int(d['user_id']);
+      final dataHex = (d['data_hex'] ?? '').toString();
+      final rawPixels = d['pixels'];
+      final pixels = rawPixels is Uint8List
+          ? rawPixels
+          : (rawPixels is List ? Uint8List.fromList(rawPixels.cast<int>()) : null);
+      if (userId != 0 && event.isNotEmpty && !_callEngineController.isClosed) {
+        _callEngineController.add(
+          TgCallEngineEvent(
+            event: event,
+            userId: userId,
+            data: dataHex.isEmpty ? const <int>[] : _hexBytes(dataHex),
+            state: _int(d['state']),
+            kind: _int(d['kind']),
+            width: _int(d['width']),
+            height: _int(d['height']),
+            pixels: pixels,
+          ),
+        );
+      }
+      return null;
+    });
+  }
 
   final RustCore _core;
 
@@ -274,9 +316,14 @@ class TdAccount extends ChangeNotifier {
       StreamController<TgCall>.broadcast();
   final StreamController<TgCallSignaling> _callSignalingController =
       StreamController<TgCallSignaling>.broadcast();
+  final StreamController<TgCallEngineEvent> _callEngineController =
+      StreamController<TgCallEngineEvent>.broadcast();
 
   Stream<TgCall> get callUpdates => _callController.stream;
   Stream<TgCallSignaling> get callSignaling => _callSignalingController.stream;
+
+  /// 桌面通话媒体引擎的原始信令与连接状态事件。
+  Stream<TgCallEngineEvent> get callEngineEvents => _callEngineController.stream;
 
   /// 读取当前账号的 Timeline 已读位置。
   Map<int, int> loadTimelineReadPositions() => decodeTimelineReadPositions(
@@ -662,6 +709,9 @@ class TdAccount extends ChangeNotifier {
     if (!_callSignalingController.isClosed) {
       unawaited(_callSignalingController.close());
     }
+    if (!_callEngineController.isClosed) {
+      unawaited(_callEngineController.close());
+    }
     if (h > 0 && !demo) {
       _core.accountDestroy(h);
     }
@@ -793,6 +843,38 @@ class TdAccount extends ChangeNotifier {
           if (!_callSignalingController.isClosed) {
             _callSignalingController.add(
               TgCallSignaling(callId: _callId, payload: _payload, data: _data),
+            );
+          }
+        }
+        break;
+      case 'updateCallEngine':
+        final event = (d['event'] ?? '').toString();
+        final userId = _int(d['user_id']);
+        final dataHex = (d['data_hex'] ?? '').toString();
+        Uint8List? pixels;
+        if (event == 'frame') {
+          final b64 = (d['pixels_b64'] ?? '').toString();
+          if (b64.isNotEmpty) {
+            try {
+              pixels = base64Decode(b64);
+            } catch (_) {
+              pixels = null;
+            }
+          }
+        }
+        if (userId != 0 && event.isNotEmpty) {
+          if (!_callEngineController.isClosed) {
+            _callEngineController.add(
+              TgCallEngineEvent(
+                event: event,
+                userId: userId,
+                data: dataHex.isEmpty ? const <int>[] : _hexBytes(dataHex),
+                state: _int(d['state']),
+                kind: _int(d['kind']),
+                width: _int(d['width']),
+                height: _int(d['height']),
+                pixels: pixels,
+              ),
             );
           }
         }
@@ -2788,16 +2870,47 @@ class TdAccount extends ChangeNotifier {
 
   // ─────────────── media: avatars ───────────────
 
+  /// 把已下载的会话头像同步到 Android 应用私有目录，供 FCM 后台通知显示来源头像。
+  /// 其他平台或旧宿主没有该方法时静默跳过。
+  final Set<int> _notifAvatarCached = {};
+  Future<void> _cacheNotificationAvatar(int chatId, String path) async {
+    if (!Platform.isAndroid || path.isEmpty) return;
+    if (!_notifAvatarCached.add(chatId)) return;
+    try {
+      final file = File(path);
+      if (!file.existsSync()) {
+        _notifAvatarCached.remove(chatId);
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+        _notifAvatarCached.remove(chatId);
+        return;
+      }
+      await const MethodChannel('nagigram/platform').invokeMethod(
+        'cacheNotificationAvatar',
+        {'chat_id': chatId, 'bytes': bytes},
+      );
+    } catch (_) {
+      _notifAvatarCached.remove(chatId);
+      // 通知头像缓存失败不影响会话头像展示。
+    }
+  }
+
   /// 静默下载会话头像（chatPhotoInfo.small）；失败不提示，等网络恢复后再重试。
   /// 会话头像统一排队串行下载：列表一次显示多个会话时，只让一个头像请求占用 Rust worker，
   /// 避免并发头像 RPC 排在用户点击打开的会话历史前面造成“打开会话空白、连接很慢”。
   Future<void> downloadAvatar(TgChat chat) async {
-    if (demo ||
-        chat.photoFileId <= 0 ||
-        chat.photoRequested ||
-        chat.photoLoading)
+    if (demo || chat.photoFileId <= 0 || chat.photoRequested || chat.photoLoading) {
+      if (!demo && chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) {
+        unawaited(_cacheNotificationAvatar(chat.id, chat.photoPath));
+      }
       return;
-    if (chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) return;
+    }
+    if (chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) {
+      unawaited(_cacheNotificationAvatar(chat.id, chat.photoPath));
+      return;
+    }
     final failedAt = _avatarFailAt[chat.id];
     if (failedAt != null &&
         DateTime.now().difference(failedAt) < _avatarRetryCooldown)
@@ -2859,6 +2972,8 @@ class TdAccount extends ChangeNotifier {
         chat.photoPath = path;
         ok = true;
         _avatarFailAt.remove(chat.id);
+        _notifAvatarCached.remove(chat.id);
+        unawaited(_cacheNotificationAvatar(chat.id, path));
       } else {
         _core.log('avatar chat ${chat.id} fid=$fid 未完成 path=$path');
       }
@@ -7141,6 +7256,167 @@ class TdAccount extends ChangeNotifier {
       lastError = e.toString().replaceFirst('Exception: ', '');
       return false;
     }
+  }
+
+  Future<Map<String, dynamic>?> _callEngineRequest(
+    String method,
+    Map<String, dynamic> args, {
+    Duration timeout = const Duration(seconds: 35),
+  }) async {
+    if (demo) {
+      lastError = '演示模式不支持通话媒体引擎';
+      return null;
+    }
+    if (Platform.isAndroid && method != 'callEngineGetDhConfig') {
+      try {
+        final raw = await _callsChannel.invokeMethod<Object?>(
+          'engine',
+          <String, dynamic>{'op': method, ...args},
+        );
+        if (raw is Map) {
+          final map = raw.map((k, v) => MapEntry(k.toString(), v));
+          final err = map['error']?.toString() ?? '';
+          if (err.isNotEmpty) {
+            lastError = err;
+            return null;
+          }
+          return map;
+        }
+        if (raw == null) return <String, dynamic>{};
+        lastError = '通话引擎返回异常';
+        return null;
+      } on MissingPluginException {
+        lastError = '当前设备不支持通话';
+        return null;
+      } on PlatformException catch (e) {
+        lastError = (e.message ?? '').trim().isEmpty
+            ? '通话引擎调用失败'
+            : e.message!.trim();
+        return null;
+      } catch (e) {
+        lastError = e.toString().replaceFirst('Exception: ', '');
+        return null;
+      }
+    }
+    try {
+      final raw = await invokeChecked(method, args, timeout);
+      return Map<String, dynamic>.from(raw);
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<bool> callEngineAvailable() async {
+    final r = await _callEngineRequest('callEngineStatus', const {});
+    if (r == null) return false;
+    if (r['available'] != true) {
+      lastError = (r['error'] ?? lastError).toString();
+      return false;
+    }
+    return true;
+  }
+
+  Future<Map<String, dynamic>?> callEngineDhConfig() =>
+      _callEngineRequest('callEngineGetDhConfig', const {});
+
+  Future<bool> callEngineCreateCall(int userId) async {
+    final r = await _callEngineRequest('callEngineCreateCall', {
+      'user_id': userId,
+    });
+    return r != null;
+  }
+
+  Future<String?> callEngineInitExchange(
+    int userId, {
+    required int g,
+    required String pHex,
+    required String randomHex,
+    String? gAHashHex,
+  }) async {
+    final r = await _callEngineRequest('callEngineInitExchange', {
+      'user_id': userId,
+      'g': g,
+      'p_hex': pHex,
+      'random_hex': randomHex,
+      if (gAHashHex != null && gAHashHex.isNotEmpty) 'g_a_hash_hex': gAHashHex,
+    });
+    final key = r?['key_hex']?.toString() ?? '';
+    return key.isEmpty ? null : key;
+  }
+
+  Future<Map<String, dynamic>?> callEngineExchangeKeys(
+    int userId,
+    String gAOrBHex, {
+    int keyFingerprint = 0,
+  }) => _callEngineRequest('callEngineExchangeKeys', {
+    'user_id': userId,
+    'g_a_or_b_hex': gAOrBHex,
+    'key_fingerprint': keyFingerprint,
+  });
+
+  Future<bool> callEngineSetAudio(int userId, {bool video = false}) async {
+    final r = await _callEngineRequest('callEngineSetAudio', {
+      'user_id': userId,
+      'video': video,
+    });
+    return r != null;
+  }
+
+  Future<bool> callEngineConnect(
+    int userId,
+    List<TgCallConnection> connections, {
+    bool p2pAllowed = true,
+  }) async {
+    final r = await _callEngineRequest('callEngineConnect', {
+      'user_id': userId,
+      'p2p_allowed': p2pAllowed,
+      'connections': connections
+          .map(
+            (c) => {
+              'id': c.id,
+              'ip': c.ip,
+              'ipv6': c.ipv6,
+              'port': c.port,
+              'turn': c.turn,
+              'stun': c.stun,
+              'tcp': c.tcp,
+              'username': c.username,
+              'password': c.password,
+              'peer_tag': c.peerTag,
+            },
+          )
+          .toList(),
+    });
+    return r != null;
+  }
+
+  Future<bool> callEngineSendSignaling(int userId, List<int> data) async {
+    if (data.isEmpty) return false;
+    final hex = StringBuffer();
+    for (final b in data) {
+      hex.write((b & 0xff).toRadixString(16).padLeft(2, '0'));
+    }
+    final r = await _callEngineRequest('callEngineSendSignaling', {
+      'user_id': userId,
+      'data_hex': hex.toString(),
+    }, timeout: const Duration(seconds: 20));
+    return r != null;
+  }
+
+  Future<bool> callEngineMute(int userId, bool mute) async {
+    final r = await _callEngineRequest(
+      mute ? 'callEngineMute' : 'callEngineUnmute',
+      {'user_id': userId},
+      timeout: const Duration(seconds: 15),
+    );
+    return r != null;
+  }
+
+  Future<void> callEngineStop(int userId) async {
+    await _callEngineRequest('callEngineStop', {
+      'user_id': userId,
+    }, timeout: const Duration(seconds: 10));
   }
 
   Future<TgCall?> getCallState(int callId) async {

@@ -32,6 +32,8 @@ class MainActivity : FlutterActivity() {
     private var pendingDeepLink: String? = null
     private var pendingNotificationChatId: Long? = null
     private var pendingNotificationPermission: MethodChannel.Result? = null
+    private var pendingCallPermissionResult: MethodChannel.Result? = null
+    private var pendingCallWantsVideo: Boolean = false
     private var pendingRecordStartResult: MethodChannel.Result? = null
     private var voiceRecorder: MediaRecorder? = null
     private var voiceRecordFile: File? = null
@@ -53,6 +55,21 @@ class MainActivity : FlutterActivity() {
         // 给 Dart 侧提供 Android 数据目录、nativeLibraryDir、外部链接打开与 APK 安装能力
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/platform")
         platformChannel = channel
+        val callChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/calls")
+        NagigramCalls.listener = { event ->
+            callChannel.invokeMethod("callEngineEvent", event)
+        }
+        callChannel.setMethodCallHandler { call, result ->
+            if (call.method == "engine") {
+                val args = (call.arguments as? Map<*, *>)?.entries?.associate {
+                    it.key.toString() to it.value
+                } ?: emptyMap()
+                val op = (args["op"] as? String).orEmpty()
+                result.success(NagigramCalls.handle(op, args - "op"))
+            } else {
+                result.notImplemented()
+            }
+        }
         channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "takeInitialLink" -> {
@@ -74,6 +91,17 @@ class MainActivity : FlutterActivity() {
                     }
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "filesDir" -> result.success(filesDir.absolutePath)
+                    "cacheNotificationAvatar" -> {
+                        val chatId = (call.argument<Any>("chat_id") as? Number)?.toLong()
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (chatId == null || bytes == null) {
+                            result.success(false)
+                        } else {
+                            result.success(
+                                NagigramNotifications.cacheAvatar(this, chatId, bytes)
+                            )
+                        }
+                    }
                     "saveToDownloads" -> {
                         val path = call.argument<String>("path")
                         val name = call.argument<String>("name") ?: "tg_media"
@@ -362,6 +390,30 @@ class MainActivity : FlutterActivity() {
                     // 256 字节 hex；Dart 注册推送时作为 account.registerDevice 的 secret，
                     // Kotlin 侧解密 p 字段时读取同一把 key。
                     result.success(NagigramPushCrypto.getOrCreateSecretHex(this))
+                }
+                "ensureCallPermissions" -> {
+                    val wantsVideo = call.argument<Boolean>("video") == true
+                    val audioGranted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val cameraGranted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (audioGranted && (!wantsVideo || cameraGranted)) {
+                        result.success(true)
+                    } else if (pendingCallPermissionResult != null) {
+                        result.error("busy", "正在请求通话权限", null)
+                    } else {
+                        pendingCallPermissionResult = result
+                        pendingCallWantsVideo = wantsVideo
+                        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                        if (wantsVideo && !cameraGranted) {
+                            needed.add(Manifest.permission.CAMERA)
+                        }
+                        requestPermissions(needed.toTypedArray(), REQUEST_CALL_PERMISSION)
+                    }
                 }
                 "requestNotificationPermission" -> {
                     if (NagigramNotifications.canPost(this)) {
@@ -1033,6 +1085,31 @@ class MainActivity : FlutterActivity() {
             pending?.success(NagigramNotifications.canPost(this))
             return
         }
+        if (requestCode == REQUEST_CALL_PERMISSION) {
+            val pending = pendingCallPermissionResult
+            val wantsVideo = pendingCallWantsVideo
+            pendingCallPermissionResult = null
+            pendingCallWantsVideo = false
+            if (pending == null) return
+            val granted = mutableMapOf<String, Boolean>()
+            for (i in permissions.indices) {
+                granted[permissions[i]] = grantResults.getOrNull(i) == PackageManager.PERMISSION_GRANTED
+            }
+            val audioOk = granted[Manifest.permission.RECORD_AUDIO]
+                ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            val cameraOk = !wantsVideo || (
+                granted[Manifest.permission.CAMERA]
+                    ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                )
+            if (audioOk && cameraOk) {
+                pending.success(true)
+            } else if (!audioOk) {
+                pending.error("permission_denied", "需要麦克风权限才能通话", null)
+            } else {
+                pending.error("permission_denied", "需要相机权限才能视频通话", null)
+            }
+            return
+        }
         if (requestCode == REQUEST_RECORD_AUDIO_PERMISSION) {
             val pending = pendingRecordStartResult
             pendingRecordStartResult = null
@@ -1061,5 +1138,6 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_NOTIFICATION_PERMISSION = 9008
         private const val REQUEST_RECORD_AUDIO_PERMISSION = 9009
         private const val REQUEST_PICK_FILES = 9010
+        private const val REQUEST_CALL_PERMISSION = 9011
     }
 }

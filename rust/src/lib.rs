@@ -593,6 +593,7 @@ pub extern "C" fn tg_account_destroy(handle: i64) -> i32 {
         if let Some(t) = acc.thread.take() {
             let _ = t.join();
         }
+        crate::calls::engine::shutdown();
         append_log(&core.data_dir, &format!("account_destroy handle={handle}"));
         0
     });

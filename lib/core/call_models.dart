@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 /// 一对一通话的状态与信令模型，对应 Rust 核心的 `call` 与 `updateCall`。
 class TgCallConnection {
   TgCallConnection({
@@ -51,6 +53,9 @@ class TgCall {
     required this.keyFingerprint,
     required this.started,
     required this.connections,
+    this.gAHashHex = '',
+    this.gBHex = '',
+    this.gAOrBHex = '',
   });
 
   final int id;
@@ -64,6 +69,11 @@ class TgCall {
   final int keyFingerprint;
   final int started;
   final List<TgCallConnection> connections;
+
+  /// 外部媒体引擎交换 DH 公钥时需要的十六进制字段。
+  final String gAHashHex;
+  final String gBHex;
+  final String gAOrBHex;
 
   bool get isIncoming => !outgoing && state == 'requested';
   bool get isActive => state == 'active';
@@ -89,6 +99,9 @@ class TgCall {
       keyFingerprint: _toInt(raw['key_fingerprint']),
       started: _toInt(raw['started']),
       connections: conns,
+      gAHashHex: (raw['g_a_hash_hex'] ?? '').toString(),
+      gBHex: (raw['g_b_hex'] ?? '').toString(),
+      gAOrBHex: (raw['g_a_or_b_hex'] ?? '').toString(),
     );
   }
 }
@@ -105,6 +118,33 @@ class TgCallSignaling {
 
   /// 外部媒体引擎模式下的原始信令字节，已由引擎完成加密与解密。
   final List<int> data;
+}
+
+class TgCallEngineEvent {
+  TgCallEngineEvent({
+    required this.event,
+    required this.userId,
+    this.data = const <int>[],
+    this.state = -1,
+    this.kind = 0,
+    this.width = 0,
+    this.height = 0,
+    this.pixels,
+  });
+
+  /// signaling、connection 或 frame
+  final String event;
+  final int userId;
+  final List<int> data;
+
+  /// connection 状态：0 连接中，1 已连接，2 失败，3 超时，4 已关闭
+  final int state;
+  final int kind;
+
+  /// 远端视频帧：RGBA 像素与宽高，仅 event=frame 时有效。
+  final int width;
+  final int height;
+  final Uint8List? pixels;
 }
 
 int _toInt(Object? v) {

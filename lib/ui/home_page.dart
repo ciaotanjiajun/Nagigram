@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/call_models.dart';
 import '../core/app_version.dart';
 import '../core/desktop_host.dart';
 import '../core/fcm_bridge.dart';
@@ -12,6 +13,7 @@ import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'account_switcher.dart';
 import 'adaptive_layout.dart';
+import 'call_page.dart';
 import 'chats_page.dart';
 import 'contacts_page.dart';
 import 'discover_page.dart';
@@ -60,6 +62,8 @@ class _HomePageState extends State<HomePage>
   String? _lastAccountKey;
   Timer? _updateTimer;
   TdAccount? _trayAccount;
+  StreamSubscription<TgCall>? _callSub;
+  bool _callPageOpen = false;
 
   @override
   void initState() {
@@ -124,7 +128,25 @@ class _HomePageState extends State<HomePage>
     _trayAccount?.removeListener(_updateTrayUnread);
     _trayAccount = acc;
     acc?.addListener(_updateTrayUnread);
+    _callSub?.cancel();
+    _callSub = acc?.callUpdates.listen(_onCallUpdate);
     _updateTrayUnread();
+  }
+
+  void _onCallUpdate(TgCall call) {
+    if (!mounted || _callPageOpen) return;
+    if (!call.isIncoming || call.state != 'requested') return;
+    _callPageOpen = true;
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => CallPage(
+              account: _trayAccount!,
+              callId: call.id,
+            ),
+          ),
+        )
+        .whenComplete(() => _callPageOpen = false);
   }
 
   void _updateTrayUnread() {
@@ -143,6 +165,7 @@ class _HomePageState extends State<HomePage>
   @override
   void dispose() {
     _updateTimer?.cancel();
+    _callSub?.cancel();
     widget.state.removeListener(_syncTrayAccount);
     _trayAccount?.removeListener(_updateTrayUnread);
     TelegramLinks.instance.detach(_linkHandler);

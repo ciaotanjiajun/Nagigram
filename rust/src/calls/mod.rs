@@ -12,6 +12,32 @@
 use std::collections::HashSet;
 
 pub mod signaling;
+#[cfg(not(target_os = "android"))]
+pub mod engine;
+
+/// Android 端的通话媒体由 Kotlin 层直接调用 ntgcalls AAR，不在 Rust 里加载。
+#[cfg(target_os = "android")]
+pub mod engine {
+    fn unsupported() -> Result<(), String> {
+        Err("Android 通话媒体由原生桥接处理".to_string())
+    }
+    pub fn available() -> Result<(), String> { unsupported() }
+    pub fn shutdown() {}
+    pub fn protocol_versions() -> Vec<String> { Vec::new() }
+    pub fn create_call(_handle: i64, _user_id: i64) -> Result<(), String> { unsupported() }
+    pub fn init_exchange(
+        _handle: i64, _user_id: i64, _g: i32, _p: &[u8], _random: &[u8], _ga_hash: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> { unsupported().map(|_| Vec::new()) }
+    pub fn exchange_keys(
+        _handle: i64, _user_id: i64, _g_a_or_b: &[u8], _fingerprint: i64,
+    ) -> Result<(i64, Vec<u8>), String> { unsupported().map(|_| (0, Vec::new())) }
+    pub fn connect(_handle: i64, _user_id: i64, _connections: &[crate::json::Json], _p2p_allowed: bool) -> Result<(), String> { unsupported() }
+    pub fn set_audio(_handle: i64, _user_id: i64, _video: bool) -> Result<(), String> { unsupported() }
+    pub fn send_signaling(_handle: i64, _user_id: i64, _data: &[u8]) -> Result<(), String> { unsupported() }
+    pub fn mute(_handle: i64, _user_id: i64) -> Result<(), String> { unsupported() }
+    pub fn unmute(_handle: i64, _user_id: i64) -> Result<(), String> { unsupported() }
+    pub fn stop(_handle: i64, _user_id: i64) -> Result<(), String> { unsupported() }
+}
 
 use crate::mtproto::crypto::{
     random_bytes, sha1, sha256, sha256_many, Aes256, BigUint,
