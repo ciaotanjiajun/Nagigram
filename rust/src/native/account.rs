@@ -2888,8 +2888,129 @@ impl NativeAccount {
             if let Some(u) = self.fetch_user(id, 0)? {
                 return Ok(self.chat_json(&self.chat_from_user(&u, false, 0, false)));
             }
+            return Err(RpcError::new(404, "会话不存在，请先加载会话列表"));
         }
-        Err(RpcError::new(404, "会话不存在，请先加载会话列表"))
+        // t.me/c/<频道>/<帖子> 这类私有链接只带数字 id：频道可能排在首批 100 个会话之后，
+        // 先按 inner_id 扫描已缓存会话，再继续翻页拉取会话列表，避免已加入频道打不开。
+        let (want_channel, inner) = if id < -1_000_000_000_000i64 {
+            (true, -id - 1_000_000_000_000i64)
+        } else {
+            (false, -id)
+        };
+        if let Some(rec) = self
+            .chats
+            .values()
+            .find(|c| c.inner_id == inner && (c.kind == 2) == want_channel)
+            .cloned()
+        {
+            return Ok(self.chat_json(&rec));
+        }
+        if self.fetch_chat_from_dialogs(want_channel, inner)? {
+            if let Some(rec) = self
+                .chats
+                .values()
+                .find(|c| c.inner_id == inner && (c.kind == 2) == want_channel)
+                .cloned()
+            {
+                return Ok(self.chat_json(&rec));
+            }
+        }
+        Err(RpcError::new(
+            404,
+            if want_channel { "频道不存在或尚未加入" } else { "群组不存在或尚未加入" },
+        ))
+    }
+
+    /// 分页拉取最近最多 500 个会话，用于按数字 id 定位未出现在首屏缓存里的频道/群。
+    fn fetch_chat_from_dialogs(
+        &mut self,
+        want_channel: bool,
+        inner_id: i64,
+    ) -> Result<bool, RpcError> {
+        let mut offset_date = 0i32;
+        let mut offset_id = 0i32;
+        let mut offset_peer = input_peer_empty();
+        for _ in 0..5 {
+            let call = obj("messages.getDialogs", vec![
+                ("offset_date", int(offset_date)),
+                ("offset_id", int(offset_id)),
+                ("offset_peer", object(offset_peer.clone())),
+                ("limit", int(100)),
+                ("hash", long(0)),
+            ]);
+            let res = self.call(call)?;
+            if ctor_is(&res, "messages.dialogsNotModified") {
+                break;
+            }
+            if self
+                .chats
+                .values()
+                .any(|c| c.inner_id == inner_id && (c.kind == 2) == want_channel)
+            {
+                return Ok(true);
+            }
+            let dialogs = res.get_vec("dialogs").cloned().unwrap_or_default();
+            let Some(TlValue::Object(last)) = dialogs.last() else {
+                break;
+            };
+            let Some(last_peer) = last.get_obj("peer") else {
+                break;
+            };
+            offset_id = last.get_i32("top_message");
+            let top_id = offset_id;
+            offset_date = res
+                .get_vec("messages")
+                .and_then(|msgs| {
+                    msgs.iter().find_map(|v| match v {
+                        TlValue::Object(m) if m.get_i32("id") == top_id => Some(m.get_i32("date")),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(0);
+            let next = if ctor_is(last_peer, "peerChannel") {
+                let cid = last_peer.get_i64("channel_id");
+                let hash = res
+                    .get_vec("chats")
+                    .and_then(|cs| {
+                        cs.iter().find_map(|v| match v {
+                            TlValue::Object(c)
+                                if ctor_is(c, "channel") && c.get_i64("id") == cid =>
+                            {
+                                Some(c.get_i64("access_hash"))
+                            }
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or(0);
+                if hash == 0 {
+                    break;
+                }
+                input_peer_channel(cid, hash)
+            } else if ctor_is(last_peer, "peerChat") {
+                input_peer_chat(last_peer.get_i64("chat_id"))
+            } else if ctor_is(last_peer, "peerUser") {
+                let uid = last_peer.get_i64("user_id");
+                let hash = res
+                    .get_vec("users")
+                    .and_then(|us| {
+                        us.iter().find_map(|v| match v {
+                            TlValue::Object(u) if u.get_i64("id") == uid => {
+                                Some(u.get_i64("access_hash"))
+                            }
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or(0);
+                if hash == 0 {
+                    break;
+                }
+                input_peer_user(uid, hash)
+            } else {
+                break;
+            };
+            offset_peer = next;
+        }
+        Ok(false)
     }
 
     fn chat_from_user(&self, u: &TlObject, pinned: bool, unread: i32, marked: bool) -> ChatRec {
@@ -6076,13 +6197,43 @@ impl NativeAccount {
     }
 
     fn search_public_chat_impl(&mut self, req: &Json) -> Result<Json, RpcError> {
-        let username = req.text_of("username").trim_start_matches('@').to_string();
+        // 兼容 @username、t.me/username、https://t.me/username/123 等粘贴形式。
+        let mut username = req.text_of("username").trim().trim_start_matches('@').to_string();
+        let mut lower = username.to_ascii_lowercase();
+        if lower.starts_with("https://") {
+            username = username[8..].to_string();
+        } else if lower.starts_with("http://") {
+            username = username[7..].to_string();
+        }
+        lower = username.to_ascii_lowercase();
+        if lower.starts_with("www.") {
+            username = username[4..].to_string();
+        }
+        lower = username.to_ascii_lowercase();
+        for host in ["t.me/", "telegram.me/", "telegram.dog/"] {
+            if lower.starts_with(host) {
+                username = username[host.len()..].to_string();
+                break;
+            }
+        }
+        let username = username
+            .split(|c| c == '/' || c == '?' || c == '#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if username.is_empty() { return Err(RpcError::new(400, "用户名不能为空")); }
         let call = obj("contacts.resolveUsername", vec![("username", string(username))]);
         let res = self.call(call)?;
-        self.handle_common_result(&res);
         let peer = res.get_obj("peer");
         let chat_id = peer.map(peer_chat_id).unwrap_or(0);
+        if chat_id == 0 {
+            return Err(RpcError::new(404, "未找到该用户名"));
+        }
+        if let Some(rec) = self.chats.get(&chat_id).cloned() {
+            self.send_chat_update(&rec);
+            return Ok(self.chat_json(&rec));
+        }
         if chat_id > 0 {
             if let Some(u) = res.get_vec("users").and_then(|v| v.iter().find_map(|x| match x { TlValue::Object(o) if o.get_i64("id") == chat_id => Some(o.clone()), _ => None })) {
                 self.ingest_user(&u);
@@ -6091,10 +6242,14 @@ impl NativeAccount {
                 self.send_chat_update(&rec);
                 return Ok(self.chat_json(&rec));
             }
-        }
-        if let Some(rec) = self.chats.get(&chat_id).cloned() {
-            self.send_chat_update(&rec);
-            return Ok(self.chat_json(&rec));
+        } else if let Some(c) = res.get_vec("chats").and_then(|v| v.iter().find_map(|x| match x {
+            TlValue::Object(o) if schema().ctor_name(o.ctor).unwrap_or("") == "channel" && -1_000_000_000_000i64 - o.get_i64("id") == chat_id => Some(o.clone()),
+            _ => None,
+        })) {
+            if let Some(rec) = self.ingest_channel(&c, None) {
+                self.send_chat_update(&rec);
+                return Ok(self.chat_json(&rec));
+            }
         }
         Err(RpcError::new(404, "未找到该用户名"))
     }

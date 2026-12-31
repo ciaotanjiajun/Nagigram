@@ -107,8 +107,15 @@ String? _validUsername(String? raw) {
 
 /// 解析 t.me、telegram.me 与 tg:// 链接；不是 Telegram 站内链接时返回 null。
 TelegramLinkTarget? parseTelegramLinkTarget(String raw) {
-  final text = raw.trim();
+  var text = raw.trim();
   if (text.isEmpty) return null;
+  // 允许没有协议的 t.me/频道 这类写法，统一补上 https 后再解析。
+  if (RegExp(
+    r'^(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    text = 'https://$text';
+  }
   final uri = Uri.tryParse(text);
   if (uri == null) return null;
   final scheme = uri.scheme.toLowerCase();
@@ -140,7 +147,9 @@ TelegramLinkTarget? _parseTmePath(Uri uri) {
   if (first.toLowerCase() == 'c' && segments.length > start + 1) {
     final chatId = _parsePrivateChatId(segments[start + 1]);
     if (chatId == null) return null;
-    final messageId = segments.length > start + 2 ? _parsePositiveInt(segments[start + 2]) : null;
+    final messageId = segments.length > start + 2
+        ? _parsePositiveInt(segments[start + 2])
+        : null;
     if (segments.length > start + 2 && messageId == null) return null;
     return TelegramLinkTarget(chatId: chatId, messageId: messageId);
   }
@@ -171,7 +180,9 @@ TelegramLinkTarget? _parseTgScheme(Uri uri) {
     if (rawChat.isEmpty) return null;
     if (rawChat.startsWith('@')) {
       final username = _validUsername(rawChat);
-      return username == null ? null : TelegramLinkTarget(username: username, messageId: messageId);
+      return username == null
+          ? null
+          : TelegramLinkTarget(username: username, messageId: messageId);
     }
     final chatId = int.tryParse(rawChat);
     if (chatId == null || chatId == 0) return null;
@@ -180,7 +191,10 @@ TelegramLinkTarget? _parseTgScheme(Uri uri) {
   if (action == 'privatepost') {
     final chatId = _parsePrivateChatId(query['channel']);
     if (chatId == null) return null;
-    return TelegramLinkTarget(chatId: chatId, messageId: _parsePositiveInt(query['post'] ?? query['message_id']));
+    return TelegramLinkTarget(
+      chatId: chatId,
+      messageId: _parsePositiveInt(query['post'] ?? query['message_id']),
+    );
   }
   if (action == 'join') {
     final hash = _validInvite(query['invite']);

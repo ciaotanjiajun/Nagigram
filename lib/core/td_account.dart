@@ -144,7 +144,9 @@ class TdAccount extends ChangeNotifier {
       final rawBytes = raw['yuv'];
       final Uint8List? bytes = rawBytes is Uint8List
           ? rawBytes
-          : (rawBytes is List ? Uint8List.fromList(rawBytes.cast<int>()) : null);
+          : (rawBytes is List
+                ? Uint8List.fromList(rawBytes.cast<int>())
+                : null);
       final userId = _cameraCallUserId;
       if (handle > 0 && userId != 0 && bytes != null && w > 0 && h > 0) {
         _core.callPushYuvFrame(handle, userId, w, h, bytes);
@@ -319,7 +321,8 @@ class TdAccount extends ChangeNotifier {
   Stream<TgCallSignaling> get callSignaling => _callSignalingController.stream;
 
   /// 桌面通话媒体引擎的原始信令与连接状态事件。
-  Stream<TgCallEngineEvent> get callEngineEvents => _callEngineController.stream;
+  Stream<TgCallEngineEvent> get callEngineEvents =>
+      _callEngineController.stream;
 
   /// 读取当前账号的 Timeline 已读位置。
   Map<int, int> loadTimelineReadPositions() => decodeTimelineReadPositions(
@@ -1703,7 +1706,8 @@ class TdAccount extends ChangeNotifier {
       try {
         final res = await invokeChecked('getChatHistory', {
           'chat_id': chatId,
-          'from_message_id': messageId,
+          // 协议层 offset_id 为“小于该 id”，加 1 才会把目标帖子本身包含进返回结果。
+          'from_message_id': messageId + 1,
           'offset': 0,
           'limit': 40,
           'only_local': false,
@@ -1734,6 +1738,7 @@ class TdAccount extends ChangeNotifier {
     TelegramLinkTarget target,
   ) async {
     if (demo) return null;
+    lastError = null;
     var chatId = target.chatId;
     if (chatId == null && target.username != null) {
       try {
@@ -1742,11 +1747,14 @@ class TdAccount extends ChangeNotifier {
         }, const Duration(seconds: 50));
         if (raw['@type'] == 'chat' && raw['id'] is num) {
           final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
-          chats[chat.id] = chat;
-          chatId = chat.id;
+          if (chat.id != 0) {
+            chats[chat.id] = chat;
+            chatId = chat.id;
+          }
         }
+        if (chatId == null) lastError = '未找到该频道或用户名';
       } catch (e) {
-        lastError = e.toString();
+        lastError = e.toString().replaceFirst('Exception: ', '');
       }
     } else if (chatId != null && !chats.containsKey(chatId)) {
       try {
@@ -1755,17 +1763,24 @@ class TdAccount extends ChangeNotifier {
         }, const Duration(seconds: 20));
         if (raw['@type'] == 'chat' && raw['id'] is num) {
           final chat = TgChat.fromRaw(Map<String, dynamic>.from(raw));
-          chats[chat.id] = chat;
+          if (chat.id != 0) {
+            chats[chat.id] = chat;
+            chatId = chat.id;
+          } else {
+            chatId = null;
+            lastError = '会话不存在或尚未加入';
+          }
         } else {
           chatId = null;
+          lastError = '会话不存在或尚未加入';
         }
       } catch (e) {
-        lastError = e.toString();
+        lastError = e.toString().replaceFirst('Exception: ', '');
         chatId = null;
       }
     }
     notifyListeners();
-    if (chatId == null) return null;
+    if (chatId == null || chatId == 0) return null;
     return TelegramLinkRoute(chatId: chatId, messageId: target.messageId);
   }
 
@@ -2183,7 +2198,8 @@ class TdAccount extends ChangeNotifier {
         isMember: true,
         canManage: true,
         isSelf: false,
-        isBlocked: chat.isPrivate &&
+        isBlocked:
+            chat.isPrivate &&
             (_demoBlockedUserIds.contains(chatId) ||
                 _demoBlockedUserIds.contains(contactUserIds[chatId] ?? 0)),
         members: members,
@@ -2898,8 +2914,13 @@ class TdAccount extends ChangeNotifier {
   /// 会话头像统一排队串行下载：列表一次显示多个会话时，只让一个头像请求占用 Rust worker，
   /// 避免并发头像 RPC 排在用户点击打开的会话历史前面造成“打开会话空白、连接很慢”。
   Future<void> downloadAvatar(TgChat chat) async {
-    if (demo || chat.photoFileId <= 0 || chat.photoRequested || chat.photoLoading) {
-      if (!demo && chat.photoPath.isNotEmpty && File(chat.photoPath).existsSync()) {
+    if (demo ||
+        chat.photoFileId <= 0 ||
+        chat.photoRequested ||
+        chat.photoLoading) {
+      if (!demo &&
+          chat.photoPath.isNotEmpty &&
+          File(chat.photoPath).existsSync()) {
         unawaited(_cacheNotificationAvatar(chat.id, chat.photoPath));
       }
       return;
@@ -5422,11 +5443,14 @@ class TdAccount extends ChangeNotifier {
     if (existing != null) return existing;
     final future = _loadStickerThumb(sticker);
     _stickerThumbFutures[sticker.thumbFileId] = future;
-    future.then((path) {
-      if (path == null) _stickerThumbFutures.remove(sticker.thumbFileId);
-    }, onError: (_) {
-      _stickerThumbFutures.remove(sticker.thumbFileId);
-    });
+    future.then(
+      (path) {
+        if (path == null) _stickerThumbFutures.remove(sticker.thumbFileId);
+      },
+      onError: (_) {
+        _stickerThumbFutures.remove(sticker.thumbFileId);
+      },
+    );
     return future;
   }
 
@@ -5548,7 +5572,11 @@ class TdAccount extends ChangeNotifier {
         'poll_option_id': '',
       };
     }
-    await invokeChecked('scheduleMessage', payload, const Duration(seconds: 50));
+    await invokeChecked(
+      'scheduleMessage',
+      payload,
+      const Duration(seconds: 50),
+    );
   }
 
   /// 读取当前会话尚未发送的定时消息，按计划时间升序返回。
@@ -6548,7 +6576,10 @@ class TdAccount extends ChangeNotifier {
   /// loginPreview = true 时保留种子数据但先停在登录页（手机号步骤），用于演示/验证扫码登录界面。
   // ─────────────── 黑名单 ───────────────
 
-  Future<List<TgBlockedUser>> fetchBlockedUsers({int offset = 0, int limit = 100}) async {
+  Future<List<TgBlockedUser>> fetchBlockedUsers({
+    int offset = 0,
+    int limit = 100,
+  }) async {
     if (demo) {
       final out = <TgBlockedUser>[];
       for (final chat in chats.values) {
@@ -6557,12 +6588,14 @@ class TdAccount extends ChangeNotifier {
             !_demoBlockedUserIds.contains(uid)) {
           continue;
         }
-        out.add(TgBlockedUser(
-          userId: uid,
-          name: chat.title,
-          username: contactUsernames[uid] ?? '@${chat.title.toLowerCase()}',
-          blockedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        ));
+        out.add(
+          TgBlockedUser(
+            userId: uid,
+            name: chat.title,
+            username: contactUsernames[uid] ?? '@${chat.title.toLowerCase()}',
+            blockedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+        );
       }
       return out;
     }
@@ -6580,12 +6613,14 @@ class TdAccount extends ChangeNotifier {
         final uid = _int(map['id']);
         if (uid <= 0) continue;
         final name = tdUserDisplayName(map);
-        out.add(TgBlockedUser(
-          userId: uid,
-          name: name.isEmpty ? '已拉黑用户' : name,
-          username: tdUserUsername(map),
-          blockedAt: _int(map['blocked_at']),
-        ));
+        out.add(
+          TgBlockedUser(
+            userId: uid,
+            name: name.isEmpty ? '已拉黑用户' : name,
+            username: tdUserUsername(map),
+            blockedAt: _int(map['blocked_at']),
+          ),
+        );
       }
       return out;
     } catch (e) {
@@ -6629,14 +6664,18 @@ class TdAccount extends ChangeNotifier {
       );
     }
     try {
-      final raw = await invokeChecked('getPasswordState', const {},
-          const Duration(seconds: 20));
+      final raw = await invokeChecked(
+        'getPasswordState',
+        const {},
+        const Duration(seconds: 20),
+      );
       return TgPasswordState(
         hasPassword: raw['has_password'] == true,
         hasRecovery: raw['has_recovery'] == true,
         hasSecureValues: raw['has_secure_values'] == true,
         hint: ((raw['hint'] as String?) ?? '').trim(),
-        emailPattern: ((raw['email_unconfirmed_pattern'] as String?) ?? '').trim(),
+        emailPattern: ((raw['email_unconfirmed_pattern'] as String?) ?? '')
+            .trim(),
         pendingResetDate: _int(raw['pending_reset_date']),
       );
     } catch (e) {
@@ -6689,14 +6728,16 @@ class TdAccount extends ChangeNotifier {
       for (final m in info.members) {
         final role = _demoMemberRoles['$chatId:${m.userId}'];
         if (role == '已移除') continue;
-        members.add(TgChatMember(
-          userId: m.userId,
-          name: m.name,
-          username: m.username,
-          statusLabel: role ?? m.statusLabel,
-          photoFileId: m.photoFileId,
-          photoPath: m.photoPath,
-        ));
+        members.add(
+          TgChatMember(
+            userId: m.userId,
+            name: m.name,
+            username: m.username,
+            statusLabel: role ?? m.statusLabel,
+            photoFileId: m.photoFileId,
+            photoPath: m.photoPath,
+          ),
+        );
       }
       final links = _demoInviteLinkLists.putIfAbsent(chatId, () {
         final primary = _demoInviteLinks[chatId] ?? '';
@@ -6884,7 +6925,9 @@ class TdAccount extends ChangeNotifier {
         usageLimit: memberLimit,
         permanent: memberLimit <= 0,
       );
-      _demoInviteLinkLists.putIfAbsent(chatId, () => <TgInviteLink>[]).add(item);
+      _demoInviteLinkLists
+          .putIfAbsent(chatId, () => <TgInviteLink>[])
+          .add(item);
       notifyListeners();
       return item;
     }
@@ -6950,17 +6993,19 @@ class TdAccount extends ChangeNotifier {
           ? ['庆祝', '加载中', '好的', '开心']
           : ['$clean 结果 1', '$clean 结果 2', '$clean 结果 3'];
       for (var i = 0; i < titles.length; i++) {
-        results.add(TgGifResult(
-          id: 'demo-gif-$i',
-          title: titles[i],
-          documentId: 0,
-          accessHash: 0,
-          fileReference: '',
-          thumbFileId: 0,
-          mimeType: 'image/gif',
-          width: 240,
-          height: 160,
-        ));
+        results.add(
+          TgGifResult(
+            id: 'demo-gif-$i',
+            title: titles[i],
+            documentId: 0,
+            accessHash: 0,
+            fileReference: '',
+            thumbFileId: 0,
+            mimeType: 'image/gif',
+            width: 240,
+            height: 160,
+          ),
+        );
       }
       return TgGifSearchPage(
         queryId: ++_demoGifQueryId,
@@ -6981,18 +7026,20 @@ class TdAccount extends ChangeNotifier {
           if (item is! Map) continue;
           final doc = item['document'];
           if (doc is! Map) continue;
-          out.add(TgGifResult(
-            id: ((item['id'] as String?) ?? '').trim(),
-            title: ((item['title'] as String?) ?? '').trim(),
-            description: ((item['description'] as String?) ?? '').trim(),
-            documentId: _int(doc['id']),
-            accessHash: _int(doc['access_hash']),
-            fileReference: ((doc['file_reference'] as String?) ?? ''),
-            thumbFileId: _int(doc['thumb_file_id']),
-            mimeType: ((doc['mime_type'] as String?) ?? ''),
-            width: _int(item['width']),
-            height: _int(item['height']),
-          ));
+          out.add(
+            TgGifResult(
+              id: ((item['id'] as String?) ?? '').trim(),
+              title: ((item['title'] as String?) ?? '').trim(),
+              description: ((item['description'] as String?) ?? '').trim(),
+              documentId: _int(doc['id']),
+              accessHash: _int(doc['access_hash']),
+              fileReference: ((doc['file_reference'] as String?) ?? ''),
+              thumbFileId: _int(doc['thumb_file_id']),
+              mimeType: ((doc['mime_type'] as String?) ?? ''),
+              width: _int(item['width']),
+              height: _int(item['height']),
+            ),
+          );
         }
       }
       return TgGifSearchPage(
@@ -7008,15 +7055,17 @@ class TdAccount extends ChangeNotifier {
 
   Future<String?> downloadGifThumb(TgGifResult gif) {
     if (gif.thumbFileId <= 0) return Future<String?>.value(null);
-    return downloadStickerThumb(TgStickerResult(
-      id: gif.documentId,
-      accessHash: gif.accessHash,
-      fileReference: gif.fileReference,
-      thumbFileId: gif.thumbFileId,
-      mimeType: gif.mimeType,
-      width: gif.width,
-      height: gif.height,
-    ));
+    return downloadStickerThumb(
+      TgStickerResult(
+        id: gif.documentId,
+        accessHash: gif.accessHash,
+        fileReference: gif.fileReference,
+        thumbFileId: gif.thumbFileId,
+        mimeType: gif.mimeType,
+        width: gif.width,
+        height: gif.height,
+      ),
+    );
   }
 
   Future<bool> sendGif(
@@ -7434,6 +7483,7 @@ class TdAccount extends ChangeNotifier {
     }
     return maxId + 1;
   }
+
   void initDemo({int variant = 0, bool loginPreview = false}) {
     demo = true;
     authState = 'ready';

@@ -75,16 +75,24 @@ class MainActivity : FlutterActivity() {
                         result.success(link)
                     }
                     "openLinkSettings" -> {
-                        try {
-                            val intent = Intent(
-                                Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
-                                Uri.parse("package:$packageName"),
-                            )
-                            startActivity(intent)
-                            result.success(true)
-                        } catch (_: Exception) {
-                            result.success(false)
+                        val pkgUri = Uri.parse("package:$packageName")
+                        val candidates = listOf(
+                            Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, pkgUri),
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            },
+                        )
+                        var opened = false
+                        for (intent in candidates) {
+                            try {
+                                startActivity(intent)
+                                opened = true
+                                break
+                            } catch (_: Exception) {
+                                // 部分 ROM 没有默认打开链接设置页，回退到应用详情页。
+                            }
                         }
+                        result.success(opened)
                     }
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "filesDir" -> result.success(filesDir.absolutePath)
@@ -491,11 +499,20 @@ class MainActivity : FlutterActivity() {
         }
         val link = extractTelegramDeepLink(intent) ?: return
         val channel = platformChannel
-        if (channel != null) {
-            channel.invokeMethod("openDeepLink", link)
-        } else {
+        if (channel == null) {
             pendingDeepLink = link
+            return
         }
+        channel.invokeMethod("openDeepLink", link, object : MethodChannel.Result {
+            override fun success(result: Any?) {}
+            override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                // Flutter 侧尚未完成初始化时先暂存，等 takeInitialLink 取走。
+                pendingDeepLink = link
+            }
+            override fun notImplemented() {
+                pendingDeepLink = link
+            }
+        })
     }
 
     // 把系统文件选择器返回的 content URI 复制到应用缓存目录，供自研 MTProto 上传。

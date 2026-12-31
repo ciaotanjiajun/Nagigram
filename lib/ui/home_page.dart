@@ -140,10 +140,7 @@ class _HomePageState extends State<HomePage>
     Navigator.of(context)
         .push(
           MaterialPageRoute<void>(
-            builder: (_) => CallPage(
-              account: _trayAccount!,
-              callId: call.id,
-            ),
+            builder: (_) => CallPage(account: _trayAccount!, callId: call.id),
           ),
         )
         .whenComplete(() => _callPageOpen = false);
@@ -252,6 +249,12 @@ class _HomePageState extends State<HomePage>
   }
 
   void _openChatFromLink(int id, int? messageId) {
+    // 链接可能来自压在主页之上的二级页面（如翻译网页），先回到根路由，
+    // 否则主页会话已经切换但用户仍停在上层页面，看起来像没有跳转。
+    final nav = Navigator.maybeOf(context);
+    if (nav != null && nav.canPop()) {
+      nav.popUntil((route) => route.isFirst);
+    }
     final currentChat = _selectedChatId;
     if (_navIndex == 0 && currentChat != null) {
       if (currentChat == id && _focusMessageId == messageId) return;
@@ -303,16 +306,28 @@ class _HomePageState extends State<HomePage>
     final target = parseTelegramLinkTarget(url);
     if (target == null) return false;
     final acc = widget.state.account;
-    if (acc == null || acc.authState != 'ready') return true;
+    if (acc == null || acc.authState != 'ready') {
+      widget.state.core.log('link ignored: account not ready');
+      return true;
+    }
+    widget.state.core.log(
+      'link open user=${target.username ?? ''} chat=${target.chatId ?? ''} '
+      'msg=${target.messageId ?? ''} invite=${target.inviteHash ?? ''}',
+    );
     if (target.isInviteLink) {
       return _openInviteLink(acc, target.inviteHash!);
     }
     final route = await acc.resolveTelegramLink(target);
     if (!mounted) return true;
     if (route == null) {
-      _showLinkSnack('无法在应用内打开该链接：未找到频道或尚未加入');
+      final reason = (acc.lastError ?? '').trim();
+      widget.state.core.log('link resolve failed: $reason');
+      _showLinkSnack('无法在应用内打开该链接：${reason.isEmpty ? '未找到频道或尚未加入' : reason}');
       return true;
     }
+    widget.state.core.log(
+      'link resolved chat=${route.chatId} msg=${route.messageId ?? ''}',
+    );
     _openChatFromLink(route.chatId, route.messageId);
     return true;
   }
@@ -321,7 +336,9 @@ class _HomePageState extends State<HomePage>
     final info = await acc.inspectTelegramInvite(hash);
     if (!mounted) return true;
     if (info == null) {
-      _showLinkSnack('无法读取该邀请链接');
+      final reason = (acc.lastError ?? '').trim();
+      widget.state.core.log('invite inspect failed: $reason');
+      _showLinkSnack('无法读取该邀请链接${reason.isEmpty ? '' : '：$reason'}');
       return true;
     }
     if (info.chatId != 0) {

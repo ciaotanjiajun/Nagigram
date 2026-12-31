@@ -20,6 +20,12 @@ void main() {
       final s = parse('https://t.me/s/telegram/321')!;
       expect(s.username, 'telegram');
       expect(s.messageId, 321);
+      final bare = parse('t.me/channel_name/88')!;
+      expect(bare.username, 'channel_name');
+      expect(bare.messageId, 88);
+      final bareHost = parse('www.t.me/channel_name')!;
+      expect(bareHost.username, 'channel_name');
+      expect(bareHost.messageId, isNull);
     });
 
     test('解析私有频道帖子链接为 -100 频道 id', () {
@@ -53,7 +59,10 @@ void main() {
       expect(parse('javascript:alert(1)'), isNull);
       expect(parse('https://t.me/c/abc/1'), isNull);
       expect(parse('https://t.me/telegram/not-a-number'), isNull);
-      expect(parse('https://t.me/share/url?url=https%3A%2F%2Fexample.com'), isNull);
+      expect(
+        parse('https://t.me/share/url?url=https%3A%2F%2Fexample.com'),
+        isNull,
+      );
       expect(parse('https://t.me/addstickers/PackName'), isNull);
     });
   });
