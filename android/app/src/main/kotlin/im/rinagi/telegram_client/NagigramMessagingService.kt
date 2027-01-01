@@ -7,34 +7,43 @@ import com.google.firebase.messaging.RemoteMessage
 /// 这里只做 Android 系统回调与通知桥接。
 class NagigramMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
-        super.onNewToken(token)
-        if (token.isBlank()) return
-        getSharedPreferences(NagigramNotifications.PREFS, MODE_PRIVATE)
-            .edit()
-            .putString("fcm_token", token)
-            .apply()
-        NagigramFcmBus.publishToken(token)
+        try {
+            super.onNewToken(token)
+            if (token.isBlank()) return
+            getSharedPreferences(NagigramNotifications.PREFS, MODE_PRIVATE)
+                .edit()
+                .putString("fcm_token", token)
+                .apply()
+            NagigramFcmBus.publishToken(token)
+        } catch (t: Throwable) {
+            CrashLogger.log(applicationContext, "fcm_token", t)
+        }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        super.onMessageReceived(message)
-        val prefs = getSharedPreferences(NagigramNotifications.PREFS, MODE_PRIVATE)
-        val parsed = NagigramPushNative.decodeAndParse(
-            message.data,
-            prefs.getString("push_auth_key_hex", null),
-        ) ?: return
-        val title = parsed.title.ifBlank {
-            message.notification?.title?.trim().orEmpty().ifBlank { "Nagigram" }
+        try {
+            super.onMessageReceived(message)
+            val prefs = getSharedPreferences(NagigramNotifications.PREFS, MODE_PRIVATE)
+            val parsed = NagigramPushNative.decodeAndParse(
+                applicationContext,
+                message.data,
+                prefs.getString("push_auth_key_hex", null),
+            ) ?: return
+            val title = parsed.title.ifBlank {
+                message.notification?.title?.trim().orEmpty().ifBlank { "Nagigram" }
+            }
+            val body = parsed.body.ifBlank {
+                message.notification?.body?.trim().orEmpty().ifBlank { "收到一条新消息" }
+            }
+            NagigramNotifications.showMessage(
+                applicationContext,
+                title,
+                body,
+                parsed.chatId,
+                parsed.messageId,
+            )
+        } catch (t: Throwable) {
+            CrashLogger.log(applicationContext, "fcm_message", t)
         }
-        val body = parsed.body.ifBlank {
-            message.notification?.body?.trim().orEmpty().ifBlank { "收到一条新消息" }
-        }
-        NagigramNotifications.showMessage(
-            applicationContext,
-            title,
-            body,
-            parsed.chatId,
-            parsed.messageId,
-        )
     }
 }

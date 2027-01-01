@@ -8,14 +8,16 @@ void main() {
         {'emoji': '👍', 'count': 3, 'chosen': false},
         {'emoji': '❤️', 'count': 1, 'chosen': true},
         {'emoji': '', 'count': 2},
+        {'emoji': 123, 'count': 1},
         'bad',
       ]);
-      expect(list.length, 2);
+      expect(list.length, 3);
       expect(list[0].emoji, '👍');
       expect(list[0].count, 3);
       expect(list[0].chosen, isFalse);
       expect(list[1].emoji, '❤️');
       expect(list[1].chosen, isTrue);
+      expect(list[2].emoji, '123');
     });
 
     test('TgMessage.fromRaw 读取 reactions 字段', () {

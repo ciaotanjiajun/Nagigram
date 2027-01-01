@@ -88,28 +88,41 @@ object NagigramNotifications {
         }
     }
 
-    private fun loadAvatar(context: Context, chatId: Long?, title: String): Bitmap {
+    private fun loadAvatar(context: Context, chatId: Long?, title: String): Bitmap? {
         if (chatId != null && chatId != 0L) {
-            val dir = avatarDir(context)
-            val candidates = listOf(chatId, abs(chatId), -abs(chatId)).distinct()
-            for (id in candidates) {
-                val file = File(dir, "$id.img")
-                if (!file.exists()) continue
-                val bitmap = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-                if (bitmap != null) {
-                    val size = 192
-                    return if (bitmap.width == size && bitmap.height == size) {
-                        bitmap
-                    } else {
-                        Bitmap.createScaledBitmap(bitmap, size, size, true).also {
-                            if (it !== bitmap) bitmap.recycle()
+            try {
+                val dir = avatarDir(context)
+                val candidates = listOf(chatId, abs(chatId), -abs(chatId)).distinct()
+                for (id in candidates) {
+                    val file = File(dir, "$id.img")
+                    if (!file.exists()) continue
+                    val bitmap = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                    if (bitmap != null) {
+                        val size = 192
+                        if (bitmap.width == size && bitmap.height == size) {
+                            return bitmap
                         }
+                        val scaled = runCatching {
+                            Bitmap.createScaledBitmap(bitmap, size, size, true)
+                        }.getOrNull()
+                        if (scaled != null) {
+                            if (scaled !== bitmap) bitmap.recycle()
+                            return scaled
+                        }
+                        bitmap.recycle()
                     }
                 }
+            } catch (t: Throwable) {
+                CrashLogger.log(context, "notify_avatar", t)
             }
         }
-        // 没有缓存头像时按会话名生成首字头像，避免所有通知都退回软件图标。
-        return letterAvatar(title)
+        // 没有缓存头像或缓存头像损坏时按会话名生成首字头像，避免所有通知都退回软件图标。
+        return try {
+            letterAvatar(title)
+        } catch (t: Throwable) {
+            CrashLogger.log(context, "notify_letter_avatar", t)
+            null
+        }
     }
 
     private fun letterAvatar(title: String): Bitmap {
@@ -128,10 +141,16 @@ object NagigramNotifications {
         )
         val name = title.trim()
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val hash = name.fold(0) { acc, ch -> acc * 31 + ch.code }
-        paint.color = palette[abs(hash) % palette.size]
+        // 用 Long 计算并做正模，避免 Int 溢出到 Int.MIN_VALUE 时 abs 仍为负导致数组越界崩溃。
+        val hash = name.fold(0L) { acc, ch -> acc * 31L + ch.code }
+        val index = (((hash % palette.size) + palette.size) % palette.size).toInt()
+        paint.color = palette[index]
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
-        val letter = if (name.isEmpty()) "?" else String(Character.toChars(name.codePointAt(0)))
+        val letter = try {
+            if (name.isEmpty()) "?" else String(Character.toChars(name.codePointAt(0)))
+        } catch (_: Throwable) {
+            "?"
+        }
         paint.color = Color.WHITE
         paint.textAlign = Paint.Align.CENTER
         paint.typeface = Typeface.DEFAULT_BOLD
@@ -149,14 +168,53 @@ object NagigramNotifications {
         chatId: Long?,
         messageId: Long?,
     ) {
+        try {
+            showMessageUnchecked(context, title, body, chatId, messageId)
+        } catch (t: Throwable) {
+            CrashLogger.log(context, "notification", t)
+            // 通知样式构建失败时退回最小通知，绝不让消息到达引发进程崩溃。
+            try {
+                if (!enabled(context) || !canPost(context)) return
+                ensureChannel(context)
+                val safeTitle = title.trim().ifEmpty { "Nagigram" }
+                val safeBody = body.trim().ifEmpty { "收到一条新消息" }
+                val fallback = NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeBody)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .build()
+                NotificationManagerCompat.from(context).notify(
+                    fallbackNotificationId(chatId),
+                    fallback,
+                )
+            } catch (t2: Throwable) {
+                CrashLogger.log(context, "notification_fallback", t2)
+            }
+        }
+    }
+
+    private fun fallbackNotificationId(chatId: Long?): Int {
+        val raw = when {
+            chatId != null && chatId != 0L -> (chatId xor (chatId ushr 32)).toInt() and 0x7fffffff
+            else -> (System.currentTimeMillis() and 0x7fffffff).toInt()
+        }
+        return if (raw == 0) 1 else raw
+    }
+
+    private fun showMessageUnchecked(
+        context: Context,
+        title: String,
+        body: String,
+        chatId: Long?,
+        messageId: Long?,
+    ) {
         if (!enabled(context) || !canPost(context)) return
         ensureChannel(context)
         val safeTitle = title.trim().ifEmpty { "Nagigram" }
         val safeBody = body.trim().ifEmpty { "收到一条新消息" }
-        val notificationId = when {
-            chatId != null && chatId != 0L -> (chatId xor (chatId ushr 32)).toInt() and 0x7fffffff
-            else -> (System.currentTimeMillis() and 0x7fffffff).toInt()
-        }.let { if (it == 0) 1 else it }
+        val notificationId = fallbackNotificationId(chatId)
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -183,10 +241,6 @@ object NagigramNotifications {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             builder.setDefaults(NotificationCompat.DEFAULT_ALL)
         }
-        try {
-            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
-        } catch (_: SecurityException) {
-            // 权限在检查后被撤销时静默忽略，避免推送服务崩溃。
-        }
+        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
     }
 }

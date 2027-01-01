@@ -198,7 +198,12 @@ class RustCore {
       if (decoded is List) {
         for (final item in decoded) {
           if (item is Map && item['h'] is num && item['d'] is Map) {
-            cb((item['h'] as num).toInt(), Map<String, dynamic>.from(item['d'] as Map));
+            try {
+              cb((item['h'] as num).toInt(), Map<String, dynamic>.from(item['d'] as Map));
+            } catch (e, st) {
+              // 单条事件解析或回调失败不能中断事件轮询，更不能让异常逃出 Timer 回调。
+              log('event dispatch failed: $e\n$st');
+            }
           }
         }
         if (decoded.length < 400) break;

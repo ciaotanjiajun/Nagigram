@@ -513,7 +513,8 @@ class TgReaction {
 
   static TgReaction? fromRaw(dynamic raw) {
     if (raw is! Map) return null;
-    final emoji = ((raw['emoji'] ?? '') as String).trim();
+    final rawEmoji = raw['emoji'];
+    final emoji = (rawEmoji is String ? rawEmoji : '${rawEmoji ?? ''}').trim();
     if (emoji.isEmpty) return null;
     final count = raw['count'] is num
         ? (raw['count'] as num).toInt()

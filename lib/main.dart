@@ -45,7 +45,8 @@ Future<void> main() async {
   };
   ui.PlatformDispatcher.instance.onError = (error, stack) {
     _appendCrashLog(dataDir, 'PlatformDispatcher', error, stack);
-    return false;
+    // 已记录日志，返回 true 表示错误已处理，避免根 isolate 因异步异常被平台终止。
+    return true;
   };
   await runZonedGuarded(() async {
     try {

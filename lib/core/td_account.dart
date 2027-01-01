@@ -779,7 +779,12 @@ class TdAccount extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    _handleUpdate(type, data);
+    try {
+      _handleUpdate(type, data);
+    } catch (e, st) {
+      // 单条更新（包括新消息、编辑消息或机器人回调刷新）异常不能拖垮整个事件处理循环。
+      _core.log('handleEvent $type failed: $e\n$st');
+    }
   }
 
   String _friendlyError(int code, String raw) {

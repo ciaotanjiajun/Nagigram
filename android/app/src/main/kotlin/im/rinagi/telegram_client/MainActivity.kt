@@ -44,29 +44,10 @@ class MainActivity : FlutterActivity() {
     private var audioCompleted: Boolean = false
     private var audioError: String? = null
     private var pendingAudioOpen: MethodChannel.Result? = null
-    private var crashLoggerInstalled: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        installCrashLogger()
-    }
-
-    private fun installCrashLogger() {
-        if (crashLoggerInstalled) return
-        crashLoggerInstalled = true
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                val dir = File(File(filesDir, "Nagigram"), "logs")
-                dir.mkdirs()
-                val file = File(dir, "crash.log")
-                if (file.exists() && file.length() > 512 * 1024) file.writeText("")
-                val text = android.util.Log.getStackTraceString(throwable)
-                file.appendText("[${System.currentTimeMillis()}] thread=${thread.name}\n$text\n")
-            } catch (_: Throwable) {
-            }
-            previous?.uncaughtException(thread, throwable)
-        }
+        CrashLogger.install(this)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -379,7 +360,15 @@ class MainActivity : FlutterActivity() {
         val fcm = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nagigram/fcm")
         fcmChannel = fcm
         NagigramFcmBus.listener = { token ->
-            fcm.invokeMethod("fcmTokenChanged", token)
+            runOnUiThread {
+                try {
+                    if (!isFinishing && !isDestroyed) {
+                        fcm.invokeMethod("fcmTokenChanged", token)
+                    }
+                } catch (t: Throwable) {
+                    CrashLogger.log(applicationContext, "fcm_token_channel", t)
+                }
+            }
         }
         fcm.setMethodCallHandler { call, result ->
             when (call.method) {
