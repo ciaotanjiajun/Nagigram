@@ -286,7 +286,7 @@ fn set_last_error(core: &mut Core, msg: &str) {
     core.last_error = msg.to_string();
 }
 
-fn append_log(data_dir: &str, line: &str) {
+pub(crate) fn append_log(data_dir: &str, line: &str) {
     if data_dir.is_empty() {
         return;
     }
@@ -294,11 +294,51 @@ fn append_log(data_dir: &str, line: &str) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let path = PathBuf::from(data_dir).join("logs").join("app.log");
+    let dir = PathBuf::from(data_dir).join("logs");
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join("app.log");
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         use std::io::Write;
         let _ = writeln!(f, "[{ts}] {line}");
     }
+}
+
+static PANIC_LOG_DIR: OnceLock<String> = OnceLock::new();
+
+/// 安装全局 panic 钩子：任何线程 panic 时先把线程名、位置与信息写入 logs/panic.log，
+/// 便于真机上闪退后直接复制日志定位根因。
+fn install_panic_hook(data_dir: &str) {
+    if PANIC_LOG_DIR.set(data_dir.to_string()).is_err() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = PANIC_LOG_DIR.get() {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let thread = std::thread::current();
+            let name = thread.name().unwrap_or("unnamed").to_string();
+            let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "non-string panic payload".to_string()
+            };
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown".to_string());
+            let path = PathBuf::from(dir).join("logs").join("panic.log");
+            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+                use std::io::Write;
+                let _ = writeln!(f, "[{ts}] thread={name} loc={loc} msg={msg}");
+            }
+        }
+        previous(info);
+    }));
 }
 
 // ───────────────────────────── exports ─────────────────────────────
@@ -351,6 +391,7 @@ pub extern "C" fn tg_init(data_dir: *const c_char) -> i32 {
             return -2;
         }
         let _ = fs::create_dir_all(PathBuf::from(&dir).join("logs"));
+        install_panic_hook(&dir);
         let config = load_config(&dir);
         let mut core = match core_mutex().lock() {
             Ok(g) => g,

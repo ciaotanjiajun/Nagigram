@@ -13,21 +13,58 @@ import 'ui/home_page.dart';
 import 'ui/login_page.dart';
 import 'ui/theme.dart';
 
+/// 把 Dart 未捕获异常追加写入数据目录 logs/crash.log；没有数据目录时静默跳过。
+void _appendCrashLog(String? dataDir, String context, Object error, StackTrace? stack) {
+  final dir = dataDir?.trim() ?? '';
+  if (dir.isEmpty) return;
+  try {
+    final sep = Platform.pathSeparator;
+    final logs = Directory('$dir${sep}logs');
+    logs.createSync(recursive: true);
+    final file = File('${logs.path}${sep}crash.log');
+    if (file.existsSync() && file.lengthSync() > 512 * 1024) {
+      file.writeAsStringSync('', flush: true);
+    }
+    final now = DateTime.now().toIso8601String();
+    file.writeAsStringSync(
+      '[$now] $context\n$error\n${stack ?? ''}\n\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  } catch (_) {}
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppState? state;
   String? fatal;
-  try {
-    await TelegramLinks.instance.init();
-    state = await AppState.boot();
-    final view = ui.PlatformDispatcher.instance.views.first;
-    state.core.log(
-      'view physical=${view.physicalSize.width}x${view.physicalSize.height} dpr=${view.devicePixelRatio} logical=${view.physicalSize.width / view.devicePixelRatio}x${view.physicalSize.height / view.devicePixelRatio}',
-    );
-  } catch (e) {
-    fatal = e.toString();
-  }
-  runApp(TelegramApp(state: state, fatalError: fatal));
+  String? dataDir;
+  FlutterError.onError = (details) {
+    _appendCrashLog(dataDir, 'FlutterError', details.exception, details.stack);
+    FlutterError.presentError(details);
+  };
+  ui.PlatformDispatcher.instance.onError = (error, stack) {
+    _appendCrashLog(dataDir, 'PlatformDispatcher', error, stack);
+    return false;
+  };
+  await runZonedGuarded(() async {
+    try {
+      await TelegramLinks.instance.init();
+      final booted = await AppState.boot();
+      state = booted;
+      dataDir = booted.dataDir;
+      final view = ui.PlatformDispatcher.instance.views.first;
+      booted.core.log(
+        'view physical=${view.physicalSize.width}x${view.physicalSize.height} dpr=${view.devicePixelRatio} logical=${view.physicalSize.width / view.devicePixelRatio}x${view.physicalSize.height / view.devicePixelRatio}',
+      );
+    } catch (e, st) {
+      fatal = e.toString();
+      _appendCrashLog(dataDir, 'boot', e, st);
+    }
+    runApp(TelegramApp(state: state, fatalError: fatal));
+  }, (error, stack) {
+    _appendCrashLog(dataDir, 'runZoned', error, stack);
+  });
 }
 
 class TelegramApp extends StatefulWidget {

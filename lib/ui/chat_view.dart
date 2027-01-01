@@ -1141,6 +1141,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if (!mounted || entered == null) return;
           password = entered;
         }
+        final buttonLabel = button.text.length > 40
+            ? button.text.substring(0, 40)
+            : button.text;
+        widget.state.core.log(
+          'inline tap chat=${message.chatId} msg=${message.id} '
+          'kind=${button.kind.name} label=$buttonLabel data_len=${button.data.length}',
+        );
         setState(() => _inlineButtonBusy.add(key));
         try {
           final answer = await widget.account.answerCallbackQuery(
@@ -1150,10 +1157,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           );
           if (!mounted) return;
           final url = answer.url.trim();
+          final text = answer.text.trim();
+          widget.state.core.log(
+            'inline answer chat=${message.chatId} msg=${message.id} '
+            'text_len=${text.length} alert=${answer.showAlert} url_len=${url.length}',
+          );
           if (url.isNotEmpty) {
             await openLinkUrl(url, hashtagChatId: message.chatId);
+            if (!mounted) return;
           }
-          final text = answer.text.trim();
           if (text.isNotEmpty) {
             if (answer.showAlert) {
               await showDialog<void>(
@@ -1172,7 +1184,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               _toast(text);
             }
           }
-        } catch (e) {
+        } catch (e, st) {
+          widget.state.core.log(
+            'inline button error chat=${message.chatId} msg=${message.id}: $e',
+          );
+          widget.state.core.log('inline button stack: $st');
           if (mounted) _toast('按钮操作失败：${_errorText(e)}');
         } finally {
           if (mounted) setState(() => _inlineButtonBusy.remove(key));

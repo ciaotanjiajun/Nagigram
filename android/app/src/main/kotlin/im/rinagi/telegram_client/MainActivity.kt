@@ -9,6 +9,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -43,6 +44,30 @@ class MainActivity : FlutterActivity() {
     private var audioCompleted: Boolean = false
     private var audioError: String? = null
     private var pendingAudioOpen: MethodChannel.Result? = null
+    private var crashLoggerInstalled: Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        installCrashLogger()
+    }
+
+    private fun installCrashLogger() {
+        if (crashLoggerInstalled) return
+        crashLoggerInstalled = true
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val dir = File(File(filesDir, "Nagigram"), "logs")
+                dir.mkdirs()
+                val file = File(dir, "crash.log")
+                if (file.exists() && file.length() > 512 * 1024) file.writeText("")
+                val text = android.util.Log.getStackTraceString(throwable)
+                file.appendText("[${System.currentTimeMillis()}] thread=${thread.name}\n$text\n")
+            } catch (_: Throwable) {
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)

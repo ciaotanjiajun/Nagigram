@@ -330,6 +330,16 @@ impl NativeAccount {
         self.account_dir.join("mtproto_auth.bin")
     }
 
+    fn debug_log(&self, line: &str) {
+        let data_dir = self
+            .account_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::append_log(&data_dir, line);
+    }
+
     fn emit_auth(&mut self, state: &str) {
         self.emit_auth_state(state, Vec::new());
     }
@@ -1010,32 +1020,44 @@ fn chat_position(list: i32, order: i64, pinned: bool) -> Json {
 impl NativeAccount {
     pub fn run_worker_with_stop(mut self, rx: Receiver<String>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.start();
-        loop {
-            if stop.load(std::sync::atomic::Ordering::Relaxed) { break; }
-            // 先处理排队的调用，避免每次请求都额外等一个轮询间隔。
-            match rx.try_recv() {
-                Ok(line) => {
-                    let resp = self.handle_line(&line);
-                    self.emit_response(resp);
-                    self.flush_file_index();
-                    continue;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            // 单步异常不让账号工作线程整个退出：panic 由全局钩子写入 logs/panic.log 后继续处理后续请求。
+            let keep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.worker_tick(&rx)));
+            match keep {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(TryRecvError::Disconnected) => break,
-                Err(TryRecvError::Empty) => {}
-            }
-            self.poll_updates();
-            self.flush_file_index();
-            self.step_stream_downloads();
-            match rx.recv_timeout(Duration::from_millis(8)) {
-                Ok(line) => {
-                    let resp = self.handle_line(&line);
-                    self.emit_response(resp);
-                    self.flush_file_index();
-                }
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+    }
+
+    fn worker_tick(&mut self, rx: &Receiver<String>) -> bool {
+        // 先处理排队的调用，避免每次请求都额外等一个轮询间隔。
+        match rx.try_recv() {
+            Ok(line) => {
+                let resp = self.handle_line(&line);
+                self.emit_response(resp);
+                self.flush_file_index();
+                return true;
+            }
+            Err(TryRecvError::Disconnected) => return false,
+            Err(TryRecvError::Empty) => {}
+        }
+        self.poll_updates();
+        self.flush_file_index();
+        self.step_stream_downloads();
+        match rx.recv_timeout(Duration::from_millis(8)) {
+            Ok(line) => {
+                let resp = self.handle_line(&line);
+                self.emit_response(resp);
+                self.flush_file_index();
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+        true
     }
 
     fn emit_response(&self, v: Json) {
@@ -3392,26 +3414,49 @@ impl NativeAccount {
         let payload = req.get("payload");
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let mut fields: Vec<(&str, TlValue)> = vec![("peer", object(peer)), ("msg_id", int(msg_id))];
+        let mut data_len = 0usize;
+        let mut pname_log = "none".to_string();
         if let Some(p) = payload {
             let pname = p.text_of("@type");
+            pname_log = pname.clone();
             if pname == "callbackQueryPayloadGame" {
                 fields.push(("game", bool_val(true)));
             } else {
                 let data = base64_decode(&p.text_of("data"));
+                data_len = data.len();
                 fields.push(("data", bytes(data)));
                 if pname == "callbackQueryPayloadDataWithPassword" {
                     fields.push(("password", string(p.text_of("password"))));
                 }
             }
         }
+        self.debug_log(&format!(
+            "callback answer send chat={chat_id} msg={msg_id} payload={pname_log} data_len={data_len}"
+        ));
         let call = obj("messages.getBotCallbackAnswer", fields);
-        let res = self.call(call)?;
-        Ok(Json::obj(vec![
-            ("@type", "callbackQueryAnswer".into()),
-            ("text", res.get_str("message").into()),
-            ("show_alert", res.get_bool("alert").into()),
-            ("url", res.get_str("url").into()),
-        ]))
+        match self.call(call) {
+            Ok(res) => {
+                self.debug_log(&format!(
+                    "callback answer ok chat={chat_id} msg={msg_id} alert={} text_len={} url_len={}",
+                    res.get_bool("alert"),
+                    res.get_str("message").len(),
+                    res.get_str("url").len()
+                ));
+                Ok(Json::obj(vec![
+                    ("@type", "callbackQueryAnswer".into()),
+                    ("text", res.get_str("message").into()),
+                    ("show_alert", res.get_bool("alert").into()),
+                    ("url", res.get_str("url").into()),
+                ]))
+            }
+            Err(e) => {
+                self.debug_log(&format!(
+                    "callback answer err chat={chat_id} msg={msg_id} code={} message={}",
+                    e.code, e.message
+                ));
+                Err(e)
+            }
+        }
     }
 
     fn build_push_token_call(&self, dev: &Json) -> Result<TlObject, RpcError> {
