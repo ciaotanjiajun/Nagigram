@@ -187,6 +187,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool _suppressOlderGrowth = false;
   TgMessage? _replyTarget;
   TgMessage? _editTarget;
+  Timer? _liveSyncTimer;
+  bool _liveSyncing = false;
 
   /// 记住每个会话离开前的滚动位置，站内链接跳转后返回能回到原来的消息页面。
   static final Map<int, double> _scrollMemory = <int, double>{};
@@ -207,6 +209,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       );
     }
     _inputCtrl.addListener(_onInputChanged);
+    _startLiveSync();
     final focus = widget.focusMessageId;
     _focusMessageId = focus;
     if (focus == null || focus <= 0) {
@@ -237,8 +240,26 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     });
   }
 
+  /// 会话页在前台打开时每 2 秒轻量同步一次最新消息，作为推送丢失时的兜底：
+  /// 实时推送到达会立即显示，推送延迟或漏掉时也能在很短时间内自动补齐，无需退出重进。
+  void _startLiveSync() {
+    _liveSyncTimer?.cancel();
+    _liveSyncTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!mounted || _openingChat || _liveSyncing) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      _liveSyncing = true;
+      unawaited(
+        widget.account
+            .syncChatLatest(widget.chatId)
+            .whenComplete(() => _liveSyncing = false),
+      );
+    });
+  }
+
   @override
   void dispose() {
+    _liveSyncTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     if (_reverseList && _scrollCtrl.hasClients) {
       _scrollMemory[widget.chatId] = _scrollCtrl.offset;
@@ -2009,6 +2030,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Future<void> _openAttachmentMenu() async {
     if (_sending || _sendingMedia) return;
+    // 打开附件菜单前先释放输入框焦点，否则 Android 在底部弹窗返回时会
+    // 把输入法焦点还给输入框，自动弹出键盘。
+    _inputFocus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -2085,7 +2110,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         );
       },
     );
-    if (action == null || !mounted) return;
+    if (!mounted) return;
+    if (action == null) {
+      _inputFocus.unfocus();
+      return;
+    }
     _handleAttachmentAction(action);
   }
 
@@ -2218,15 +2247,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (picked == '1h') return now.add(const Duration(hours: 1));
     if (picked == '3h') return now.add(const Duration(hours: 3));
     if (picked == 'tomorrow9') {
-      final d = DateTime(now.year, now.month, now.day).add(
-        const Duration(days: 1),
-      );
+      final d = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).add(const Duration(days: 1));
       return DateTime(d.year, d.month, d.day, 9);
     }
     if (picked == 'tomorrow20') {
-      final d = DateTime(now.year, now.month, now.day).add(
-        const Duration(days: 1),
-      );
+      final d = DateTime(
+        now.year,
+        now.month,
+        now.day,
+      ).add(const Duration(days: 1));
       return DateTime(d.year, d.month, d.day, 20);
     }
     final initial = now.add(const Duration(hours: 1));
@@ -2977,7 +3010,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                           : (_editTarget != null ? '保存' : '发送 · 长按定时发送'),
                       child: FilledButton(
                         onPressed: (_sending || _sendingMedia) ? null : _send,
-                        onLongPress: (_sending || _sendingMedia || _editTarget != null)
+                        onLongPress:
+                            (_sending || _sendingMedia || _editTarget != null)
                             ? null
                             : () => unawaited(_scheduleCurrentDraft()),
                         style: FilledButton.styleFrom(
@@ -5301,9 +5335,8 @@ class _ScheduledMessagesSheetState extends State<_ScheduledMessagesSheet> {
       setState(() {
         _items = _items.where((x) => x.id != m.id).toList(growable: false);
       });
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('已取消定时消息')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已取消定时消息')));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -5460,10 +5493,7 @@ class _ScheduledMessagesSheetState extends State<_ScheduledMessagesSheet> {
                       m.text.trim().isEmpty ? '[非文字消息]' : m.text.trim(),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: scheme.onSurface,
-                      ),
+                      style: TextStyle(fontSize: 13.5, color: scheme.onSurface),
                     ),
                     const SizedBox(height: 3),
                     Text(

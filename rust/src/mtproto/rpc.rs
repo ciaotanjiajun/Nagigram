@@ -546,8 +546,19 @@ impl MtClient {
                 }
                 return decode_rpc_result(&rest);
             }
+            CTOR_GZIP_PACKED => {
+                let packed = match r.read_bytes() {
+                    Ok(b) => b,
+                    Err(e) => return Incoming::Error(RpcError::new(-1, e)),
+                };
+                match gunzip(&packed) {
+                    Ok(inner) => self.handle_incoming(&inner, want_msg_id),
+                    Err(e) => Incoming::Error(RpcError::new(-1, format!("GZIP 数据解压失败：{e}"))),
+                }
+            }
             CTOR_MSG_CONTAINER => {
                 let count = r.read_i32().unwrap_or(0);
+                let mut terminal: Option<Incoming> = None;
                 for _ in 0..count.clamp(0, 10000) {
                     let _inner_msg_id = r.read_i64().unwrap_or(0);
                     let _seq = r.read_i32().unwrap_or(0);
@@ -561,10 +572,16 @@ impl MtClient {
                     };
                     match self.handle_incoming(&inner, want_msg_id) {
                         Incoming::Pending => continue,
-                        other => return other,
+                        other => {
+                            // 同一个 msg_container 里可能先放 rpc_result 再跟 update/updates；
+                            // 不能拿到响应就立刻返回，否则会丢掉后面的推送更新。
+                            if terminal.is_none() {
+                                terminal = Some(other);
+                            }
+                        }
                     }
                 }
-                Incoming::Pending
+                terminal.unwrap_or(Incoming::Pending)
             }
             CTOR_NEW_SESSION_CREATED => {
                 let _first = r.read_i64();

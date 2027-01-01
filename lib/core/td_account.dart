@@ -269,6 +269,7 @@ class TdAccount extends ChangeNotifier {
   final Map<int, int> _videoStreamOffsets = {};
   final Set<int> _videoPrepared = {};
   final Set<int> _historyLoading = {};
+  final Set<int> _latestSyncBusy = <int>{};
 
   /// 群组匿名管理员 / 频道发送者等 senderChat 资料的已请求集合，
   /// 包括请求中与请求失败的会话，避免每次重建都重复 getChat 造成请求风暴。
@@ -1713,6 +1714,43 @@ class TdAccount extends ChangeNotifier {
       }
     } finally {
       _resumeAvatars();
+    }
+  }
+
+  /// 仅拉取当前会话最新一小段消息并合并，用于会话页打开期间的实时兜底刷新。
+  /// 不改已读状态、不暂停头像，也不清空已经加载的更早历史；有本地待发送消息时跳过，
+  /// 避免服务端消息与本地临时消息短暂重复。
+  Future<bool> syncChatLatest(int chatId) async {
+    if (demo || chatId == 0 || !isReady) return false;
+    final current = messages[chatId];
+    if (current != null && current.any((m) => m.pending || m.id < 0)) {
+      return false;
+    }
+    if (!_latestSyncBusy.add(chatId)) return false;
+    try {
+      final res = await invokeChecked('getChatHistory', {
+        'chat_id': chatId,
+        'from_message_id': 0,
+        'offset': 0,
+        'limit': 30,
+        'only_local': false,
+      }, const Duration(seconds: 12));
+      final rawMsgs = res['messages'];
+      if (rawMsgs is! List) return false;
+      var changed = false;
+      for (final raw in rawMsgs.reversed) {
+        if (raw is Map) {
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          if (m.chatId != chatId) continue;
+          if (_upsertMessage(m)) changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+      return changed;
+    } catch (_) {
+      return false;
+    } finally {
+      _latestSyncBusy.remove(chatId);
     }
   }
 
@@ -6432,11 +6470,17 @@ class TdAccount extends ChangeNotifier {
     if (set.isEmpty) _videoMessages.remove(m.videoFileId);
   }
 
-  void _upsertMessage(TgMessage m) {
+  bool _upsertMessage(TgMessage m) {
     final list = messages.putIfAbsent(m.chatId, () => []);
     final idx = list.indexWhere((x) => x.id == m.id);
     if (idx >= 0) {
       final old = list[idx];
+      final oldMarkup = old.rawSource?['reply_markup']?.toString() ?? '';
+      final newMarkup = m.rawSource?['reply_markup']?.toString() ?? '';
+      final changed =
+          old.text != m.text ||
+          old.editDate != m.editDate ||
+          oldMarkup != newMarkup;
       _unregisterVideoMessage(old);
       if (old.translation != null) m.translation = old.translation;
       if (m.speechRecognitionText.isEmpty &&
@@ -6463,12 +6507,16 @@ class TdAccount extends ChangeNotifier {
       if (m.stickerPath.isEmpty && old.stickerPath.isNotEmpty)
         m.stickerPath = old.stickerPath;
       list[idx] = m;
+      _registerVideoMessage(m);
+      _markMessageCacheDirty(m.chatId);
+      return changed;
     } else {
       list.add(m);
       list.sort((a, b) => a.id.compareTo(b.id));
+      _registerVideoMessage(m);
+      _markMessageCacheDirty(m.chatId);
+      return true;
     }
-    _registerVideoMessage(m);
-    _markMessageCacheDirty(m.chatId);
   }
 
   void _replaceMessage(int chatId, int oldId, TgMessage fresh) {

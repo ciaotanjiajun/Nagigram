@@ -110,6 +110,8 @@ pub struct NativeAccount {
     need_updates_sync: bool,
     next_updates_sync_at: i64,
     next_reconnect_at: i64,
+    /// 最近一次发送应用层心跳的时间，避免长时间空闲被 Telegram 服务端回收会话。
+    last_ping_at: i64,
 }
 
 #[derive(Clone)]
@@ -328,6 +330,7 @@ impl NativeAccount {
             need_updates_sync: false,
             next_updates_sync_at: 0,
             next_reconnect_at: 0,
+            last_ping_at: 0,
         };
         acc.load_file_index();
         acc.load_updates_state();
@@ -661,6 +664,7 @@ impl NativeAccount {
     pub fn poll_updates(&mut self) {
         self.poll_qr_if_needed();
         self.ensure_connected_if_needed();
+        self.keepalive_if_needed();
         if self.client.is_none() {
             self.save_updates_state_if_dirty();
             return;
@@ -699,6 +703,27 @@ impl NativeAccount {
             self.process_update_bytes(&raw);
         }
         self.save_updates_state_if_dirty();
+    }
+
+    /// Telegram 服务端约 75 秒收不到客户端消息就会回收会话；没有应用层心跳时，
+    /// 移动网络或代理链路下连接会静默失效，表现就是一直收不到新推送，重新进入会话触发 RPC 才刷新。
+    /// 每 25 秒发送一次 ping_delay_disconnect，让服务端保持会话并把断线尽快暴露给重连逻辑。
+    fn keepalive_if_needed(&mut self) {
+        if self.client.is_none() || self.auth_state != "authorizationStateReady" {
+            return;
+        }
+        let now = now_secs() as i64;
+        if self.last_ping_at > 0 && now - self.last_ping_at < 25 {
+            return;
+        }
+        self.last_ping_at = now;
+        let ping = obj("ping_delay_disconnect", vec![
+            ("ping_id", long(random_i64())),
+            ("disconnect_delay", int(75)),
+        ]);
+        if let Err(e) = self.call(ping) {
+            self.debug_log(&format!("心跳 ping 失败：{} {}", e.code, e.message));
+        }
     }
 
     fn ensure_connected_if_needed(&mut self) {
@@ -3767,7 +3792,56 @@ fn tl_entities_from_td(list: Option<&[Json]>) -> Vec<TlValue> {
 }
 
 impl NativeAccount {
+    /// 频道 access_hash 过期、或此前只缓存到 min 频道时，messages.sendMessage 会返回
+    /// CHANNEL_INVALID。重新拉取完整会话列表，用 getDialogs 返回的真实 channel 对象刷新
+    /// 本地记录（保留置顶、未读、最近消息等界面字段）后再重试。
+    fn refresh_channel_access_from_dialogs(&mut self) -> bool {
+        let call = obj("messages.getDialogs", vec![
+            ("offset_date", int(0)),
+            ("offset_id", int(0)),
+            ("offset_peer", object(input_peer_empty())),
+            ("limit", int(200)),
+            ("hash", long(0)),
+        ]);
+        match self.call(call) {
+            Ok(res) => !ctor_is(&res, "messages.dialogsNotModified"),
+            Err(e) => {
+                self.debug_log(&format!("刷新频道 access_hash 失败：{} {}", e.code, e.message));
+                false
+            }
+        }
+    }
+
     fn send_message(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let is_channel = chat_id < -1_000_000_000_000;
+        if is_channel {
+            let missing_hash = self
+                .chats
+                .get(&chat_id)
+                .map(|r| r.kind == 2 && r.access_hash == 0)
+                .unwrap_or(false);
+            if missing_hash {
+                self.refresh_channel_access_from_dialogs();
+            }
+        }
+        match self.send_message_once(req) {
+            Ok(v) => Ok(v),
+            Err(e) if is_channel && e.message.contains("CHANNEL_INVALID") => {
+                self.debug_log(&format!(
+                    "发送消息返回 CHANNEL_INVALID chat={chat_id}，刷新频道 access_hash 后重试"
+                ));
+                if self.refresh_channel_access_from_dialogs() {
+                    self.send_message_once(req)
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn send_message_once(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         let content = req.get("input_message_content").or_else(|| req.get("content")).ok_or_else(|| RpcError::new(400, "缺少消息内容"))?;
         if let Some(sid) = Self::secret_id_from_chat_id(chat_id) {
