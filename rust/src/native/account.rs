@@ -5547,14 +5547,14 @@ impl NativeAccount {
         Ok(empty_ok())
     }
 
-    fn set_chat_mute_impl(&mut self, req: &Json) -> Result<Json, RpcError> {
-        let chat_id = j_i64(req, "chat_id");
-        let settings = req.get("notification_settings");
-        let mute_for = settings.and_then(|s| s.get("mute_for")).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let until = if mute_for > 0 { now_secs().saturating_add(mute_for) } else { 0 };
+    fn update_chat_notify_settings_call(
+        &mut self,
+        chat_id: i64,
+        until: i32,
+        show: Option<bool>,
+    ) -> Result<(), RpcError> {
         let peer = self.peer_for_chat(chat_id).ok_or_else(|| RpcError::new(404, "会话不存在"))?;
         let mut ns_fields: Vec<(&str, TlValue)> = vec![("mute_until", int(until))];
-        let show = settings.and_then(|s| s.get("show_preview")).and_then(|v| v.as_bool());
         if let Some(v) = show { ns_fields.push(("show_previews", bool_val(v))); }
         let notify_peer = obj("inputNotifyPeer", vec![("peer", object(peer))]);
         let call = obj("account.updateNotifySettings", vec![
@@ -5562,6 +5562,40 @@ impl NativeAccount {
             ("settings", object(obj("inputPeerNotifySettings", ns_fields))),
         ]);
         self.call(call)?;
+        Ok(())
+    }
+
+    fn set_chat_mute_impl(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let settings = req.get("notification_settings");
+        let mute_for = settings.and_then(|s| s.get("mute_for")).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let until = if mute_for > 0 { now_secs().saturating_add(mute_for) } else { 0 };
+        let show = settings.and_then(|s| s.get("show_preview")).and_then(|v| v.as_bool());
+        let is_channel = chat_id < -1_000_000_000_000;
+        if is_channel {
+            let missing_hash = self
+                .chats
+                .get(&chat_id)
+                .map(|r| r.kind == 2 && r.access_hash == 0)
+                .unwrap_or(false);
+            if missing_hash {
+                self.refresh_channel_access_from_dialogs();
+            }
+        }
+        match self.update_chat_notify_settings_call(chat_id, until, show) {
+            Ok(()) => {}
+            Err(e) if is_channel && e.message.contains("CHANNEL_INVALID") => {
+                self.debug_log(&format!(
+                    "设置免打扰返回 CHANNEL_INVALID chat={chat_id}，刷新频道 access_hash 后重试"
+                ));
+                if self.refresh_channel_access_from_dialogs() {
+                    self.update_chat_notify_settings_call(chat_id, until, show)?;
+                } else {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
         let show_preview_value = show.unwrap_or_else(|| {
             self.chats.get(&chat_id).map(|c| c.notify_show_previews).unwrap_or(true)
         });
