@@ -187,6 +187,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool _focusScrolled = false;
   int? _focusMessageId;
   bool _sending = false;
+  bool _joiningChat = false;
+  int _focusSeekToken = 0;
   bool _sendingMedia = false;
   bool _messageMenuOpen = false;
   final Set<int> _selectedIds = <int>{};
@@ -1036,6 +1038,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         senderAvatarPath: showSender ? widget.account.senderAvatarOf(m) : '',
         replyPreview: m.replyToMessageId > 0 ? m.replyPreviewFor(replied) : '',
         replyAuthor: repliedName,
+        onReplyTap: m.replyToMessageId > 0
+            ? () => unawaited(
+                _jumpToMessageId(m.replyToMessageId, towardOlder: true),
+              )
+            : null,
         onMenu: (ctx) => _showMessageMenu(m, anchorContext: ctx),
         onOpenContact: () => _openContact(m),
         onInlineButton: (button, key) => _tapInlineButton(m, button, key),
@@ -1512,17 +1519,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ),
     );
     if (picked == null || !mounted) return;
-    final exists = widget.account
-        .messagesOf(widget.chatId)
-        .any((m) => m.id == picked.id);
-    setState(() {
-      _focusMessageId = picked.id;
-      _focusScrolled = false;
-      _selectedIds.clear();
-    });
-    if (!exists) {
-      await widget.account.openChatAtMessage(widget.chatId, picked.id);
-    }
+    await _jumpToMessageId(picked.id);
   }
 
   Future<void> _openChatInfo() async {
@@ -1540,6 +1537,176 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       } else if (Navigator.of(context).canPop()) {
         Navigator.of(context).pop();
       }
+    }
+  }
+
+  Widget _buildJoinBar(TgChat chat) {
+    final scheme = Theme.of(context).colorScheme;
+    final label = chat.isChannel ? '加入频道' : '加入群组';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(
+          top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: chatContentMaxWidth),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _joiningChat ? null : () => _joinCurrentChat(chat),
+                icon: _joiningChat
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.group_add_rounded, size: 20),
+                label: Text(_joiningChat ? '正在加入' : label),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReadOnlyChannelBar() {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(
+          top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.campaign_outlined,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '已加入频道 · 仅管理员可发言',
+              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _joinCurrentChat(TgChat chat) async {
+    if (_joiningChat) return;
+    setState(() => _joiningChat = true);
+    final ok = await widget.account.joinChatById(chat.id);
+    if (!mounted) return;
+    setState(() => _joiningChat = false);
+    if (!ok) {
+      _toast(widget.account.lastError ?? '加入失败');
+      return;
+    }
+    final updated = widget.account.chats[chat.id];
+    if (updated != null && updated.isChannel && !updated.canPost) {
+      _toast('已加入频道，仅管理员可发言');
+    } else {
+      _toast(chat.isChannel ? '已加入频道' : '已加入群组');
+    }
+  }
+
+  Future<void> _jumpToMessageId(int targetId, {bool? towardOlder}) async {
+    if (targetId <= 0) return;
+    final exists = widget.account
+        .messagesOf(widget.chatId)
+        .any((m) => m.id == targetId);
+    if (!exists) {
+      await widget.account.openChatAtMessage(widget.chatId, targetId);
+    }
+    if (!mounted) return;
+    final found = widget.account
+        .messagesOf(widget.chatId)
+        .any((m) => m.id == targetId);
+    if (!found) {
+      _toast('原消息不存在或已删除');
+      return;
+    }
+    final token = ++_focusSeekToken;
+    setState(() {
+      _focusMessageId = targetId;
+      _focusScrolled = false;
+      _selectedIds.clear();
+    });
+    unawaited(_seekFocusMessage(targetId, token, towardOlder: towardOlder));
+  }
+
+  Future<void> _seekFocusMessage(int id, int token, {bool? towardOlder}) async {
+    for (var attempt = 0; attempt < 48; attempt++) {
+      if (!mounted || token != _focusSeekToken || _focusMessageId != id) {
+        return;
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || token != _focusSeekToken || _focusMessageId != id) {
+        return;
+      }
+      final targetContext = _focusKey.currentContext;
+      if (targetContext != null) {
+        if (_focusScrolled) return;
+        _focusScrolled = true;
+        await Scrollable.ensureVisible(
+          targetContext,
+          alignment: 0.42,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+        if (mounted && token == _focusSeekToken && _focusMessageId == id) {
+          setState(() => _focusMessageId = null);
+        }
+        return;
+      }
+      if (!_scrollCtrl.hasClients || !_reverseList) continue;
+      final position = _scrollCtrl.position;
+      if (position.maxScrollExtent <= 0) continue;
+      final messages = widget.account.messagesOf(widget.chatId);
+      final index = messages.indexWhere((m) => m.id == id);
+      if (index < 0) return;
+      final bool older;
+      if (towardOlder != null) {
+        older = towardOlder;
+      } else {
+        final progress = (position.pixels / position.maxScrollExtent).clamp(
+          0.0,
+          1.0,
+        );
+        final estimatedIndex = (1 - progress) * (messages.length - 1);
+        older = index < estimatedIndex;
+      }
+      final delta = position.viewportDimension * 0.8;
+      final next = older
+          ? (position.pixels + delta).clamp(0.0, position.maxScrollExtent)
+          : (position.pixels - delta).clamp(0.0, position.maxScrollExtent);
+      if ((next - position.pixels).abs() < 1) break;
+      _scrollCtrl.jumpTo(next);
+    }
+    if (mounted && token == _focusSeekToken && _focusMessageId == id) {
+      setState(() => _focusMessageId = null);
+      _toast('未找到原消息，可能已超出已加载的历史记录');
     }
   }
 
@@ -2885,9 +3052,23 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                         displayItems.length,
                                         i,
                                       )];
+                                  final focused =
+                                      _focusMessageId != null &&
+                                      item.containsId(_focusMessageId!);
                                   return KeyedSubtree(
                                     key: ValueKey<int>(item.id),
-                                    child: _buildDisplayItem(item),
+                                    child: Container(
+                                      key: focused ? _focusKey : null,
+                                      decoration: focused
+                                          ? BoxDecoration(
+                                              color: scheme.secondaryContainer
+                                                  .withValues(alpha: 0.3),
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                            )
+                                          : null,
+                                      child: _buildDisplayItem(item),
+                                    ),
                                   );
                                 },
                               )
@@ -2974,7 +3155,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             },
           ),
         ),
-        if (!_selectionMode)
+        if (!_selectionMode &&
+            (chat.isChannel || chat.isGroup) &&
+            !chat.isMember)
+          _buildJoinBar(chat)
+        else if (!_selectionMode && chat.isChannel && !chat.canPost)
+          _buildReadOnlyChannelBar()
+        else if (!_selectionMode)
           Container(
             padding: compactLandscape
                 ? const EdgeInsets.fromLTRB(12, 6, 12, 8)
@@ -3278,6 +3465,7 @@ class _MessageBubble extends StatelessWidget {
     this.senderAvatarPath = '',
     this.replyPreview = '',
     this.replyAuthor = '',
+    this.onReplyTap,
     this.onMenu,
     this.onOpenContact,
     this.onInlineButton,
@@ -3310,6 +3498,7 @@ class _MessageBubble extends StatelessWidget {
   final String senderAvatarPath;
   final String replyPreview;
   final String replyAuthor;
+  final VoidCallback? onReplyTap;
   final void Function(BuildContext)? onMenu;
   final VoidCallback? onOpenContact;
   final void Function(TgInlineButton button, String key)? onInlineButton;
@@ -3515,52 +3704,58 @@ class _MessageBubble extends StatelessWidget {
     if (replyPreview.trim().isEmpty) return const SizedBox.shrink();
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      decoration: BoxDecoration(
+      child: Material(
         color: fg.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 3,
-            height: 30,
-            decoration: BoxDecoration(
-              color: fg.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onReplyTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                if (replyAuthor.trim().isNotEmpty)
-                  Text(
-                    replyAuthor,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: fg.withValues(alpha: 0.85),
-                    ),
+                Container(
+                  width: 3,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: fg.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                Text(
-                  replyPreview,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: fg.withValues(alpha: 0.72),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (replyAuthor.trim().isNotEmpty)
+                        Text(
+                          replyAuthor,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: fg.withValues(alpha: 0.85),
+                          ),
+                        ),
+                      Text(
+                        replyPreview,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: fg.withValues(alpha: 0.72),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }

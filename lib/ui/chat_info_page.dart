@@ -27,6 +27,7 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
   String? _error;
   TgChatInfo? _info;
   bool _busy = false;
+  bool _membersLoading = false;
   final TextEditingController _memberCtrl = TextEditingController();
 
   @override
@@ -58,6 +59,52 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
       _loading = false;
       _error = info == null ? (widget.account.lastError ?? '加载会话资料失败') : null;
     });
+  }
+
+  Future<void> _joinChat() async {
+    final info = _info;
+    if (info == null || _busy) return;
+    setState(() => _busy = true);
+    final ok = await widget.account.joinChatById(widget.chatId);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) {
+      await _load();
+      if (!mounted) return;
+      _snack(info.isChannel ? '已加入频道' : '已加入群组');
+    } else {
+      _snack(widget.account.lastError ?? '加入失败');
+    }
+  }
+
+  Future<void> _loadMoreMembers() async {
+    final info = _info;
+    if (info == null || _membersLoading || info.supergroupId <= 0) return;
+    setState(() => _membersLoading = true);
+    try {
+      final page = await widget.account.loadSupergroupMembersPage(
+        info.supergroupId,
+        offset: info.membersNextOffset,
+        limit: 200,
+      );
+      if (!mounted) return;
+      final seen = info.members.map((member) => member.userId).toSet();
+      final added = page.members
+          .where((member) => seen.add(member.userId))
+          .toList();
+      setState(() {
+        info.members.addAll(added);
+        if (page.totalCount > info.memberCount) {
+          info.memberCount = page.totalCount;
+        }
+        info.membersNextOffset = page.nextOffset;
+        info.hasMoreMembers = page.hasMore;
+      });
+    } catch (e) {
+      _snack(widget.account.lastError ?? '加载成员失败');
+    } finally {
+      if (mounted) setState(() => _membersLoading = false);
+    }
   }
 
   Future<void> _copy(String text, String label) async {
@@ -530,6 +577,19 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                       ],
                       _buildMembersCard(info),
                     ],
+                    if (!info.isMember && chat != null) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 46,
+                        child: FilledButton.icon(
+                          onPressed: TouchFeedback.onTap(
+                            _busy ? null : _joinChat,
+                          ),
+                          icon: const Icon(Icons.group_add_rounded),
+                          label: Text(info.isChannel ? '加入频道' : '加入群组'),
+                        ),
+                      ),
+                    ],
                     if (info.isMember && !info.isSelf && chat != null) ...[
                       const SizedBox(height: 6),
                       SizedBox(
@@ -912,7 +972,10 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
               const SizedBox(width: 6),
               if (info.memberCount > 0)
                 Text(
-                  '${info.memberCount}',
+                  info.members.isNotEmpty &&
+                          info.members.length < info.memberCount
+                      ? '${info.members.length} / ${info.memberCount}'
+                      : '${info.memberCount}',
                   style: TextStyle(
                     fontSize: 13.5,
                     color: scheme.onSurfaceVariant,
@@ -981,6 +1044,24 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                 ),
               );
             }),
+          if (info.hasMoreMembers) ...[
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton.icon(
+                onPressed: TouchFeedback.onTap(
+                  _membersLoading ? null : _loadMoreMembers,
+                ),
+                icon: _membersLoading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.expand_more_rounded),
+                label: Text(_membersLoading ? '正在加载成员' : '加载更多成员'),
+              ),
+            ),
+          ],
         ],
       ),
     );

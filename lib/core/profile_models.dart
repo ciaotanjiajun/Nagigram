@@ -17,6 +17,20 @@ class TgChatMember {
   final String photoPath;
 }
 
+class TgChatMembersPage {
+  const TgChatMembersPage({
+    required this.members,
+    required this.totalCount,
+    required this.nextOffset,
+    this.hasMore = false,
+  });
+
+  final List<TgChatMember> members;
+  final int totalCount;
+  final int nextOffset;
+  final bool hasMore;
+}
+
 class TgChatInfo {
   TgChatInfo({
     required this.chatId,
@@ -33,6 +47,9 @@ class TgChatInfo {
     this.canManage = false,
     this.isSelf = false,
     this.isBlocked = false,
+    this.supergroupId = 0,
+    this.hasMoreMembers = false,
+    this.membersNextOffset = 0,
     List<TgChatMember>? members,
   }) : members = members ?? <TgChatMember>[];
 
@@ -50,6 +67,9 @@ class TgChatInfo {
   bool canManage;
   bool isSelf;
   bool isBlocked;
+  int supergroupId;
+  bool hasMoreMembers;
+  int membersNextOffset;
   List<TgChatMember> members;
 }
 

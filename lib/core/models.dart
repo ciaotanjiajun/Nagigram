@@ -102,6 +102,8 @@ class TgChat {
     this.lastMessageId = 0,
     this.photoFileId = 0,
     this.photoPath = '',
+    this.isMember = true,
+    this.canPost = true,
     Map<String, dynamic>? notificationSettings,
   }) : notificationSettings = notificationSettings ?? <String, dynamic>{};
 
@@ -120,6 +122,12 @@ class TgChat {
   int order;
   bool inMainList;
   int lastMessageId;
+
+  /// 当前账号是否已加入频道或群组；公开频道未加入时可展示加入入口。
+  bool isMember;
+
+  /// 当前账号是否有发言权限；广播频道普通成员只能阅读。
+  bool canPost;
   Map<String, dynamic> notificationSettings;
 
   /// 会话头像（chatPhotoInfo 的 small/big 文件）与下载后的本地路径。
@@ -261,6 +269,8 @@ class TgChat {
       inMainList: inMain,
       lastMessageId: lastId,
       photoFileId: photoFileIdFrom(raw['photo']),
+      isMember: raw['is_member'] is bool ? raw['is_member'] as bool : true,
+      canPost: raw['can_post'] is bool ? raw['can_post'] as bool : true,
       notificationSettings: notificationSettings,
     );
   }

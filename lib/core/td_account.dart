@@ -2340,6 +2340,7 @@ class TdAccount extends ChangeNotifier {
           break;
         case 'chatTypeSupergroup':
           final groupId = _int(type['supergroup_id']);
+          info.supergroupId = groupId > 0 ? groupId : 0;
           if (groupId > 0) {
             try {
               final group = await invokeChecked('getSupergroup', {
@@ -2365,20 +2366,17 @@ class TdAccount extends ChangeNotifier {
               }
             } catch (_) {}
             try {
-              final res = await invokeChecked('getSupergroupMembers', {
-                'supergroup_id': groupId,
-                'filter': {'@type': 'supergroupMembersFilterRecent'},
-                'offset': 0,
-                'limit': 50,
-              }, const Duration(seconds: 50));
-              final rawMembers = res['members'];
-              if (rawMembers is List) {
-                final lookup = await _loadMemberUsers(rawMembers);
-                info.members = parseTdChatMembers(
-                  rawMembers,
-                  userLookup: lookup,
-                );
+              final page = await loadSupergroupMembersPage(
+                groupId,
+                offset: 0,
+                limit: 200,
+              );
+              info.members = page.members;
+              if (page.totalCount > info.memberCount) {
+                info.memberCount = page.totalCount;
               }
+              info.membersNextOffset = page.nextOffset;
+              info.hasMoreMembers = page.hasMore;
             } catch (_) {}
           }
           break;
@@ -2389,6 +2387,61 @@ class TdAccount extends ChangeNotifier {
       lastError = e.toString().replaceFirst('Exception: ', '');
       return null;
     }
+  }
+
+  /// 分页读取超级群组成员；Rust 响应会一并带回本页用户资料，避免逐个 getUser。
+  Future<TgChatMembersPage> loadSupergroupMembersPage(
+    int supergroupId, {
+    int offset = 0,
+    int limit = 200,
+  }) async {
+    if (demo || supergroupId <= 0) {
+      return TgChatMembersPage(
+        members: const [],
+        totalCount: 0,
+        nextOffset: offset,
+      );
+    }
+    final res = await invokeChecked('getSupergroupMembers', {
+      'supergroup_id': supergroupId,
+      'filter': {'@type': 'supergroupMembersFilterRecent'},
+      'offset': offset,
+      'limit': limit,
+    }, const Duration(seconds: 50));
+    final rawMembers = res['members'] is List
+        ? res['members'] as List
+        : const <dynamic>[];
+    final lookup = <int, Map<String, dynamic>>{};
+    final rawUsers = res['users'];
+    if (rawUsers is List) {
+      for (final raw in rawUsers) {
+        if (raw is! Map) continue;
+        final map = Map<String, dynamic>.from(raw);
+        final id = _int(map['id']);
+        if (id <= 0) continue;
+        lookup[id] = map;
+        _applyUser(map, notify: false);
+      }
+    }
+    var members = parseTdChatMembers(rawMembers, userLookup: lookup);
+    if (lookup.isEmpty && members.isNotEmpty) {
+      final fallback = await _loadMemberUsers(rawMembers);
+      if (fallback.isNotEmpty) {
+        members = parseTdChatMembers(rawMembers, userLookup: fallback);
+      }
+    }
+    final total = _int(res['total_count']);
+    final nextOffset = offset + rawMembers.length;
+    final resolvedTotal = total > 0 ? total : nextOffset;
+    return TgChatMembersPage(
+      members: members,
+      totalCount: resolvedTotal,
+      nextOffset: nextOffset,
+      hasMore:
+          rawMembers.isNotEmpty &&
+          rawMembers.length >= limit &&
+          nextOffset < resolvedTotal,
+    );
   }
 
   /// 为成员列表批量读取用户昵称与头像，最多取前 30 个成员，失败时保持占位。
@@ -2505,6 +2558,38 @@ class TdAccount extends ChangeNotifier {
         lastError = '对方隐私设置不允许被加入当前会话';
         return false;
       }
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 加入公开频道或群组；成功后更新本地成员与发言权限状态。
+  Future<bool> joinChatById(int chatId) async {
+    final chat = chats[chatId];
+    if (chat == null) {
+      lastError = '会话不存在';
+      return false;
+    }
+    if (demo) {
+      chat.isMember = true;
+      chat.canPost = !chat.isChannel;
+      notifyListeners();
+      return true;
+    }
+    try {
+      final raw = await invokeChecked('joinChat', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 50));
+      if (raw['@type'] == 'chat' && raw['id'] is num) {
+        final updated = TgChat.fromRaw(Map<String, dynamic>.from(raw));
+        chat.isMember = updated.isMember;
+        chat.canPost = updated.canPost;
+      } else {
+        chat.isMember = true;
+      }
+      notifyListeners();
       return true;
     } catch (e) {
       lastError = e.toString().replaceFirst('Exception: ', '');
@@ -2719,7 +2804,9 @@ class TdAccount extends ChangeNotifier {
     final chat = chats[chatId];
     if (chat == null) return;
     final next = muteForSeconds < 0 ? 0 : muteForSeconds;
-    final previousSettings = Map<String, dynamic>.from(chat.notificationSettings);
+    final previousSettings = Map<String, dynamic>.from(
+      chat.notificationSettings,
+    );
     final previousMuted = chat.isMuted;
     final settings = Map<String, dynamic>.from(chat.notificationSettings);
     settings['@type'] = 'chatNotificationSettings';
@@ -2749,7 +2836,9 @@ class TdAccount extends ChangeNotifier {
   Future<void> setChatShowPreview(int chatId, bool showPreview) async {
     final chat = chats[chatId];
     if (chat == null) return;
-    final previousSettings = Map<String, dynamic>.from(chat.notificationSettings);
+    final previousSettings = Map<String, dynamic>.from(
+      chat.notificationSettings,
+    );
     final settings = Map<String, dynamic>.from(chat.notificationSettings);
     settings['@type'] = 'chatNotificationSettings';
     settings['use_default_show_preview'] = false;
@@ -2859,6 +2948,69 @@ class TdAccount extends ChangeNotifier {
         notifyListeners();
       }
       rethrow;
+    }
+  }
+
+  /// 一键把所有未读会话标为已读：界面先本地清空，再逐个同步服务端。
+  Future<void> markAllChatsRead() async {
+    final targets = chats.values.where((c) => c.hasUnread).toList();
+    if (targets.isEmpty) return;
+    final previous = <int, ({int unread, bool marked, int lastMessageId})>{
+      for (final c in targets)
+        c.id: (
+          unread: c.unreadCount,
+          marked: c.isMarkedAsUnread,
+          lastMessageId: c.lastMessageId,
+        ),
+    };
+    for (final c in targets) {
+      c.unreadCount = 0;
+      c.isMarkedAsUnread = false;
+    }
+    notifyListeners();
+    if (demo) return;
+    for (final entry in previous.entries) {
+      final chatId = entry.key;
+      final prev = entry.value;
+      try {
+        if (prev.marked) {
+          await invoke('toggleChatIsMarkedAsUnread', {
+            'chat_id': chatId,
+            'is_marked_as_unread': false,
+          }, const Duration(seconds: 20));
+        }
+        if (prev.unread > 0) {
+          var maxId = prev.lastMessageId;
+          if (maxId <= 0) {
+            final res = await invoke('getChatHistory', {
+              'chat_id': chatId,
+              'from_message_id': 0,
+              'offset': 0,
+              'limit': 20,
+              'only_local': false,
+            }, const Duration(seconds: 20));
+            final rawMessages = res['messages'];
+            if (rawMessages is List) {
+              for (final raw in rawMessages) {
+                if (raw is Map && raw['id'] is num) {
+                  final id = (raw['id'] as num).toInt();
+                  if (id > maxId) maxId = id;
+                }
+              }
+            }
+          }
+          if (maxId > 0) {
+            await invoke('viewMessages', {
+              'chat_id': chatId,
+              'message_ids': [maxId],
+              'source': {'@type': 'messageSourceChatHistory'},
+              'force_read': true,
+            }, const Duration(seconds: 20));
+          }
+        }
+      } catch (_) {
+        // 单个会话同步失败不阻塞其余会话，后续同步会校正服务端未读状态。
+      }
     }
   }
 

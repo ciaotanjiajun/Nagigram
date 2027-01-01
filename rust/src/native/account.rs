@@ -43,6 +43,7 @@ pub struct ChatRec {
     pub last_date: i32,
     pub last_message_id: i32,
     pub is_channel: bool,
+    pub is_member: bool,
     pub muted_until: i32,
     pub notify_show_previews: bool,
 }
@@ -1298,6 +1299,11 @@ impl NativeAccount {
             old.as_ref().map(|c| c.access_hash).unwrap_or(0)
         };
         let raw = if is_min && old.is_some() { old.as_ref().unwrap().raw.clone() } else { ch.clone() };
+        let is_member = if is_min && old.is_some() {
+            old.as_ref().unwrap().is_member
+        } else {
+            !ch.get_bool("left") && !ch.get_bool("kicked")
+        };
         let rec = ChatRec {
             id: chat_id,
             kind: 2,
@@ -1314,6 +1320,7 @@ impl NativeAccount {
             last_date: old.as_ref().map(|c| c.last_date).unwrap_or(0),
             last_message_id: old.as_ref().map(|c| c.last_message_id).unwrap_or(0),
             is_channel,
+            is_member,
             muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
             notify_show_previews: old
                 .as_ref()
@@ -1345,6 +1352,7 @@ impl NativeAccount {
             last_date: old.as_ref().map(|c| c.last_date).unwrap_or(0),
             last_message_id: old.as_ref().map(|c| c.last_message_id).unwrap_or(0),
             is_channel: false,
+            is_member: !ch.get_bool("left") && !ch.get_bool("kicked"),
             muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
             notify_show_previews: old
                 .as_ref()
@@ -1381,6 +1389,26 @@ impl NativeAccount {
             }
         }
         jm
+    }
+
+    fn chat_can_post(&self, rec: &ChatRec) -> bool {
+        if rec.kind == 0 || rec.kind == 3 {
+            return true;
+        }
+        if !rec.is_member {
+            return false;
+        }
+        if rec.kind == 2 && rec.is_channel {
+            if rec.raw.get_bool("creator") {
+                return true;
+            }
+            return rec
+                .raw
+                .get_obj("admin_rights")
+                .map(|r| r.get_bool("post_messages"))
+                .unwrap_or(false);
+        }
+        true
     }
 
     fn chat_json(&self, rec: &ChatRec) -> Json {
@@ -1440,6 +1468,8 @@ impl NativeAccount {
             ])),
             ("is_marked_as_unread", rec.marked_unread.into()),
             ("is_pinned", rec.pinned.into()),
+            ("is_member", rec.is_member.into()),
+            ("can_post", self.chat_can_post(rec).into()),
             ("has_scheduled_messages", false.into()),
             ("can_be_deleted_only_for_self", true.into()),
             ("can_be_deleted_for_all_users", Json::from(rec.kind != 0)),
@@ -1703,6 +1733,7 @@ impl NativeAccount {
             "toggleChatIsMarkedAsUnread" => self.toggle_unread(req),
             "toggleChatIsPinned" => self.toggle_pin_chat(req),
             "leaveChat" => self.leave_chat(req),
+            "joinChat" => self.join_chat_impl(req),
             "checkChatInviteLink" => self.check_invite_impl(req),
             "joinChatByInviteLink" => self.join_invite_impl(req),
             "createChatInviteLink" => self.create_invite_impl(req),
@@ -2171,6 +2202,7 @@ impl NativeAccount {
                         last_date,
                         last_message_id: top_id,
                         is_channel: false,
+                        is_member: true,
                         muted_until: notify_muted_until
                             .unwrap_or_else(|| old.as_ref().map(|c| c.muted_until).unwrap_or(0)),
                         notify_show_previews: notify_show_previews
@@ -2469,6 +2501,7 @@ impl NativeAccount {
             last_date,
             last_message_id: last_id,
             is_channel: false,
+            is_member: true,
             muted_until: 0,
             notify_show_previews: true,
         }
@@ -3608,6 +3641,7 @@ impl NativeAccount {
             last_date: 0,
             last_message_id: 0,
             is_channel: false,
+            is_member: true,
             muted_until: 0,
             notify_show_previews: true,
         }
@@ -4586,6 +4620,49 @@ impl NativeAccount {
         Ok(empty_ok())
     }
 
+    fn join_chat_impl(&mut self, req: &Json) -> Result<Json, RpcError> {
+        let chat_id = j_i64(req, "chat_id");
+        let rec = self
+            .chats
+            .get(&chat_id)
+            .cloned()
+            .ok_or_else(|| RpcError::new(404, "会话不存在"))?;
+        if rec.kind != 2 || rec.is_member {
+            return Ok(self.chat_json(&rec));
+        }
+        let call = obj(
+            "channels.joinChannel",
+            vec![("channel", object(input_channel(rec.inner_id, rec.access_hash)))],
+        );
+        match self.call(call) {
+            Ok(res) => {
+                self.handle_common_result(&res);
+                self.process_tl_update(&res);
+                if let Some(r) = self.chats.get_mut(&chat_id) {
+                    r.is_member = true;
+                }
+                if let Some(r) = self.chats.get(&chat_id).cloned() {
+                    self.send_chat_update(&r);
+                    Ok(self.chat_json(&r))
+                } else {
+                    Ok(empty_ok())
+                }
+            }
+            Err(e) if e.message.contains("USER_ALREADY_PARTICIPANT") => {
+                if let Some(r) = self.chats.get_mut(&chat_id) {
+                    r.is_member = true;
+                }
+                if let Some(r) = self.chats.get(&chat_id).cloned() {
+                    self.send_chat_update(&r);
+                    Ok(self.chat_json(&r))
+                } else {
+                    Ok(empty_ok())
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn leave_chat(&mut self, req: &Json) -> Result<Json, RpcError> {
         let chat_id = j_i64(req, "chat_id");
         let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "会话不存在"))?;
@@ -4822,7 +4899,7 @@ impl NativeAccount {
         let chat_id = -gid;
         if !self.chats.contains_key(&chat_id) { self.fetch_chats_tl(vec![chat_id])?; }
         let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "群组不存在"))?;
-        let status = if rec.raw.get_bool("deactivated") || rec.raw.get_bool("left") {
+        let status = if rec.raw.get_bool("deactivated") || !rec.is_member {
             Json::obj(vec![("@type", "chatMemberStatusLeft".into())])
         } else {
             Json::obj(vec![("@type", "chatMemberStatusMember".into())])
@@ -4859,7 +4936,7 @@ impl NativeAccount {
         let chat_id = -1_000_000_000_000i64 - sid;
         if !self.chats.contains_key(&chat_id) { self.fetch_chats_tl(vec![chat_id])?; }
         let rec = self.chats.get(&chat_id).cloned().ok_or_else(|| RpcError::new(404, "群组不存在"))?;
-        let status = if rec.raw.get_bool("left") {
+        let status = if !rec.is_member {
             Json::obj(vec![("@type", "chatMemberStatusLeft".into())])
         } else {
             Json::obj(vec![("@type", "chatMemberStatusMember".into())])
@@ -5006,10 +5083,20 @@ impl NativeAccount {
             }
         }
         let total = res.get_i32("count");
+        let users: Vec<Json> = res
+            .get_vec("users")
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|v| match v {
+                TlValue::Object(u) => Some(user_to_td(u, self.me_id)),
+                _ => None,
+            })
+            .collect();
         Ok(Json::obj(vec![
             ("@type", "chatMembers".into()),
             ("total_count", (if total > 0 { total } else { members.len() as i32 }).into()),
             ("members", Json::Arr(members)),
+            ("users", Json::Arr(users)),
         ]))
     }
 

@@ -38,10 +38,14 @@ class ChatsListHeader extends StatelessWidget {
     super.key,
     required this.connectionState,
     required this.onQuickMenu,
+    this.onMarkAllRead,
+    this.hasUnread = false,
   });
 
   final String connectionState;
   final ValueChanged<BuildContext> onQuickMenu;
+  final VoidCallback? onMarkAllRead;
+  final bool hasUnread;
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +93,13 @@ class ChatsListHeader extends StatelessWidget {
                 ],
               ),
             ),
+          ),
+        if (onMarkAllRead != null)
+          IconButton(
+            key: const ValueKey('mark-all-read'),
+            tooltip: '一键已读',
+            onPressed: hasUnread ? onMarkAllRead : null,
+            icon: const Icon(Icons.done_all_rounded),
           ),
         Builder(
           builder: (buttonContext) => IconButton(
@@ -845,6 +856,8 @@ class _ChatsPageState extends State<ChatsPage> {
           ChatsListHeader(
             connectionState: acc.connectionState,
             onQuickMenu: (ctx) => _showQuickMenu(ctx, acc),
+            hasUnread: acc.chats.values.any((chat) => chat.hasUnread),
+            onMarkAllRead: () => unawaited(acc.markAllChatsRead()),
           ),
         if (!_archiveOpen) ...[
           Padding(

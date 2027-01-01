@@ -242,6 +242,32 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets('一键已读按钮有未读时可点击，无未读时禁用', (tester) async {
+      var taps = 0;
+      Widget buildHeader({required bool hasUnread}) => MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            child: ChatsListHeader(
+              connectionState: 'connectionStateReady',
+              onQuickMenu: (_) {},
+              onMarkAllRead: () => taps++,
+              hasUnread: hasUnread,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(buildHeader(hasUnread: true));
+      await tester.tap(find.byKey(const ValueKey('mark-all-read')));
+      expect(taps, 1);
+
+      await tester.pumpWidget(buildHeader(hasUnread: false));
+      final button = tester.widget<IconButton>(
+        find.byKey(const ValueKey('mark-all-read')),
+      );
+      expect(button.onPressed, isNull);
+    });
   });
 
   group('机器人回调提示过滤', () {
@@ -257,6 +283,59 @@ void main() {
       expect(shouldShowCallbackAnswerToast('没有更多了'), isTrue);
       expect(shouldShowCallbackAnswerToast('正在维护，请稍后再试'), isTrue);
       expect(shouldShowCallbackAnswerToast('   '), isFalse);
+    });
+  });
+
+  group('会话加入状态与发言权限', () {
+    test('未加入频道解析为可显示加入入口且不可发言', () {
+      final chat = TgChat.fromRaw({
+        '@type': 'chat',
+        'id': -1001234567890,
+        'title': '公开频道',
+        'type': {
+          '@type': 'chatTypeSupergroup',
+          'supergroup_id': 1234567890,
+          'is_channel': true,
+        },
+        'is_member': false,
+        'can_post': false,
+      });
+      expect(chat.isChannel, isTrue);
+      expect(chat.isMember, isFalse);
+      expect(chat.canPost, isFalse);
+    });
+
+    test('已加入广播频道只能阅读，群组普通成员可以发言', () {
+      final channel = TgChat.fromRaw({
+        '@type': 'chat',
+        'id': -1001234567891,
+        'title': '广播频道',
+        'type': {
+          '@type': 'chatTypeSupergroup',
+          'supergroup_id': 1234567891,
+          'is_channel': true,
+        },
+        'is_member': true,
+        'can_post': false,
+      });
+      final group = TgChat.fromRaw({
+        '@type': 'chat',
+        'id': -1001234567892,
+        'title': '讨论群',
+        'type': {
+          '@type': 'chatTypeSupergroup',
+          'supergroup_id': 1234567892,
+          'is_channel': false,
+        },
+        'is_member': true,
+        'can_post': true,
+      });
+      expect(channel.isChannel, isTrue);
+      expect(channel.isMember, isTrue);
+      expect(channel.canPost, isFalse);
+      expect(group.isGroup, isTrue);
+      expect(group.isMember, isTrue);
+      expect(group.canPost, isTrue);
     });
   });
 }
