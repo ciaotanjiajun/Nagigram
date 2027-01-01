@@ -44,6 +44,7 @@ pub struct ChatRec {
     pub last_message_id: i32,
     pub is_channel: bool,
     pub muted_until: i32,
+    pub notify_show_previews: bool,
 }
 
 pub struct QrState {
@@ -1314,6 +1315,10 @@ impl NativeAccount {
             last_message_id: old.as_ref().map(|c| c.last_message_id).unwrap_or(0),
             is_channel,
             muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
+            notify_show_previews: old
+                .as_ref()
+                .map(|c| c.notify_show_previews)
+                .unwrap_or(true),
         };
         self.chats.insert(chat_id, rec.clone());
         Some(rec)
@@ -1341,6 +1346,10 @@ impl NativeAccount {
             last_message_id: old.as_ref().map(|c| c.last_message_id).unwrap_or(0),
             is_channel: false,
             muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
+            notify_show_previews: old
+                .as_ref()
+                .map(|c| c.notify_show_previews)
+                .unwrap_or(true),
         };
         self.chats.insert(chat_id, rec.clone());
         Some(rec)
@@ -1423,7 +1432,7 @@ impl NativeAccount {
                 ("use_default_sound", false.into()),
                 ("sound_id", 0.into()),
                 ("use_default_show_preview", false.into()),
-                ("show_preview", true.into()),
+                ("show_preview", rec.notify_show_previews.into()),
                 ("use_default_disable_pinned_message_notifications", true.into()),
                 ("disable_pinned_message_notifications", false.into()),
                 ("use_default_disable_mention_notifications", true.into()),
@@ -1882,7 +1891,9 @@ impl NativeAccount {
             }
         })?;
         match schema().ctor_name(res.ctor).unwrap_or("") {
-            "auth.authorization" => Ok(empty_ok()),
+            // auth.acceptLoginToken 的返回类型是 Authorization，服务端实际返回
+            // authorization#ad01d61d；电脑端此时已经收到登录态，这里必须按成功处理。
+            "authorization" | "auth.authorization" => Ok(empty_ok()),
             "auth.authorizationSignUpRequired" => Err(RpcError::new(400, "该登录令牌尚未注册 Telegram 账号")),
             other => Err(RpcError::new(400, format!("确认登录令牌返回异常：{other}"))),
         }
@@ -2121,6 +2132,13 @@ impl NativeAccount {
             let TlValue::Object(d) = dv else { continue };
             let Some(peer) = d.get_obj("peer") else { continue };
             let chat_id = peer_chat_id(peer);
+            let notify = d.get_obj("notify_settings");
+            let notify_muted_until = notify.map(|n| {
+                if n.has("mute_until") { n.get_i32("mute_until") } else { 0 }
+            });
+            let notify_show_previews = notify.and_then(|n| {
+                if n.has("show_previews") { Some(n.get_bool("show_previews")) } else { None }
+            });
             let folder = d.get_i32("folder_id");
             let archived = if d.has("folder_id") { folder > 0 } else { false };
             let pinned = d.get_bool("pinned");
@@ -2153,7 +2171,11 @@ impl NativeAccount {
                         last_date,
                         last_message_id: top_id,
                         is_channel: false,
-                        muted_until: old.as_ref().map(|c| c.muted_until).unwrap_or(0),
+                        muted_until: notify_muted_until
+                            .unwrap_or_else(|| old.as_ref().map(|c| c.muted_until).unwrap_or(0)),
+                        notify_show_previews: notify_show_previews
+                            .or_else(|| old.as_ref().map(|c| c.notify_show_previews))
+                            .unwrap_or(true),
                     };
                     self.chats.insert(chat_id, rec.clone());
                     changed.push(rec);
@@ -2174,6 +2196,12 @@ impl NativeAccount {
                     r.last_date = last_date;
                     r.last_message_id = top_id;
                     r.last_message = last_json;
+                    if let Some(until) = notify_muted_until {
+                        r.muted_until = until;
+                    }
+                    if let Some(show) = notify_show_previews {
+                        r.notify_show_previews = show;
+                    }
                     self.chats.insert(r.id, r.clone());
                     changed.push(r.clone());
                 }
@@ -2442,6 +2470,7 @@ impl NativeAccount {
             last_message_id: last_id,
             is_channel: false,
             muted_until: 0,
+            notify_show_previews: true,
         }
     }
 
@@ -3580,6 +3609,7 @@ impl NativeAccount {
             last_message_id: 0,
             is_channel: false,
             muted_until: 0,
+            notify_show_previews: true,
         }
     }
 
@@ -4035,11 +4065,10 @@ impl NativeAccount {
         if token.is_empty() {
             return Err(RpcError::new(400, "缺少推送 Token"));
         }
-        let token_type = match typ.as_str() {
-            "deviceTokenFirebaseCloudMessaging" => 2,
-            "deviceTokenApplePush" | "deviceTokenApplePushVoIP" => 1,
-            _ => 2,
-        };
+        if typ != "deviceTokenFirebaseCloudMessaging" {
+            return Err(RpcError::new(400, "当前客户端仅支持 FCM 推送"));
+        }
+        let token_type = 2;
         Ok(obj("account.registerDevice", vec![
             ("token_type", int(token_type)),
             ("token", string(token)),
@@ -5532,8 +5561,14 @@ impl NativeAccount {
             ("peer", object(notify_peer)),
             ("settings", object(obj("inputPeerNotifySettings", ns_fields))),
         ]);
-        let _ = self.call(call);
-        if let Some(r) = self.chats.get_mut(&chat_id) { r.muted_until = until; }
+        self.call(call)?;
+        let show_preview_value = show.unwrap_or_else(|| {
+            self.chats.get(&chat_id).map(|c| c.notify_show_previews).unwrap_or(true)
+        });
+        if let Some(r) = self.chats.get_mut(&chat_id) {
+            r.muted_until = until;
+            r.notify_show_previews = show_preview_value;
+        }
         if let Some(r) = self.chats.get(&chat_id).cloned() {
             let mute_for = if r.muted_until > 0 { (r.muted_until - now_secs()).max(0) } else { 0 };
             emit(self.handle, Json::obj(vec![
@@ -5546,7 +5581,7 @@ impl NativeAccount {
                     ("use_default_sound", false.into()),
                     ("sound_id", 0.into()),
                     ("use_default_show_preview", false.into()),
-                    ("show_preview", true.into()),
+                    ("show_preview", r.notify_show_previews.into()),
                     ("use_default_disable_pinned_message_notifications", true.into()),
                     ("disable_pinned_message_notifications", false.into()),
                     ("use_default_disable_mention_notifications", true.into()),
@@ -5783,28 +5818,22 @@ impl NativeAccount {
     }
 
     fn fetch_file_range_timeout(&mut self, info: &FileLoc, offset: i64, limit: i64, timeout: Option<Duration>) -> Result<Vec<u8>, RpcError> {
-        const BLOCK: i64 = 4096;
-        const MB: i64 = 1024 * 1024;
-        const MAX_CHUNK: i64 = 512 * 1024;
+        const CHUNK: i64 = 512 * 1024;
         let offset = offset.max(0);
         let limit = limit.max(0);
         let mut data = Vec::with_capacity(limit as usize);
         if limit == 0 { return Ok(data); }
         let end = offset.saturating_add(limit);
-        // upload.getFile 要求 offset 与 limit 按 4096 对齐，且未带 precise 时单次请求
-        // 不能跨越 1MB 边界；文件尾块或任意区间请求以前会触发 LIMIT_INVALID。
-        // 这里按块对齐，并把每次请求限制在当前 1MB 区间内，再切出需要的字节。
-        let mut block_start = offset - offset % BLOCK;
-        while block_start < end {
-            let want = (end - block_start).min(MAX_CHUNK);
-            let aligned_want = ((want + BLOCK - 1) / BLOCK * BLOCK).min(MAX_CHUNK);
-            let mb_boundary = (block_start / MB + 1) * MB;
-            let room_in_mb = (mb_boundary - block_start).max(BLOCK);
-            let aligned_limit = aligned_want.min(room_in_mb).min(MAX_CHUNK) as i32;
+        // upload.getFile 未带 precise 时要求 offset 能被 limit 整除，且请求不能跨越 1MB 边界。
+        // 之前按剩余字节向上取整生成尾块 limit，offset 不再是 limit 的整数倍，图片超过 512KB 后
+        // 在尾块请求上会被服务端拒绝为 LIMIT_INVALID。这里改为固定 512KB 分片：
+        // 偏移始终按 512KB 对齐、limit 固定 512KB，服务端在文件末尾返回短块，再按需切出目标区间。
+        let mut chunk_start = offset / CHUNK * CHUNK;
+        while chunk_start < end {
             let req = obj("upload.getFile", vec![
                 ("location", object(info.location.clone())),
-                ("offset", long(block_start)),
-                ("limit", int(aligned_limit)),
+                ("offset", long(chunk_start)),
+                ("limit", int(CHUNK as i32)),
             ]);
             let direct_dc = {
                 let main = self.client.as_ref().map(|c| c.dc_id).unwrap_or(0);
@@ -5829,16 +5858,18 @@ impl NativeAccount {
             };
             let chunk = res.get_bytes("bytes");
             if chunk.is_empty() { break; }
-            let chunk_end = block_start + chunk.len() as i64;
-            let from = offset.max(block_start);
+            let chunk_end = chunk_start + chunk.len() as i64;
+            let from = offset.max(chunk_start);
             let to = end.min(chunk_end);
             if to > from {
-                let slice_start = (from - block_start) as usize;
-                let slice_end = (to - block_start) as usize;
-                data.extend_from_slice(&chunk[slice_start..slice_end]);
+                let slice_start = (from - chunk_start) as usize;
+                let slice_end = (to - chunk_start).min(chunk.len() as i64) as usize;
+                if slice_end > slice_start {
+                    data.extend_from_slice(&chunk[slice_start..slice_end]);
+                }
             }
-            block_start += aligned_limit as i64;
-            if (chunk.len() as i32) < aligned_limit { break; }
+            if (chunk.len() as i64) < CHUNK { break; }
+            chunk_start += CHUNK;
         }
         Ok(data)
     }

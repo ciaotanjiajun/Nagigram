@@ -12,9 +12,7 @@ class DesktopHost {
 
   static final DesktopHost instance = DesktopHost._();
 
-  static const MethodChannel _channel = MethodChannel(
-    'nagigram/desktop_host',
-  );
+  static const MethodChannel _channel = MethodChannel('nagigram/desktop_host');
 
   static bool get isDesktop => Platform.isWindows || Platform.isLinux;
 
@@ -88,6 +86,7 @@ class DesktopHost {
     required int chatId,
     required String title,
     required String body,
+    String avatarPath = '',
   }) async {
     if (!isDesktop) return;
     try {
@@ -95,6 +94,7 @@ class DesktopHost {
         'chatId': chatId,
         'title': title,
         'body': body,
+        'avatarPath': avatarPath,
       });
     } on MissingPluginException {
       // 旧版宿主没有系统通知能力。

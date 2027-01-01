@@ -1,8 +1,11 @@
 #include "flutter_window.h"
 
+#include <algorithm>
 #include <cwchar>
 #include <optional>
 #include <variant>
+
+#include <gdiplus.h>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
@@ -41,6 +44,23 @@ const flutter::EncodableValue* MapValue(const flutter::EncodableMap* map,
   return &it->second;
 }
 
+HICON IconFromGdiplusBitmap(Gdiplus::Bitmap& bitmap, int width, int height) {
+  HBITMAP color = nullptr;
+  if (bitmap.GetHBITMAP(Gdiplus::Color(0, 0, 0), &color) != Gdiplus::Ok ||
+      color == nullptr) {
+    return nullptr;
+  }
+  HBITMAP mask = ::CreateBitmap(width, height, 1, 1, nullptr);
+  ICONINFO info{};
+  info.fIcon = TRUE;
+  info.hbmMask = mask;
+  info.hbmColor = color;
+  HICON icon = ::CreateIconIndirect(&info);
+  if (mask != nullptr) ::DeleteObject(mask);
+  ::DeleteObject(color);
+  return icon;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -52,6 +72,11 @@ bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
   }
+
+  Gdiplus::GdiplusStartupInput gdiplus_input;
+  gdiplus_ready_ =
+      Gdiplus::GdiplusStartup(&gdiplus_token_, &gdiplus_input, nullptr) ==
+      Gdiplus::Ok;
 
   RECT frame = GetClientArea();
 
@@ -84,6 +109,12 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   RemoveTrayIcon();
+  ReleaseNotificationIcons();
+  if (gdiplus_ready_) {
+    Gdiplus::GdiplusShutdown(gdiplus_token_);
+    gdiplus_ready_ = false;
+    gdiplus_token_ = 0;
+  }
   desktop_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -130,6 +161,7 @@ void FlutterWindow::OnDesktopMethodCall(
   if (call.method_name() == "showNotification") {
     std::wstring title;
     std::wstring body;
+    std::wstring avatar_path;
     int chat_id = 0;
     if (const auto* v = MapValue(map, "title")) {
       if (const auto* s = std::get_if<std::string>(v)) title = Utf8ToWide(*s);
@@ -137,13 +169,18 @@ void FlutterWindow::OnDesktopMethodCall(
     if (const auto* v = MapValue(map, "body")) {
       if (const auto* s = std::get_if<std::string>(v)) body = Utf8ToWide(*s);
     }
+    if (const auto* v = MapValue(map, "avatarPath")) {
+      if (const auto* s = std::get_if<std::string>(v)) {
+        avatar_path = Utf8ToWide(*s);
+      }
+    }
     chat_id = EncodableInt(MapValue(map, "chatId"));
     HWND hwnd = GetHandle();
     const bool active = hwnd != nullptr && ::IsWindowVisible(hwnd) &&
                         !::IsIconic(hwnd) &&
                         ::GetForegroundWindow() == hwnd;
     if (!active) {
-      ShowDesktopNotification(title, body, chat_id);
+      ShowDesktopNotification(title, body, chat_id, avatar_path);
     }
     result->Success(flutter::EncodableValue(true));
     return;
@@ -220,19 +257,91 @@ void FlutterWindow::UpdateTrayTooltip() {
   ::Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
+HICON FlutterWindow::LoadAvatarIcon(const std::wstring& path) {
+  if (path.empty() || !gdiplus_ready_) return nullptr;
+  if (path == notification_avatar_path_ &&
+      notification_avatar_icon_ != nullptr) {
+    return notification_avatar_icon_;
+  }
+  if (notification_avatar_icon_ != nullptr) {
+    ::DestroyIcon(notification_avatar_icon_);
+    notification_avatar_icon_ = nullptr;
+  }
+  notification_avatar_path_.clear();
+
+  Gdiplus::Bitmap source(path.c_str());
+  if (source.GetLastStatus() != Gdiplus::Ok) return nullptr;
+  const int width = source.GetWidth();
+  const int height = source.GetHeight();
+  if (width <= 0 || height <= 0) return nullptr;
+  const int side = std::min(width, height);
+  const int src_x = (width - side) / 2;
+  const int src_y = (height - side) / 2;
+  int icon_size = ::GetSystemMetrics(SM_CXICON);
+  if (icon_size <= 0) icon_size = 32;
+
+  Gdiplus::Bitmap scaled(icon_size, icon_size, PixelFormat32bppARGB);
+  if (scaled.GetLastStatus() != Gdiplus::Ok) return nullptr;
+  {
+    Gdiplus::Graphics graphics(&scaled);
+    graphics.SetInterpolationMode(
+        Gdiplus::InterpolationModeHighQualityBicubic);
+    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    graphics.DrawImage(&source, Gdiplus::Rect(0, 0, icon_size, icon_size), src_x,
+                       src_y, side, side, Gdiplus::UnitPixel);
+  }
+  HICON icon = IconFromGdiplusBitmap(scaled, icon_size, icon_size);
+  if (icon != nullptr) {
+    notification_avatar_path_ = path;
+    notification_avatar_icon_ = icon;
+  }
+  return icon;
+}
+
+HICON FlutterWindow::LoadAppBalloonIcon() {
+  if (app_balloon_icon_ != nullptr) return app_balloon_icon_;
+  int icon_size = ::GetSystemMetrics(SM_CXICON);
+  if (icon_size <= 0) icon_size = 32;
+  app_balloon_icon_ = static_cast<HICON>(::LoadImageW(
+      ::GetModuleHandle(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+      icon_size, icon_size, LR_DEFAULTCOLOR));
+  return app_balloon_icon_;
+}
+
+void FlutterWindow::ReleaseNotificationIcons() {
+  if (notification_avatar_icon_ != nullptr) {
+    ::DestroyIcon(notification_avatar_icon_);
+    notification_avatar_icon_ = nullptr;
+  }
+  notification_avatar_path_.clear();
+  if (app_balloon_icon_ != nullptr) {
+    ::DestroyIcon(app_balloon_icon_);
+    app_balloon_icon_ = nullptr;
+  }
+}
+
 void FlutterWindow::ShowDesktopNotification(const std::wstring& title,
                                              const std::wstring& body,
-                                             int chat_id) {
+                                             int chat_id,
+                                             const std::wstring& avatar_path) {
   EnsureTrayIcon();
   if (!tray_added_) return;
   last_notification_chat_id_ = chat_id;
   NOTIFYICONDATAW data = tray_data_;
   data.uFlags = NIF_INFO;
   data.uTimeout = 5000;
-  DWORD info_flags = NIIF_INFO;
-#ifdef NIIF_RESPECT_QUIET_TIME
-  info_flags |= NIIF_RESPECT_QUIET_TIME;
-#endif
+  DWORD info_flags = NIIF_RESPECT_QUIET_TIME;
+  HICON balloon_icon = LoadAvatarIcon(avatar_path);
+  if (balloon_icon == nullptr) {
+    // 没有会话头像时退回软件自己的图标，不再显示系统蓝色信息圆点。
+    balloon_icon = LoadAppBalloonIcon();
+  }
+  if (balloon_icon != nullptr) {
+    info_flags |= NIIF_USER | NIIF_LARGE_ICON;
+    data.hBalloonIcon = balloon_icon;
+  } else {
+    info_flags |= NIIF_INFO;
+  }
   data.dwInfoFlags = info_flags;
   const std::wstring safe_title =
       title.empty() ? std::wstring(L"Nagigram") : title;

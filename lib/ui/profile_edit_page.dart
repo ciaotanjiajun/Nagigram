@@ -201,7 +201,6 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                 decoration: const InputDecoration(
                                   labelText: '简介',
                                   alignLabelWithHint: true,
-                                  prefixIcon: Icon(Icons.notes_rounded),
                                 ),
                               ),
                             ],

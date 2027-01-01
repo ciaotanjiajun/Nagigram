@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// 触摸反馈强度。桌面端自动 no-op，仅 Android / iOS 发送震动。
+/// 触摸反馈强度。桌面端自动 no-op，仅 Android 发送震动。
 ///
 /// 与 Music 的 `lib/src/ui/touch_feedback.dart` 保持同一套语义：
 /// - 页签 · 列表点击用 [selection]；
@@ -19,9 +19,7 @@ class TouchFeedback {
   TouchFeedback._();
 
   static bool get enabled =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS);
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   static Future<void> fire(TouchHaptic kind) async {
     if (!enabled) return;

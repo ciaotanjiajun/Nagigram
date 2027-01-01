@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/app_version.dart';
 import '../core/device_identity.dart';
+import '../core/device_session_logic.dart';
 import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
 import '../core/telegram_link.dart';
@@ -90,7 +91,7 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
       if (!mounted) return;
       setState(() {
         _sessions = list;
-        if (ttl > 0) _inactiveTtlDays = ttl;
+        if (ttl > 0) _inactiveTtlDays = parseInactiveSessionTtl(ttl);
         _loading = false;
         _error = res['@type'] == 'error'
             ? (res['message']?.toString() ?? '读取设备列表失败')
@@ -105,9 +106,20 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
     }
   }
 
+  bool _isFreshResetForbidden(Object e) {
+    return e.toString().contains('FRESH_RESET_AUTHORISATION_FORBIDDEN');
+  }
+
+  String _freshResetMessage(String action) {
+    return '当前设备登录未满 24 小时，Telegram 暂不允许$action，请在登录满 24 小时后再试';
+  }
+
   String _clean(Object e) {
     var s = e.toString();
     if (s.startsWith('Exception: ')) s = s.substring('Exception: '.length);
+    if (s.contains('FRESH_RESET_AUTHORISATION_FORBIDDEN')) {
+      return '当前设备登录未满 24 小时，Telegram 暂不允许修改自动终止时间或注销其他设备';
+    }
     return s;
   }
 
@@ -227,7 +239,11 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
       _snack('已退出该设备');
       await _loadSessions();
     } catch (e) {
-      _snack('操作失败：${_clean(e)}');
+      _snack(
+        _isFreshResetForbidden(e)
+            ? _freshResetMessage('注销其他设备会话')
+            : '操作失败：${_clean(e)}',
+      );
     }
   }
 
@@ -264,45 +280,49 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
       _snack('已注销其他所有设备上的会话');
       await _loadSessions();
     } catch (e) {
-      _snack('操作失败：${_clean(e)}');
+      _snack(
+        _isFreshResetForbidden(e)
+            ? _freshResetMessage('注销其他设备会话')
+            : '操作失败：${_clean(e)}',
+      );
     }
   }
 
-  String _ttlLabel(int days) {
-    if (days == 365) return '1 年';
-    if (days == 180) return '6 个月';
-    if (days == 90) return '3 个月';
-    if (days == 30) return '1 个月';
-    return '$days 天';
-  }
-
   Future<void> _pickInactiveTtl() async {
-    final options = <int>{30, 90, 180, 365, _inactiveTtlDays}.toList()..sort();
+    final options = <int>{
+      ...inactiveSessionTtlOptions,
+      _inactiveTtlDays,
+    }.toList()..sort();
     final scheme = Theme.of(context).colorScheme;
     final picked = await showModalBottomSheet<int>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
+      // 宽屏 · PC 与横屏下不把选项拉成整屏宽，手机竖屏仍保持全宽。
+      constraints: const BoxConstraints(maxWidth: 420),
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 2, 20, 10),
-              child: Text(
-                '若我不上线，自动终止旧会话',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 2, 20, 10),
+                child: Text(
+                  '若我不上线，自动终止旧会话',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
               ),
-            ),
-            for (final days in options)
-              ListTile(
-                title: Text(_ttlLabel(days)),
-                trailing: days == _inactiveTtlDays
-                    ? Icon(Icons.check_rounded, color: scheme.primary)
-                    : null,
-                onTap: () => Navigator.pop(ctx, days),
-              ),
-            const SizedBox(height: 8),
-          ],
+              for (final days in options)
+                ListTile(
+                  title: Text(inactiveSessionTtlLabel(days)),
+                  trailing: days == _inactiveTtlDays
+                      ? Icon(Icons.check_rounded, color: scheme.primary)
+                      : null,
+                  onTap: () => Navigator.pop(ctx, days),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -319,9 +339,14 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
       }, const Duration(seconds: 20));
       if (!mounted) return;
       setState(() => _inactiveTtlDays = days);
-      _snack('已设置为 ${_ttlLabel(days)} 后自动终止旧会话');
+      _snack('已设置为 ${inactiveSessionTtlLabel(days)} 后自动终止旧会话');
     } catch (e) {
-      _snack('设置失败：${_clean(e)}');
+      if (!mounted) return;
+      _snack(
+        _isFreshResetForbidden(e)
+            ? _freshResetMessage('修改自动终止旧会话时间')
+            : '设置失败：${_clean(e)}',
+      );
     } finally {
       if (mounted) setState(() => _savingTtl = false);
     }
@@ -747,7 +772,7 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
                 )
               else
                 Text(
-                  _ttlLabel(_inactiveTtlDays),
+                  inactiveSessionTtlLabel(_inactiveTtlDays),
                   style: TextStyle(
                     fontSize: 13.5,
                     color: scheme.onSurfaceVariant,

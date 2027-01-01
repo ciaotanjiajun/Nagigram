@@ -39,6 +39,9 @@ export 'message_menu.dart';
 /// 距离底部不超过该像素时视为仍在底部：新消息自动跟随，否则保留当前阅读位置。
 const double chatJumpToLatestThreshold = 120;
 
+/// PC 宽屏与手机横屏下聊天内容列的最大宽度；超出后头部 · 消息 · 输入区一起居中。
+const double chatContentMaxWidth = 780;
+
 /// 倒序消息列表以距底部距离作为滚动偏移，0 即最新消息位置。
 bool chatIsNearBottom(
   double offsetFromBottom, {
@@ -578,7 +581,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final lastDate = items.last.date;
 
     final bubble = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 360),
+      constraints: const BoxConstraints(maxWidth: 420),
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 4),
         padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
@@ -2644,244 +2647,287 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             compactLandscape ? 12 : 20,
             0,
           ),
-          child: _selectionMode
-              ? _buildSelectionToolbar(scheme)
-              : Row(
-                  children: [
-                    if (widget.onBack != null)
-                      IconButton(
-                        onPressed: widget.onBack,
-                        tooltip: '返回会话列表',
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                    CircleAvatarName(
-                      name: chat.title,
-                      size: compactLandscape ? 32 : 40,
-                      imagePath: chat.photoPath,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: chatContentMaxWidth),
+              child: _selectionMode
+                  ? _buildSelectionToolbar(scheme)
+                  : Row(
+                      children: [
+                        if (widget.onBack != null)
+                          IconButton(
+                            onPressed: widget.onBack,
+                            tooltip: '返回会话列表',
+                            icon: const Icon(Icons.arrow_back_rounded),
+                          ),
+                        CircleAvatarName(
+                          name: chat.title,
+                          size: compactLandscape ? 32 : 40,
+                          imagePath: chat.photoPath,
+                        ),
+                        SizedBox(width: compactLandscape ? 8 : 12),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: TouchFeedback.onTap(_openChatInfo),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          chat.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: compactLandscape
+                                                ? 15
+                                                : 16,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          chat.isChannel
+                                              ? '频道'
+                                              : chat.isGroup
+                                              ? '群组'
+                                              : '私聊',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: TouchFeedback.onTap(_openChatInfo),
+                          tooltip: '会话资料',
+                          icon: const Icon(Icons.info_outline_rounded),
+                        ),
+                        IconButton(
+                          onPressed: _openChatSearch,
+                          tooltip: '搜索消息',
+                          icon: const Icon(Icons.search_rounded),
+                        ),
+                        if (widget.state.autoTranslate)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.translate_rounded,
+                                  size: 14,
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '自动翻译',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: scheme.onSecondaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
-                    SizedBox(width: compactLandscape ? 8 : 12),
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: TouchFeedback.onTap(_openChatInfo),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Row(
-                            children: [
-                              Expanded(
+            ),
+          ),
+        ),
+        const Divider(),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, bodyConstraints) {
+              final contentWidth =
+                  bodyConstraints.maxWidth > chatContentMaxWidth
+                  ? chatContentMaxWidth
+                  : bodyConstraints.maxWidth;
+              final sideInset = (bodyConstraints.maxWidth - contentWidth) / 2;
+              return Stack(
+                children: [
+                  Positioned.fill(
+                    child: Center(
+                      child: SizedBox(
+                        width: contentWidth,
+                        height: bodyConstraints.maxHeight,
+                        child: messages.isEmpty
+                            ? Center(
+                                child: _openingChat
+                                    ? const SizedBox(
+                                        width: 22,
+                                        height: 22,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            '暂无消息，发一条打个招呼吧',
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                          if ((widget.account.lastError ?? '')
+                                              .trim()
+                                              .isNotEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 8,
+                                              ),
+                                              child: Text(
+                                                widget.account.lastError!
+                                                    .trim(),
+                                                textAlign: TextAlign.center,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: scheme.error,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                              )
+                            : _reverseList
+                            ? ListView.builder(
+                                controller: _scrollCtrl,
+                                reverse: true,
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  14,
+                                  20,
+                                  14,
+                                ),
+                                itemCount: displayItems.length,
+                                findChildIndexCallback: (key) {
+                                  if (key is! ValueKey<int>) return null;
+                                  final dataIndex = displayIndexById[key.value];
+                                  if (dataIndex == null) return null;
+                                  return chatReverseItemIndex(
+                                    displayItems.length,
+                                    dataIndex,
+                                  );
+                                },
+                                itemBuilder: (context, i) {
+                                  final item =
+                                      displayItems[chatReverseItemIndex(
+                                        displayItems.length,
+                                        i,
+                                      )];
+                                  return KeyedSubtree(
+                                    key: ValueKey<int>(item.id),
+                                    child: _buildDisplayItem(item),
+                                  );
+                                },
+                              )
+                            : SingleChildScrollView(
+                                controller: _scrollCtrl,
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  14,
+                                  20,
+                                  14,
+                                ),
                                 child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
-                                    Text(
-                                      chat.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: compactLandscape ? 15 : 16,
-                                        fontWeight: FontWeight.w700,
+                                    for (final item in displayItems)
+                                      Container(
+                                        key:
+                                            _focusMessageId != null &&
+                                                item.containsId(
+                                                  _focusMessageId!,
+                                                )
+                                            ? _focusKey
+                                            : null,
+                                        decoration:
+                                            _focusMessageId != null &&
+                                                item.containsId(
+                                                  _focusMessageId!,
+                                                )
+                                            ? BoxDecoration(
+                                                color: scheme.secondaryContainer
+                                                    .withValues(alpha: 0.3),
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                              )
+                                            : null,
+                                        child: _buildDisplayItem(item),
                                       ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      chat.isChannel
-                                          ? '频道'
-                                          : chat.isGroup
-                                          ? '群组'
-                                          : '私聊',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                    ),
                                   ],
                                 ),
                               ),
-                            ],
+                      ),
+                    ),
+                  ),
+                  if (_showJumpToLatest)
+                    Positioned(
+                      right: sideInset + 16,
+                      bottom: 12,
+                      child: Material(
+                        color: scheme.primaryContainer,
+                        elevation: 3,
+                        shadowColor: scheme.shadow.withValues(alpha: 0.3),
+                        borderRadius: BorderRadius.circular(22),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(22),
+                          onTap: _jumpToLatest,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.keyboard_double_arrow_down_rounded,
+                                  size: 18,
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  _hasNewBelow ? '有新消息 · 回到底部' : '回到底部',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.onPrimaryContainer,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                    IconButton(
-                      onPressed: TouchFeedback.onTap(_openChatInfo),
-                      tooltip: '会话资料',
-                      icon: const Icon(Icons.info_outline_rounded),
-                    ),
-                    IconButton(
-                      onPressed: _openChatSearch,
-                      tooltip: '搜索消息',
-                      icon: const Icon(Icons.search_rounded),
-                    ),
-                    if (widget.state.autoTranslate)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.translate_rounded,
-                              size: 14,
-                              color: scheme.onSecondaryContainer,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '自动翻译',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: scheme.onSecondaryContainer,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-        ),
-        const Divider(),
-        Expanded(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: messages.isEmpty
-                    ? Center(
-                        child: _openingChat
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    '暂无消息，发一条打个招呼吧',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  if ((widget.account.lastError ?? '')
-                                      .trim()
-                                      .isNotEmpty)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 8),
-                                      child: Text(
-                                        widget.account.lastError!.trim(),
-                                        textAlign: TextAlign.center,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: scheme.error,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                      )
-                    : _reverseList
-                    ? ListView.builder(
-                        controller: _scrollCtrl,
-                        reverse: true,
-                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                        itemCount: displayItems.length,
-                        findChildIndexCallback: (key) {
-                          if (key is! ValueKey<int>) return null;
-                          final dataIndex = displayIndexById[key.value];
-                          if (dataIndex == null) return null;
-                          return chatReverseItemIndex(
-                            displayItems.length,
-                            dataIndex,
-                          );
-                        },
-                        itemBuilder: (context, i) {
-                          final item =
-                              displayItems[chatReverseItemIndex(
-                                displayItems.length,
-                                i,
-                              )];
-                          return KeyedSubtree(
-                            key: ValueKey<int>(item.id),
-                            child: _buildDisplayItem(item),
-                          );
-                        },
-                      )
-                    : SingleChildScrollView(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final item in displayItems)
-                              Container(
-                                key:
-                                    _focusMessageId != null &&
-                                        item.containsId(_focusMessageId!)
-                                    ? _focusKey
-                                    : null,
-                                decoration:
-                                    _focusMessageId != null &&
-                                        item.containsId(_focusMessageId!)
-                                    ? BoxDecoration(
-                                        color: scheme.secondaryContainer
-                                            .withValues(alpha: 0.3),
-                                        borderRadius: BorderRadius.circular(14),
-                                      )
-                                    : null,
-                                child: _buildDisplayItem(item),
-                              ),
-                          ],
-                        ),
-                      ),
-              ),
-              if (_showJumpToLatest)
-                Positioned(
-                  right: 16,
-                  bottom: 12,
-                  child: Material(
-                    color: scheme.primaryContainer,
-                    elevation: 3,
-                    shadowColor: scheme.shadow.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(22),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(22),
-                      onTap: _jumpToLatest,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.keyboard_double_arrow_down_rounded,
-                              size: 18,
-                              color: scheme.onPrimaryContainer,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              _hasNewBelow ? '有新消息 · 回到底部' : '回到底部',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: scheme.onPrimaryContainer,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         ),
         if (!_selectionMode)
@@ -2897,146 +2943,160 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_editTarget != null || _replyTarget != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _editTarget != null
-                                ? Icons.edit_rounded
-                                : Icons.reply_rounded,
-                            size: 18,
-                            color: scheme.primary,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: chatContentMaxWidth,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_editTarget != null || _replyTarget != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _editTarget != null
-                                      ? '编辑消息'
-                                      : '回复 ${_replyTarget!.isOutgoing ? '我' : (widget.account.senderNameOf(_replyTarget!).trim().isEmpty ? '消息' : widget.account.senderNameOf(_replyTarget!))}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: scheme.primary,
-                                  ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _editTarget != null
+                                    ? Icons.edit_rounded
+                                    : Icons.reply_rounded,
+                                size: 18,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _editTarget != null
+                                          ? '编辑消息'
+                                          : '回复 ${_replyTarget!.isOutgoing ? '我' : (widget.account.senderNameOf(_replyTarget!).trim().isEmpty ? '消息' : widget.account.senderNameOf(_replyTarget!))}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: scheme.primary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      (_editTarget ?? _replyTarget!)
+                                          .actionPreview,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  (_editTarget ?? _replyTarget!).actionPreview,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
+                              ),
+                              IconButton(
+                                tooltip: '取消',
+                                onPressed: _cancelComposerMode,
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (_editTarget == null)
+                          IconButton(
+                            key: const ValueKey('chat-attach-button'),
+                            tooltip: '发送图片 · 视频 · 文件等',
+                            onPressed: (_sending || _sendingMedia)
+                                ? null
+                                : _openAttachmentMenu,
+                            icon: _sendingMedia
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.add_rounded, size: 24),
+                          ),
+                        Expanded(
+                          child: TextField(
+                            controller: _inputCtrl,
+                            focusNode: _inputFocus,
+                            enabled: !_sendingMedia,
+                            minLines: 1,
+                            maxLines: 4,
+                            textInputAction: TextInputAction.send,
+                            onSubmitted: (_) => _send(),
+                            decoration: InputDecoration(
+                              hintText: _editTarget != null ? '编辑消息…' : '输入消息…',
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 13,
+                              ),
                             ),
                           ),
-                          IconButton(
-                            tooltip: '取消',
-                            onPressed: _cancelComposerMode,
-                            icon: const Icon(Icons.close_rounded, size: 18),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    if (_editTarget == null)
-                      IconButton(
-                        key: const ValueKey('chat-attach-button'),
-                        tooltip: '发送图片 · 视频 · 文件等',
-                        onPressed: (_sending || _sendingMedia)
-                            ? null
-                            : _openAttachmentMenu,
-                        icon: _sendingMedia
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.add_rounded, size: 24),
-                      ),
-                    Expanded(
-                      child: TextField(
-                        controller: _inputCtrl,
-                        focusNode: _inputFocus,
-                        enabled: !_sendingMedia,
-                        minLines: 1,
-                        maxLines: 4,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _send(),
-                        decoration: InputDecoration(
-                          hintText: _editTarget != null ? '编辑消息…' : '输入消息…',
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 13,
-                          ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    IconButton(
-                      tooltip: '翻译输入内容',
-                      onPressed: (_sending || _sendingMedia)
-                          ? null
-                          : _translateDraft,
-                      icon: const Icon(Icons.translate_rounded, size: 20),
-                    ),
-                    const SizedBox(width: 2),
-                    Tooltip(
-                      message: widget.state.translateBeforeSend
-                          ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
-                          : (_editTarget != null ? '保存' : '发送 · 长按定时发送'),
-                      child: FilledButton(
-                        onPressed: (_sending || _sendingMedia) ? null : _send,
-                        onLongPress:
-                            (_sending || _sendingMedia || _editTarget != null)
-                            ? null
-                            : () => unawaited(_scheduleCurrentDraft()),
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(52, 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          tooltip: '翻译输入内容',
+                          onPressed: (_sending || _sendingMedia)
+                              ? null
+                              : _translateDraft,
+                          icon: const Icon(Icons.translate_rounded, size: 20),
                         ),
-                        child: _sending
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Icon(
-                                _editTarget != null
-                                    ? Icons.check_rounded
-                                    : Icons.send_rounded,
-                                size: 20,
+                        const SizedBox(width: 2),
+                        Tooltip(
+                          message: widget.state.translateBeforeSend
+                              ? '翻译为${TranslatorLabels.labelOf(widget.state.outgoingLang)}后发送'
+                              : (_editTarget != null ? '保存' : '发送 · 长按定时发送'),
+                          child: FilledButton(
+                            onPressed: (_sending || _sendingMedia)
+                                ? null
+                                : _send,
+                            onLongPress:
+                                (_sending ||
+                                    _sendingMedia ||
+                                    _editTarget != null)
+                                ? null
+                                : () => unawaited(_scheduleCurrentDraft()),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(52, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
                               ),
-                      ),
+                            ),
+                            child: _sending
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Icon(
+                                    _editTarget != null
+                                        ? Icons.check_rounded
+                                        : Icons.send_rounded,
+                                    size: 20,
+                                  ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
+              ),
             ),
           ),
       ],
@@ -4634,7 +4694,7 @@ class _MessageBubble extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
+            constraints: const BoxConstraints(maxWidth: 600),
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 4),
               padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),

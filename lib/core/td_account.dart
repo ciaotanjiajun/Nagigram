@@ -133,7 +133,7 @@ class TdAccount extends ChangeNotifier {
 
   /// Android 系统 Camera2 桥接通过此通道推送原始 YUV 画面，转 RGBA、旋转与 VP8 编码全部在 Rust 完成。
   void _bindCameraFrames() {
-    if (_cameraBound) return;
+    if (_cameraBound || !Platform.isAndroid) return;
     _cameraBound = true;
     _cameraChannel.setMethodCallHandler((call) async {
       if (call.method != 'videoFrame') return null;
@@ -2697,24 +2697,53 @@ class TdAccount extends ChangeNotifier {
   }
 
   /// 静音 / 取消静音会话；保留 TDLib 返回的其余通知设置字段。
-  Future<void> toggleChatMuted(int chatId, bool muted) async {
+  Future<void> toggleChatMuted(int chatId, bool muted) =>
+      setChatMutedFor(chatId, muted ? chatMuteForeverSeconds : 0);
+
+  /// 设置会话免打扰时长；[muteForSeconds] 为 0 表示关闭免打扰。
+  Future<void> setChatMutedFor(int chatId, int muteForSeconds) async {
     final chat = chats[chatId];
     if (chat == null) return;
+    final next = muteForSeconds < 0 ? 0 : muteForSeconds;
     if (demo) {
-      chat.isMuted = muted;
+      chat.notificationSettings['use_default_mute_for'] = false;
+      chat.notificationSettings['mute_for'] = next;
+      chat.isMuted = next > 0;
       notifyListeners();
       return;
     }
     final settings = Map<String, dynamic>.from(chat.notificationSettings);
     settings['@type'] = 'chatNotificationSettings';
     settings['use_default_mute_for'] = false;
-    settings['mute_for'] = muted ? 315360000 : 0;
+    settings['mute_for'] = next;
     await invokeChecked('setChatNotificationSettings', {
       'chat_id': chatId,
       'notification_settings': settings,
     }, const Duration(seconds: 20));
     chat.notificationSettings = settings;
-    chat.isMuted = muted;
+    chat.isMuted = next > 0;
+    notifyListeners();
+  }
+
+  /// 设置会话是否在通知中显示消息预览。
+  Future<void> setChatShowPreview(int chatId, bool showPreview) async {
+    final chat = chats[chatId];
+    if (chat == null) return;
+    if (demo) {
+      chat.notificationSettings['use_default_show_preview'] = false;
+      chat.notificationSettings['show_preview'] = showPreview;
+      notifyListeners();
+      return;
+    }
+    final settings = Map<String, dynamic>.from(chat.notificationSettings);
+    settings['@type'] = 'chatNotificationSettings';
+    settings['use_default_show_preview'] = false;
+    settings['show_preview'] = showPreview;
+    await invokeChecked('setChatNotificationSettings', {
+      'chat_id': chatId,
+      'notification_settings': settings,
+    }, const Duration(seconds: 20));
+    chat.notificationSettings = settings;
     notifyListeners();
   }
 

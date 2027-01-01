@@ -824,10 +824,6 @@ Future<bool> openExternalUrl(String url) async {
       final r = await Process.run('xdg-open', [target]);
       return r.exitCode == 0;
     }
-    if (Platform.isMacOS) {
-      final r = await Process.run('open', [target]);
-      return r.exitCode == 0;
-    }
   } catch (_) {}
   return false;
 }

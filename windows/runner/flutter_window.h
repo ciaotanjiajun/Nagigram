@@ -43,8 +43,12 @@ class FlutterWindow : public Win32Window {
   void HideToTray();
   void ShowTrayMenu();
   void QuitApplication();
+  HICON LoadAvatarIcon(const std::wstring& path);
+  HICON LoadAppBalloonIcon();
+  void ReleaseNotificationIcons();
   void ShowDesktopNotification(const std::wstring& title,
-                               const std::wstring& body, int chat_id);
+                               const std::wstring& body, int chat_id,
+                               const std::wstring& avatar_path);
 
   // The project to run.
   flutter::DartProject project_;
@@ -64,6 +68,11 @@ class FlutterWindow : public Win32Window {
   bool quitting_ = false;
   int unread_count_ = 0;
   int last_notification_chat_id_ = 0;
+  ULONG_PTR gdiplus_token_ = 0;
+  bool gdiplus_ready_ = false;
+  std::wstring notification_avatar_path_;
+  HICON notification_avatar_icon_ = nullptr;
+  HICON app_balloon_icon_ = nullptr;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

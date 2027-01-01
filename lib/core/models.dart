@@ -72,6 +72,19 @@ String formatTdUserStatus(dynamic status, {DateTime? now}) {
   }
 }
 
+/// 会话免打扰「永久」时长，与 Telegram 客户端口径一致。
+const int chatMuteForeverSeconds = 315360000;
+
+/// 会话免打扰可选时长，顺序与底部选择器一致。
+const List<(String, int)> chatMuteDurations = <(String, int)>[
+  ('1 小时', 3600),
+  ('8 小时', 8 * 3600),
+  ('1 天', 86400),
+  ('1 周', 7 * 86400),
+  ('1 个月', 30 * 86400),
+  ('永久', chatMuteForeverSeconds),
+];
+
 class TgChat {
   TgChat({
     required this.id,
@@ -119,6 +132,25 @@ class TgChat {
   bool get isGroup => type == 'group';
   bool get isChannel => type == 'channel';
   bool get hasUnread => unreadCount > 0 || isMarkedAsUnread;
+
+  /// 会话通知是否显示消息预览；服务端未下发该字段时默认显示。
+  bool get showsNotificationPreview {
+    final value = notificationSettings['show_preview'];
+    return value is bool ? value : true;
+  }
+
+  /// 会话免打扰状态的简短说明。
+  String get muteStatusLabel {
+    if (!isMuted) return '未开启';
+    final muteFor = notificationSettings['mute_for'];
+    if (muteFor is! num || muteFor <= 0) return '已开启';
+    final seconds = muteFor.toInt();
+    if (seconds >= chatMuteForeverSeconds - 86400) return '已开启 · 永久';
+    if (seconds >= 86400) return '已开启 · 剩余 ${seconds ~/ 86400} 天';
+    if (seconds >= 3600) return '已开启 · 剩余 ${seconds ~/ 3600} 小时';
+    final minutes = (seconds / 60).ceil();
+    return '已开启 · 剩余 ${minutes < 1 ? 1 : minutes} 分钟';
+  }
 
   String get typeLabel {
     switch (type) {

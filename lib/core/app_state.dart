@@ -261,13 +261,15 @@ class AppState extends ChangeNotifier {
 
   void _attachAccount(TdAccount acc) {
     acc.accelerateDownloads = downloadAcceleration;
-    if (!demo) acc.onDesktopMessage = _notifyDesktopMessage;
+    if (!demo) {
+      acc.onDesktopMessage = (m, chat) => _notifyDesktopMessage(m, chat, acc);
+    }
     accounts.add(acc);
     acc.addListener(_onAccountChanged);
   }
 
   /// Windows / Linux 桌面宿主收到新消息时显示系统通知，按通知管理页偏好过滤。
-  void _notifyDesktopMessage(TgMessage m, TgChat? chat) {
+  void _notifyDesktopMessage(TgMessage m, TgChat? chat, TdAccount account) {
     if (demo || !DesktopHost.isDesktop || !notificationsEnabled) return;
     if (chat != null) {
       if (chat.isMuted) return;
@@ -278,7 +280,7 @@ class AppState extends ChangeNotifier {
     final name = chat?.title.trim() ?? '';
     final title = name.isNotEmpty ? name : 'Nagigram';
     var body = '收到一条新消息';
-    if (notifyPreview) {
+    if (notifyPreview && (chat?.showsNotificationPreview ?? true)) {
       final text = m.text.trim();
       if (text.isNotEmpty) {
         body = text;
@@ -297,12 +299,62 @@ class AppState extends ChangeNotifier {
         body = '${body.substring(0, 177)}…';
       }
     }
+    final avatarPath = _existingAvatarPath(chat);
+    if (avatarPath.isNotEmpty) {
+      unawaited(
+        DesktopHost.instance.showNotification(
+          chatId: m.chatId,
+          title: title,
+          body: body,
+          avatarPath: avatarPath,
+        ),
+      );
+      return;
+    }
+    if (chat != null && chat.photoFileId > 0) {
+      unawaited(
+        _notifyDesktopWhenAvatarReady(account, chat, m.chatId, title, body),
+      );
+      return;
+    }
     unawaited(
       DesktopHost.instance.showNotification(
         chatId: m.chatId,
         title: title,
         body: body,
       ),
+    );
+  }
+
+  String _existingAvatarPath(TgChat? chat) {
+    final path = chat?.photoPath ?? '';
+    if (path.isEmpty) return '';
+    try {
+      return File(path).existsSync() ? path : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> _notifyDesktopWhenAvatarReady(
+    TdAccount account,
+    TgChat chat,
+    int chatId,
+    String title,
+    String body,
+  ) async {
+    unawaited(account.downloadAvatar(chat));
+    var avatarPath = '';
+    for (var i = 0; i < 10; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      avatarPath = _existingAvatarPath(chat);
+      if (avatarPath.isNotEmpty) break;
+    }
+    await DesktopHost.instance.showNotification(
+      chatId: chatId,
+      title: title,
+      body: body,
+      avatarPath: avatarPath,
     );
   }
 

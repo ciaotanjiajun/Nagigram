@@ -146,10 +146,19 @@ static const GActionEntry app_actions[] = {
 static void send_desktop_notification(MyApplication* self,
                                       const gchar* title,
                                       const gchar* body,
-                                      gint chat_id) {
+                                      gint chat_id,
+                                      const gchar* avatar_path) {
   self->last_chat_id = chat_id;
   GNotification* notification = g_notification_new(title);
   g_notification_set_body(notification, body);
+  if (avatar_path != nullptr && avatar_path[0] != '\0' &&
+      g_file_test(avatar_path, G_FILE_TEST_IS_REGULAR)) {
+    GFile* avatar_file = g_file_new_for_path(avatar_path);
+    GIcon* avatar_icon = g_file_icon_new(avatar_file);
+    g_notification_set_icon(notification, avatar_icon);
+    g_object_unref(avatar_icon);
+    g_object_unref(avatar_file);
+  }
   g_notification_set_default_action_and_target_value(
       notification, "app.chat", g_variant_new_int32(chat_id));
   g_application_send_notification(G_APPLICATION(self), "nagigram-message",
@@ -208,6 +217,7 @@ static void desktop_method_cb(FlMethodChannel* channel,
   if (g_strcmp0(method, "showNotification") == 0) {
     const gchar* title = "Nagigram";
     const gchar* body = "收到一条新消息";
+    const gchar* avatar_path = nullptr;
     gint chat_id = 0;
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
       FlValue* title_value = fl_value_lookup_string(args, "title");
@@ -220,6 +230,11 @@ static void desktop_method_cb(FlMethodChannel* channel,
           fl_value_get_type(body_value) == FL_VALUE_TYPE_STRING) {
         body = fl_value_get_string(body_value);
       }
+      FlValue* avatar_value = fl_value_lookup_string(args, "avatarPath");
+      if (avatar_value != nullptr &&
+          fl_value_get_type(avatar_value) == FL_VALUE_TYPE_STRING) {
+        avatar_path = fl_value_get_string(avatar_value);
+      }
       FlValue* chat_value = fl_value_lookup_string(args, "chatId");
       if (chat_value != nullptr &&
           fl_value_get_type(chat_value) == FL_VALUE_TYPE_INT) {
@@ -231,7 +246,7 @@ static void desktop_method_cb(FlMethodChannel* channel,
                                      nullptr);
       return;
     }
-    send_desktop_notification(self, title, body, chat_id);
+    send_desktop_notification(self, title, body, chat_id, avatar_path);
     fl_method_call_respond_success(method_call, fl_value_new_bool(TRUE),
                                    nullptr);
     return;

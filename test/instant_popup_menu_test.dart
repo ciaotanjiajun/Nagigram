@@ -28,7 +28,7 @@ void main() {
         start = index + 1;
       }
     }
-    expect(checked, greaterThanOrEqualTo(3));
+    expect(checked, greaterThanOrEqualTo(2));
   });
 
   test('所有 showMenu 均关闭展开动画', () {

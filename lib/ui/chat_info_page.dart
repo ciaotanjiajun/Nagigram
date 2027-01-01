@@ -120,14 +120,116 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
   Future<void> _openManagement() async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ChatManagementPage(
-          account: widget.account,
-          chatId: widget.chatId,
-        ),
+        builder: (_) =>
+            ChatManagementPage(account: widget.account, chatId: widget.chatId),
       ),
     );
     if (!mounted) return;
     await _load();
+  }
+
+  Future<void> _setMuted(TgChat chat, int muteForSeconds) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    var ok = false;
+    try {
+      await widget.account.setChatMutedFor(chat.id, muteForSeconds);
+      ok = true;
+    } catch (e) {
+      if (mounted) {
+        _snack(e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted || !ok) return;
+    if (muteForSeconds <= 0) {
+      _snack('已关闭免打扰');
+    } else {
+      _snack('已开启免打扰');
+    }
+  }
+
+  Future<void> _pickMuteDuration(TgChat chat) async {
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 420),
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.notifications_off_outlined,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          '免打扰时长',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                for (final item in chatMuteDurations)
+                  ListTile(
+                    title: Text(item.$1),
+                    trailing: item.$2 == chatMuteForeverSeconds
+                        ? const Icon(Icons.all_inclusive_rounded)
+                        : null,
+                    onTap: TouchFeedback.onTap(
+                      () => Navigator.pop(ctx, item.$2),
+                    ),
+                  ),
+                if (chat.isMuted)
+                  ListTile(
+                    leading: Icon(
+                      Icons.notifications_active_outlined,
+                      color: scheme.primary,
+                    ),
+                    title: const Text('关闭免打扰'),
+                    onTap: TouchFeedback.onTap(() => Navigator.pop(ctx, 0)),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || picked == null) return;
+    await _setMuted(chat, picked);
+  }
+
+  Future<void> _setShowPreview(TgChat chat, bool showPreview) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.account.setChatShowPreview(chat.id, showPreview);
+      if (mounted) {
+        _snack(showPreview ? '已开启消息预览' : '已关闭消息预览');
+      }
+    } catch (e) {
+      if (mounted) {
+        _snack(e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _editProfile() async {
@@ -158,7 +260,6 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
               decoration: const InputDecoration(
                 labelText: '简介',
                 alignLabelWithHint: true,
-                prefixIcon: Icon(Icons.notes_rounded),
               ),
             ),
           ],
@@ -350,6 +451,10 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
                   children: [
                     _buildHeader(info, chat),
+                    if (chat != null && !info.isSelf) ...[
+                      const SizedBox(height: 12),
+                      _buildNotificationCard(chat),
+                    ],
                     const SizedBox(height: 14),
                     if (!info.isChannel && chat?.isPrivate == true) ...[
                       _buildPrivateInfoCard(info),
@@ -421,7 +526,9 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                             onPressed: TouchFeedback.onTap(
                               _busy ? null : _openManagement,
                             ),
-                            icon: const Icon(Icons.admin_panel_settings_outlined),
+                            icon: const Icon(
+                              Icons.admin_panel_settings_outlined,
+                            ),
                             label: Text(chat!.isChannel ? '频道管理' : '群组管理'),
                           ),
                         ),
@@ -575,6 +682,71 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
               onPressed: TouchFeedback.onTap(() => _copy(value, label)),
               icon: const Icon(Icons.copy_rounded, size: 18),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNotificationCard(TgChat chat) {
+    final scheme = Theme.of(context).colorScheme;
+    return _card(
+      padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.notifications_outlined,
+                size: 19,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                '消息通知',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            secondary: Icon(
+              chat.isMuted
+                  ? Icons.notifications_off_rounded
+                  : Icons.notifications_active_outlined,
+              color: scheme.onSurfaceVariant,
+            ),
+            title: const Text('免打扰'),
+            subtitle: Text(chat.muteStatusLabel),
+            value: chat.isMuted,
+            onChanged: _busy
+                ? null
+                : (value) {
+                    if (value) {
+                      unawaited(_pickMuteDuration(chat));
+                    } else {
+                      unawaited(_setMuted(chat, 0));
+                    }
+                  },
+          ),
+          Divider(
+            height: 1,
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            secondary: Icon(
+              Icons.preview_rounded,
+              color: scheme.onSurfaceVariant,
+            ),
+            title: const Text('显示消息预览'),
+            subtitle: const Text('关闭后通知只显示会话名称与「收到一条新消息」'),
+            value: chat.showsNotificationPreview,
+            onChanged: _busy
+                ? null
+                : (value) => unawaited(_setShowPreview(chat, value)),
+          ),
         ],
       ),
     );
