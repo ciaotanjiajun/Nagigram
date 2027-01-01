@@ -4426,11 +4426,24 @@ class _MessageBubble extends StatelessWidget {
         onRetry: onRetryPhoto,
       );
     }
-    return _photoPlaceholder(
-      context,
-      Icons.image_outlined,
-      '正在下载图片…',
-      loading: true,
+    return _photoLoadingPlaceholder(context);
+  }
+
+  Widget _photoLoadingPlaceholder(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: 300,
+      height: 170,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      alignment: Alignment.center,
+      child: const SizedBox(
+        width: 24,
+        height: 24,
+        child: CircularProgressIndicator(strokeWidth: 2.4),
+      ),
     );
   }
 
@@ -4438,7 +4451,6 @@ class _MessageBubble extends StatelessWidget {
     BuildContext context,
     IconData icon,
     String label, {
-    bool loading = false,
     VoidCallback? onRetry,
   }) {
     final scheme = Theme.of(context).colorScheme;
@@ -4452,14 +4464,7 @@ class _MessageBubble extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          if (loading)
-            const SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(strokeWidth: 2.4),
-            )
-          else
-            Icon(icon, size: 28, color: scheme.onSurfaceVariant),
+          Icon(icon, size: 28, color: scheme.onSurfaceVariant),
           const SizedBox(height: 8),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
