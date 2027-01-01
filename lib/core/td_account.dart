@@ -2689,15 +2689,25 @@ class TdAccount extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await invokeChecked('toggleChatIsPinned', {
-      'chat_list': chat.isArchived
-          ? {'@type': 'chatListArchive'}
-          : {'@type': 'chatListMain'},
-      'chat_id': chatId,
-      'is_pinned': pinned,
-    }, const Duration(seconds: 20));
+    final previous = chat.pinned;
     chat.pinned = pinned;
     notifyListeners();
+    try {
+      await invokeChecked('toggleChatIsPinned', {
+        'chat_list': chat.isArchived
+            ? {'@type': 'chatListArchive'}
+            : {'@type': 'chatListMain'},
+        'chat_id': chatId,
+        'is_pinned': pinned,
+      }, const Duration(seconds: 20));
+    } catch (_) {
+      final current = chats[chatId];
+      if (current != null) {
+        current.pinned = previous;
+        notifyListeners();
+      }
+      rethrow;
+    }
   }
 
   /// 静音 / 取消静音会话；保留 TDLib 返回的其余通知设置字段。
@@ -2709,46 +2719,57 @@ class TdAccount extends ChangeNotifier {
     final chat = chats[chatId];
     if (chat == null) return;
     final next = muteForSeconds < 0 ? 0 : muteForSeconds;
-    if (demo) {
-      chat.notificationSettings['use_default_mute_for'] = false;
-      chat.notificationSettings['mute_for'] = next;
-      chat.isMuted = next > 0;
-      notifyListeners();
-      return;
-    }
+    final previousSettings = Map<String, dynamic>.from(chat.notificationSettings);
+    final previousMuted = chat.isMuted;
     final settings = Map<String, dynamic>.from(chat.notificationSettings);
     settings['@type'] = 'chatNotificationSettings';
     settings['use_default_mute_for'] = false;
     settings['mute_for'] = next;
-    await invokeChecked('setChatNotificationSettings', {
-      'chat_id': chatId,
-      'notification_settings': settings,
-    }, const Duration(seconds: 20));
     chat.notificationSettings = settings;
     chat.isMuted = next > 0;
     notifyListeners();
+    if (demo) return;
+    try {
+      await invokeChecked('setChatNotificationSettings', {
+        'chat_id': chatId,
+        'notification_settings': settings,
+      }, const Duration(seconds: 20));
+    } catch (_) {
+      final current = chats[chatId];
+      if (current != null) {
+        current.notificationSettings = previousSettings;
+        current.isMuted = previousMuted;
+        notifyListeners();
+      }
+      rethrow;
+    }
   }
 
   /// 设置会话是否在通知中显示消息预览。
   Future<void> setChatShowPreview(int chatId, bool showPreview) async {
     final chat = chats[chatId];
     if (chat == null) return;
-    if (demo) {
-      chat.notificationSettings['use_default_show_preview'] = false;
-      chat.notificationSettings['show_preview'] = showPreview;
-      notifyListeners();
-      return;
-    }
+    final previousSettings = Map<String, dynamic>.from(chat.notificationSettings);
     final settings = Map<String, dynamic>.from(chat.notificationSettings);
     settings['@type'] = 'chatNotificationSettings';
     settings['use_default_show_preview'] = false;
     settings['show_preview'] = showPreview;
-    await invokeChecked('setChatNotificationSettings', {
-      'chat_id': chatId,
-      'notification_settings': settings,
-    }, const Duration(seconds: 20));
     chat.notificationSettings = settings;
     notifyListeners();
+    if (demo) return;
+    try {
+      await invokeChecked('setChatNotificationSettings', {
+        'chat_id': chatId,
+        'notification_settings': settings,
+      }, const Duration(seconds: 20));
+    } catch (_) {
+      final current = chats[chatId];
+      if (current != null) {
+        current.notificationSettings = previousSettings;
+        notifyListeners();
+      }
+      rethrow;
+    }
   }
 
   /// 标记已读 / 标记未读。已读时清空未读计数并取消手动未读标记。
@@ -2766,13 +2787,31 @@ class TdAccount extends ChangeNotifier {
       return;
     }
     if (unread) {
-      await invokeChecked('toggleChatIsMarkedAsUnread', {
-        'chat_id': chatId,
-        'is_marked_as_unread': true,
-      }, const Duration(seconds: 20));
+      final previousMarked = chat.isMarkedAsUnread;
       chat.isMarkedAsUnread = true;
-    } else {
-      if (chat.isMarkedAsUnread) {
+      notifyListeners();
+      try {
+        await invokeChecked('toggleChatIsMarkedAsUnread', {
+          'chat_id': chatId,
+          'is_marked_as_unread': true,
+        }, const Duration(seconds: 20));
+      } catch (_) {
+        final current = chats[chatId];
+        if (current != null) {
+          current.isMarkedAsUnread = previousMarked;
+          notifyListeners();
+        }
+        rethrow;
+      }
+      return;
+    }
+    final previousUnread = chat.unreadCount;
+    final previousMarked = chat.isMarkedAsUnread;
+    chat.unreadCount = 0;
+    chat.isMarkedAsUnread = false;
+    notifyListeners();
+    try {
+      if (previousMarked) {
         await invokeChecked('toggleChatIsMarkedAsUnread', {
           'chat_id': chatId,
           'is_marked_as_unread': false,
@@ -2812,10 +2851,15 @@ class TdAccount extends ChangeNotifier {
           'force_read': true,
         }, const Duration(seconds: 20));
       }
-      chat.unreadCount = 0;
-      chat.isMarkedAsUnread = false;
+    } catch (_) {
+      final current = chats[chatId];
+      if (current != null) {
+        current.unreadCount = previousUnread;
+        current.isMarkedAsUnread = previousMarked;
+        notifyListeners();
+      }
+      rethrow;
     }
-    notifyListeners();
   }
 
   /// 归档 / 取消归档会话。TDLib 会自动将会话从另一个列表移出。
@@ -2828,13 +2872,25 @@ class TdAccount extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await invokeChecked('addChatToList', {
-      'chat_id': chatId,
-      'chat_list': {'@type': archived ? 'chatListArchive' : 'chatListMain'},
-    }, const Duration(seconds: 20));
+    final previousArchived = chat.isArchived;
+    final previousInMain = chat.inMainList;
     chat.isArchived = archived;
     chat.inMainList = !archived;
     notifyListeners();
+    try {
+      await invokeChecked('addChatToList', {
+        'chat_id': chatId,
+        'chat_list': {'@type': archived ? 'chatListArchive' : 'chatListMain'},
+      }, const Duration(seconds: 20));
+    } catch (_) {
+      final current = chats[chatId];
+      if (current != null) {
+        current.isArchived = previousArchived;
+        current.inMainList = previousInMain;
+        notifyListeners();
+      }
+      rethrow;
+    }
   }
 
   /// 删除会话及其本机聊天记录，不撤回对方消息。

@@ -129,8 +129,6 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
   }
 
   Future<void> _setMuted(TgChat chat, int muteForSeconds) async {
-    if (_busy) return;
-    setState(() => _busy = true);
     var ok = false;
     try {
       await widget.account.setChatMutedFor(chat.id, muteForSeconds);
@@ -139,8 +137,6 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
       if (mounted) {
         _snack(e.toString().replaceFirst('Exception: ', ''));
       }
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
     if (!mounted || !ok) return;
     if (muteForSeconds <= 0) {
@@ -216,8 +212,6 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
   }
 
   Future<void> _setShowPreview(TgChat chat, bool showPreview) async {
-    if (_busy) return;
-    setState(() => _busy = true);
     try {
       await widget.account.setChatShowPreview(chat.id, showPreview);
       if (mounted) {
@@ -227,8 +221,6 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
       if (mounted) {
         _snack(e.toString().replaceFirst('Exception: ', ''));
       }
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 
