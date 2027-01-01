@@ -98,6 +98,18 @@ pub struct NativeAccount {
     /// 最近通话本地缓存（由各私聊的 messageCall 搜索结果汇总）。
     call_cache: Vec<Json>,
     call_cache_loaded: bool,
+    /// Telegram updates 状态（pts/qts/date/seq）用于断线、后台恢复后的 updates.getDifference 补齐。
+    updates_pts: i32,
+    updates_qts: i32,
+    updates_date: i32,
+    updates_seq: i32,
+    updates_state_dirty: bool,
+    updates_state_saved_at: i64,
+    channel_pts: HashMap<i64, i32>,
+    pending_channel_syncs: Vec<(i64, i32)>,
+    need_updates_sync: bool,
+    next_updates_sync_at: i64,
+    next_reconnect_at: i64,
 }
 
 #[derive(Clone)]
@@ -305,8 +317,20 @@ impl NativeAccount {
             calls: HashMap::new(),
             call_cache: Vec::new(),
             call_cache_loaded: false,
+            updates_pts: 0,
+            updates_qts: 0,
+            updates_date: 0,
+            updates_seq: 0,
+            updates_state_dirty: false,
+            updates_state_saved_at: 0,
+            channel_pts: HashMap::new(),
+            pending_channel_syncs: Vec::new(),
+            need_updates_sync: false,
+            next_updates_sync_at: 0,
+            next_reconnect_at: 0,
         };
         acc.load_file_index();
+        acc.load_updates_state();
         acc
     }
 
@@ -377,6 +401,170 @@ impl NativeAccount {
         }
     }
 
+    fn updates_state_path(&self) -> PathBuf {
+        self.account_dir.join("updates_state.json")
+    }
+
+    fn load_updates_state(&mut self) {
+        let Ok(text) = fs::read_to_string(self.updates_state_path()) else { return };
+        let Ok(j) = parse_json(&text) else { return };
+        self.updates_pts = j.get("pts").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        self.updates_qts = j.get("qts").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        self.updates_date = j.get("date").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        self.updates_seq = j.get("seq").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        if let Some(Json::Obj(map)) = j.get("channels") {
+            for (k, v) in map {
+                if let (Ok(cid), Some(pts)) = (k.parse::<i64>(), v.as_i64()) {
+                    if pts > 0 {
+                        self.channel_pts.insert(cid, pts as i32);
+                    }
+                }
+            }
+        }
+        self.updates_state_dirty = false;
+    }
+
+    fn save_updates_state_if_dirty(&mut self) {
+        if !self.updates_state_dirty { return; }
+        let now = now_secs() as i64;
+        if self.updates_state_saved_at > 0 && now - self.updates_state_saved_at < 1 {
+            return;
+        }
+        self.updates_state_saved_at = now;
+        let channels = Json::Obj(
+            self.channel_pts
+                .iter()
+                .filter(|(_, pts)| **pts > 0)
+                .map(|(cid, pts)| (cid.to_string(), Json::from(*pts)))
+                .collect(),
+        );
+        let j = Json::obj(vec![
+            ("pts", self.updates_pts.into()),
+            ("qts", self.updates_qts.into()),
+            ("date", self.updates_date.into()),
+            ("seq", self.updates_seq.into()),
+            ("channels", channels),
+        ]);
+        if let Err(e) = fs::write(self.updates_state_path(), j.to_json_string()) {
+            self.debug_log(&format!("保存 updates 状态失败：{e}"));
+        } else {
+            self.updates_state_dirty = false;
+        }
+    }
+
+    fn request_updates_sync(&mut self) {
+        self.need_updates_sync = true;
+        self.next_updates_sync_at = 0;
+    }
+
+    fn note_global_pts_update(&mut self, pts: i32, pts_count: i32, date: i32) {
+        if pts <= 0 { return; }
+        let expected = self.updates_pts.saturating_add(pts_count.max(1));
+        if self.updates_pts > 0 && pts > expected {
+            self.debug_log(&format!("updates pts 跳跃 {}+{} -> {}，请求 getDifference", self.updates_pts, pts_count.max(1), pts));
+            self.request_updates_sync();
+            return;
+        }
+        if pts > self.updates_pts {
+            self.updates_pts = pts;
+            self.updates_state_dirty = true;
+        }
+        if date > self.updates_date {
+            self.updates_date = date;
+            self.updates_state_dirty = true;
+        }
+    }
+
+    fn note_channel_pts(&mut self, channel_id: i64, pts: i32) {
+        if channel_id <= 0 || pts <= 0 { return; }
+        let old = self.channel_pts.get(&channel_id).copied().unwrap_or(0);
+        if pts > old {
+            self.channel_pts.insert(channel_id, pts);
+            self.updates_state_dirty = true;
+        }
+    }
+
+    fn note_channel_pts_update(&mut self, channel_id: i64, pts: i32, pts_count: i32) {
+        if channel_id <= 0 || pts <= 0 { return; }
+        let old = self.channel_pts.get(&channel_id).copied().unwrap_or(0);
+        let expected = old.saturating_add(pts_count.max(1));
+        if old > 0 && pts > expected {
+            self.debug_log(&format!("频道 updates pts 跳跃 channel={channel_id} {}+{} -> {}，请求 getChannelDifference", old, pts_count.max(1), pts));
+            if !self.pending_channel_syncs.iter().any(|(cid, _)| *cid == channel_id) {
+                self.pending_channel_syncs.push((channel_id, old));
+            }
+            return;
+        }
+        self.note_channel_pts(channel_id, pts);
+    }
+
+    fn channel_id_from_update(u: &TlObject) -> Option<i64> {
+        if u.has("channel_id") {
+            let cid = u.get_i64("channel_id");
+            if cid > 0 { return Some(cid); }
+        }
+        if let Some(peer) = u.get_obj("peer_id") {
+            if schema().ctor_name(peer.ctor) == Some("peerChannel") {
+                let cid = peer.get_i64("channel_id");
+                if cid > 0 { return Some(cid); }
+            }
+        }
+        if let Some(m) = u.get_obj("message") {
+            if let Some(peer) = m.get_obj("peer_id") {
+                if schema().ctor_name(peer.ctor) == Some("peerChannel") {
+                    let cid = peer.get_i64("channel_id");
+                    if cid > 0 { return Some(cid); }
+                }
+            }
+        }
+        None
+    }
+
+    fn apply_updates_state(&mut self, st: &TlObject) {
+        let pts = st.get_i32("pts");
+        let qts = st.get_i32("qts");
+        let date = st.get_i32("date");
+        let seq = st.get_i32("seq");
+        if pts > 0 { self.updates_pts = pts; }
+        if qts > 0 { self.updates_qts = qts; }
+        if date > 0 { self.updates_date = date; }
+        if seq > 0 { self.updates_seq = seq; }
+        self.updates_state_dirty = true;
+    }
+
+    fn is_auth_invalid_error(e: &RpcError) -> bool {
+        let m = e.message.as_str();
+        if m.contains("SESSION_PASSWORD_NEEDED") || m.contains("SESSION_PASSWORD") { return false; }
+        if e.code == 401 { return true; }
+        m.contains("AUTH_KEY_UNREGISTERED")
+            || m.contains("AUTH_KEY_INVALID")
+            || m.contains("AUTH_KEY_PERM_EMPTY")
+            || m.contains("SESSION_REVOKED")
+            || m.contains("SESSION_EXPIRED")
+    }
+
+    fn handle_session_expired(&mut self, err: &RpcError) {
+        self.debug_log(&format!("登录会话已失效：{} {}", err.code, err.message));
+        let _ = fs::remove_file(self.auth_path());
+        let _ = fs::remove_file(self.updates_state_path());
+        self.client = None;
+        self.media_clients.clear();
+        self.me_id = 0;
+        self.pending_me = None;
+        self.users.clear();
+        self.chats.clear();
+        self.updates_pts = 0;
+        self.updates_qts = 0;
+        self.updates_date = 0;
+        self.updates_seq = 0;
+        self.channel_pts.clear();
+        self.pending_channel_syncs.clear();
+        self.need_updates_sync = false;
+        self.emit_error_update(401, "登录已失效，请重新登录");
+        self.emit_conn("connectionStateConnecting");
+        self.emit_auth("authorizationStateWaitPhoneNumber");
+    }
+
     fn emit_error_update(&self, code: i32, msg: &str) {
         emit(self.handle, Json::obj(vec![
             ("@type", "error".into()),
@@ -397,11 +585,14 @@ impl NativeAccount {
                     self.load_secret_files();
                     self.emit_conn("connectionStateReady");
                     self.emit_auth("authorizationStateReady");
+                    self.request_updates_sync();
                     return;
                 }
                 Err(e) => {
                     self.emit_error_update(-1, &format!("连接 Telegram 失败：{e}"));
                     self.emit_conn("connectionStateConnecting");
+                    // 首次连接失败后不能停在 client=None；poll_updates 会按间隔重试已保存的会话。
+                    self.next_reconnect_at = now_secs() as i64 + 2;
                 }
             }
         } else {
@@ -469,11 +660,16 @@ impl NativeAccount {
 
     pub fn poll_updates(&mut self) {
         self.poll_qr_if_needed();
-        if self.client.is_none() { return; }
+        self.ensure_connected_if_needed();
+        if self.client.is_none() {
+            self.save_updates_state_if_dirty();
+            return;
+        }
         let poll_res = self.client.as_mut().unwrap().poll_once(Duration::from_millis(1));
         if let Err(e) = poll_res {
             if Self::is_reconnectable_error(&e) {
                 let _ = self.reconnect_client();
+                self.save_updates_state_if_dirty();
                 return;
             }
             self.emit_error_update(e.code, &e.message);
@@ -485,6 +681,239 @@ impl NativeAccount {
         for raw in updates {
             self.process_update_bytes(&raw);
         }
+        if self.need_updates_sync {
+            let now = now_secs() as i64;
+            if now >= self.next_updates_sync_at {
+                self.sync_updates_difference();
+            }
+        }
+        while let Some((channel_id, pts)) = self.pending_channel_syncs.pop() {
+            self.sync_channel_difference(channel_id, pts);
+        }
+        // getState/getDifference 等 RPC 期间到达的更新也尽快处理。
+        let more = match self.client.as_mut() {
+            Some(c) => c.take_pending_updates(),
+            None => Vec::new(),
+        };
+        for raw in more {
+            self.process_update_bytes(&raw);
+        }
+        self.save_updates_state_if_dirty();
+    }
+
+    fn ensure_connected_if_needed(&mut self) {
+        if self.client.is_some() { return; }
+        if self.auth_state.starts_with("authorizationStateWait") && self.auth_state != "authorizationStateWaitOtherDeviceConfirmation" {
+            return;
+        }
+        if SavedAuth::load(&self.auth_path()).is_none() { return; }
+        let now = now_secs() as i64;
+        if now < self.next_reconnect_at { return; }
+        self.next_reconnect_at = now + 3;
+        match self.reconnect_client() {
+            Ok(()) => {
+                self.debug_log("后台重连成功");
+                self.request_updates_sync();
+            }
+            Err(e) => {
+                self.debug_log(&format!("后台重连失败，稍后重试：{}", e.message));
+            }
+        }
+    }
+
+    fn sync_updates_difference(&mut self) {
+        if self.client.is_none() { return; }
+        if self.updates_pts <= 0 || self.updates_date <= 0 {
+            match self.call(obj("updates.getState", vec![])) {
+                Ok(res) if ctor_is(&res, "updates.state") => {
+                    self.apply_updates_state(&res);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    if Self::is_auth_invalid_error(&e) {
+                        self.handle_session_expired(&e);
+                        return;
+                    }
+                    self.need_updates_sync = true;
+                    self.next_updates_sync_at = now_secs() as i64 + 5;
+                    self.debug_log(&format!("updates.getState 失败：{} {}", e.code, e.message));
+                    return;
+                }
+            }
+        }
+        for _ in 0..16 {
+            let req = obj("updates.getDifference", vec![
+                ("pts", int(self.updates_pts)),
+                ("date", int(self.updates_date)),
+                ("qts", int(self.updates_qts)),
+            ]);
+            let res = match self.call(req) {
+                Ok(r) => r,
+                Err(e) => {
+                    if Self::is_auth_invalid_error(&e) {
+                        self.handle_session_expired(&e);
+                        return;
+                    }
+                    self.need_updates_sync = true;
+                    self.next_updates_sync_at = now_secs() as i64 + 5;
+                    self.debug_log(&format!("updates.getDifference 失败：{} {}", e.code, e.message));
+                    return;
+                }
+            };
+            let cname = schema().ctor_name(res.ctor).unwrap_or("");
+            match cname {
+                "updates.differenceEmpty" => {
+                    let date = res.get_i32("date");
+                    let seq = res.get_i32("seq");
+                    if date > self.updates_date { self.updates_date = date; }
+                    if seq > self.updates_seq { self.updates_seq = seq; }
+                    self.updates_state_dirty = true;
+                    self.need_updates_sync = false;
+                    self.next_updates_sync_at = 0;
+                    return;
+                }
+                "updates.difference" | "updates.differenceSlice" => {
+                    self.handle_common_result(&res);
+                    let new_messages: Vec<TlObject> = res
+                        .get_vec("new_messages")
+                        .map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect())
+                        .unwrap_or_default();
+                    for m in &new_messages {
+                        self.emit_difference_message(m);
+                    }
+                    let other_updates: Vec<TlObject> = res
+                        .get_vec("other_updates")
+                        .map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect())
+                        .unwrap_or_default();
+                    for n in &other_updates {
+                        self.process_tl_update(n);
+                    }
+                    let state = if cname == "updates.differenceSlice" {
+                        res.get_obj("intermediate_state")
+                    } else {
+                        res.get_obj("state")
+                    };
+                    if let Some(st) = state {
+                        self.apply_updates_state(st);
+                    }
+                    if cname == "updates.difference" {
+                        self.need_updates_sync = false;
+                        self.next_updates_sync_at = 0;
+                        return;
+                    }
+                }
+                "updates.differenceTooLong" => {
+                    let pts = res.get_i32("pts");
+                    self.debug_log(&format!("updates.differenceTooLong pts={pts}，重新获取状态"));
+                    if pts > 0 {
+                        self.updates_pts = pts;
+                        self.updates_state_dirty = true;
+                    }
+                    match self.call(obj("updates.getState", vec![])) {
+                        Ok(state) if ctor_is(&state, "updates.state") => self.apply_updates_state(&state),
+                        Ok(_) => {}
+                        Err(e) if Self::is_auth_invalid_error(&e) => {
+                            self.handle_session_expired(&e);
+                            return;
+                        }
+                        Err(_) => {}
+                    }
+                    self.need_updates_sync = false;
+                    self.next_updates_sync_at = 0;
+                    return;
+                }
+                _ => {
+                    self.need_updates_sync = false;
+                    self.next_updates_sync_at = 0;
+                    return;
+                }
+            }
+        }
+        self.need_updates_sync = false;
+        self.next_updates_sync_at = 0;
+    }
+
+    fn emit_difference_message(&mut self, m: &TlObject) {
+        let chat_id = m.get_obj("peer_id").map(peer_chat_id).unwrap_or(0);
+        let msg_id = m.get_i32("id");
+        let already = chat_id != 0 && msg_id > 0 && self.message_cache.contains_key(&(chat_id, msg_id));
+        self.ingest_tl_message(m, true);
+        if already { return; }
+        let jm = self.message_json_cached(m);
+        emit(self.handle, Json::obj(vec![
+            ("@type", "updateNewMessage".into()),
+            ("message", jm),
+        ]));
+    }
+
+    fn sync_channel_difference(&mut self, channel_id: i64, mut pts: i32) {
+        if self.client.is_none() || channel_id <= 0 { return; }
+        let chat_id = -1_000_000_000_000i64 - channel_id;
+        let Some(rec) = self.chats.get(&chat_id).cloned() else { return };
+        if rec.kind != 2 || rec.access_hash == 0 { return; }
+        if pts <= 0 {
+            pts = self.channel_pts.get(&channel_id).copied().unwrap_or(1);
+        }
+        for _ in 0..8 {
+            let req = obj("updates.getChannelDifference", vec![
+                ("channel", object(input_channel(channel_id, rec.access_hash))),
+                ("filter", object(obj("channelMessagesFilterEmpty", vec![]))),
+                ("pts", int(pts)),
+                ("limit", int(100)),
+            ]);
+            let res = match self.call(req) {
+                Ok(r) => r,
+                Err(e) => {
+                    if Self::is_auth_invalid_error(&e) {
+                        self.handle_session_expired(&e);
+                        return;
+                    }
+                    self.debug_log(&format!("updates.getChannelDifference 失败 channel={channel_id}：{} {}", e.code, e.message));
+                    return;
+                }
+            };
+            let cname = schema().ctor_name(res.ctor).unwrap_or("");
+            match cname {
+                "updates.channelDifferenceEmpty" => {
+                    self.note_channel_pts(channel_id, res.get_i32("pts"));
+                    return;
+                }
+                "updates.channelDifference" => {
+                    self.handle_common_result(&res);
+                    let new_messages: Vec<TlObject> = res
+                        .get_vec("new_messages")
+                        .map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect())
+                        .unwrap_or_default();
+                    for m in &new_messages {
+                        self.emit_difference_message(m);
+                    }
+                    let other_updates: Vec<TlObject> = res
+                        .get_vec("other_updates")
+                        .map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect())
+                        .unwrap_or_default();
+                    for n in &other_updates {
+                        self.process_tl_update(n);
+                    }
+                    let new_pts = res.get_i32("pts");
+                    if new_pts > 0 { self.note_channel_pts(channel_id, new_pts); }
+                    if res.get_bool("final") { return; }
+                    if new_pts <= 0 || new_pts <= pts { return; }
+                    pts = new_pts;
+                }
+                "updates.channelDifferenceTooLong" => {
+                    self.handle_common_result(&res);
+                    let new_messages: Vec<TlObject> = res
+                        .get_vec("messages")
+                        .map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect())
+                        .unwrap_or_default();
+                    for m in &new_messages {
+                        self.emit_difference_message(m);
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
     }
 
     fn process_update_bytes(&mut self, raw: &[u8]) {
@@ -493,6 +922,7 @@ impl NativeAccount {
     }
 
     fn handle_short_message(&mut self, u: &TlObject, is_chat: bool) {
+        self.note_global_pts_update(u.get_i32("pts"), u.get_i32("pts_count"), u.get_i32("date"));
         let out = u.get_bool("out");
         let id = u.get_i32("id");
         let date = u.get_i32("date");
@@ -543,26 +973,64 @@ impl NativeAccount {
         let name = schema().ctor_name(u.ctor).unwrap_or("");
         match name {
             "updates" | "updatesCombined" => {
+                let d = u.get_i32("date");
+                if d > self.updates_date {
+                    self.updates_date = d;
+                    self.updates_state_dirty = true;
+                }
+                let seq = u.get_i32("seq");
+                if seq > self.updates_seq {
+                    self.updates_seq = seq;
+                    self.updates_state_dirty = true;
+                }
                 self.handle_common_result(u);
                 let nested: Vec<TlObject> = u.get_vec("updates").map(|v| v.iter().filter_map(|x| match x { TlValue::Object(o) => Some(o.clone()), _ => None }).collect()).unwrap_or_default();
                 for n in &nested { self.process_tl_update(n); }
                 return;
             }
             "updateShort" => {
+                let d = u.get_i32("date");
+                if d > self.updates_date {
+                    self.updates_date = d;
+                    self.updates_state_dirty = true;
+                }
                 if let Some(inner) = u.get_obj("update") { self.process_tl_update(inner); }
                 return;
             }
             "updateShortMessage" => { self.handle_short_message(u, false); return; }
             "updateShortChatMessage" => { self.handle_short_message(u, true); return; }
-            "updatesTooLong" => { return; }
+            "updatesTooLong" => {
+                self.debug_log(&format!("收到 updatesTooLong（本地 pts={} date={}），开始 getDifference", self.updates_pts, self.updates_date));
+                self.request_updates_sync();
+                return;
+            }
             _ => {}
+        }
+        if u.has("pts") {
+            let pts = u.get_i32("pts");
+            if name.contains("Channel") {
+                if name != "updateChannelTooLong" {
+                    if let Some(cid) = Self::channel_id_from_update(u) {
+                        self.note_channel_pts_update(cid, pts, u.get_i32("pts_count"));
+                    }
+                }
+            } else if name != "updateShortSentMessage" {
+                self.note_global_pts_update(pts, u.get_i32("pts_count"), u.get_i32("date"));
+            }
+        }
+        if let Some(m) = u.get_obj("message") {
+            let d = m.get_i32("date");
+            if d > self.updates_date {
+                self.updates_date = d;
+                self.updates_state_dirty = true;
+            }
         }
         match name {
             "updateNewMessage" | "updateNewChannelMessage" | "updateEditMessage" | "updateEditChannelMessage" => {
                 if let Some(m) = u.get_obj("message") {
                     self.ingest_tl_message(m, true);
                     let jm = self.message_json_cached(m);
-                    let cid = jm.text_of("chat_id").parse::<i64>().unwrap_or(0);
+                    let cid = jm.get("chat_id").and_then(|v| v.as_i64()).unwrap_or(0);
                     let typ = if name.starts_with("updateEdit") { "updateMessageContent" } else { "updateNewMessage" };
                     if typ == "updateMessageContent" {
                         emit(self.handle, Json::obj(vec![
@@ -680,7 +1148,17 @@ impl NativeAccount {
             "updateNewEncryptedMessage" => {
                 if let Some(msg) = u.get_obj("message") { self.handle_new_encrypted_message(msg); }
             }
-            "updateChannelTooLong" | "updateNewChannel" => {}
+            "updateChannelTooLong" => {
+                let cid = u.get_i64("channel_id");
+                if cid > 0 {
+                    let old = self.channel_pts.get(&cid).copied().unwrap_or(0);
+                    let mut start_pts = if old > 0 { old } else { u.get_i32("pts") };
+                    if start_pts <= 0 { start_pts = 1; }
+                    self.debug_log(&format!("收到 updateChannelTooLong channel={cid} pts={start_pts}"));
+                    self.pending_channel_syncs.push((cid, start_pts));
+                }
+            }
+            "updateNewChannel" => {}
             "updateChannel" => {
                 if let Some(ch) = u.get_obj("channel") {
                     self.ingest_channel(ch, None);
@@ -1047,12 +1525,14 @@ impl NativeAccount {
         }
         self.poll_updates();
         self.flush_file_index();
+        self.save_updates_state_if_dirty();
         self.step_stream_downloads();
         match rx.recv_timeout(Duration::from_millis(8)) {
             Ok(line) => {
                 let resp = self.handle_line(&line);
                 self.emit_response(resp);
                 self.flush_file_index();
+                self.save_updates_state_if_dirty();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
@@ -1366,9 +1846,16 @@ impl NativeAccount {
         if token.is_empty() {
             return Err(RpcError::new(400, "登录令牌为空"));
         }
-        self.ensure_fresh_client()?;
         let call = obj("auth.acceptLoginToken", vec![("token", bytes(token))]);
-        let res = self.client.as_mut().unwrap().call(&call)?;
+        // 必须使用当前已登录账号的会话（含断线后按保存的 auth key 重连），
+        // 不能走 ensure_fresh_client 新建未授权连接，否则会返回 AUTH_KEY_UNREGISTERED。
+        let res = self.call(call).map_err(|e| {
+            if Self::is_auth_invalid_error(&e) {
+                RpcError::new(401, "当前账号登录已失效，请重新登录后再扫码")
+            } else {
+                e
+            }
+        })?;
         match schema().ctor_name(res.ctor).unwrap_or("") {
             "auth.authorization" => Ok(empty_ok()),
             "auth.authorizationSignUpRequired" => Err(RpcError::new(400, "该登录令牌尚未注册 Telegram 账号")),
@@ -1491,7 +1978,13 @@ impl NativeAccount {
         )
         .map_err(|e| RpcError::new(-1, format!("重新连接 Telegram 失败：{e}")))?;
         self.client = Some(client);
+        self.load_secret_chats();
+        self.load_secret_files();
         self.emit_conn("connectionStateReady");
+        if self.auth_state != "authorizationStateReady" {
+            self.emit_auth("authorizationStateReady");
+        }
+        self.request_updates_sync();
         Ok(())
     }
 
@@ -1521,7 +2014,12 @@ impl NativeAccount {
                     last_err = Some(e);
                     self.reconnect_client()?;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if Self::is_auth_invalid_error(&e) {
+                        self.handle_session_expired(&e);
+                    }
+                    return Err(e);
+                }
             }
         }
         Err(last_err.unwrap_or_else(|| RpcError::new(-1, "请求重试次数过多")))
@@ -1562,10 +2060,8 @@ impl NativeAccount {
         ]);
         let res = match self.call(call) {
             Ok(r) => r,
-            Err(e) if e.code == 401 || e.code == 420 => {
-                let _ = fs::remove_file(self.auth_path());
-                self.client = None;
-                self.emit_auth("authorizationStateWaitPhoneNumber");
+            Err(e) if Self::is_auth_invalid_error(&e) => {
+                self.handle_session_expired(&e);
                 return Err(e);
             }
             Err(e) => return Err(e),
@@ -3470,9 +3966,6 @@ impl NativeAccount {
             "deviceTokenApplePush" | "deviceTokenApplePushVoIP" => 1,
             _ => 2,
         };
-        if self.client.is_none() {
-            return Err(RpcError::new(400, "尚未连接 Telegram"));
-        }
         Ok(obj("account.registerDevice", vec![
             ("token_type", int(token_type)),
             ("token", string(token)),
@@ -3647,6 +4140,7 @@ impl NativeAccount {
                 // 首启直连失败后由自动代理接管时，也必须补发授权就绪，
                 // 否则界面会停在“连接中”，不会开始加载会话列表。
                 self.emit_auth("authorizationStateReady");
+                self.request_updates_sync();
                 Ok(())
             }
             Err(e) => {
@@ -3772,11 +4266,19 @@ impl NativeAccount {
             let _ = self.call(obj("auth.logOut", vec![]));
         }
         let _ = fs::remove_file(self.auth_path());
+        let _ = fs::remove_file(self.updates_state_path());
         self.client = None;
         self.me_id = 0;
         self.pending_me = None;
         self.users.clear();
         self.chats.clear();
+        self.updates_pts = 0;
+        self.updates_qts = 0;
+        self.updates_date = 0;
+        self.updates_seq = 0;
+        self.channel_pts.clear();
+        self.pending_channel_syncs.clear();
+        self.need_updates_sync = false;
         self.emit_conn("connectionStateConnecting");
         self.emit_auth("authorizationStateWaitPhoneNumber");
         Ok(empty_ok())

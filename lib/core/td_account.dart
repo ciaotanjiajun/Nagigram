@@ -1266,6 +1266,10 @@ class TdAccount extends ChangeNotifier {
 
   void _applyAuthState(Map<String, dynamic> state) {
     final t = (state['@type'] as String?) ?? '';
+    if (t != 'authorizationStateReady') {
+      // 重新登录后是新的 Telegram 会话，必须重新 registerDevice，不能复用旧会话的注册标记。
+      _registeredPushToken = null;
+    }
     codeInfo = null;
     passwordHint = null;
     emailCodeSent = false;

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/app_version.dart';
@@ -39,41 +38,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  Future<void> _copyRunLogs(AppState state) async {
-    final sep = Platform.pathSeparator;
-    final logsDir = Directory('${state.dataDir}${sep}logs');
-    String tail(File file, int maxChars) {
-      try {
-        if (!file.existsSync()) return '';
-        final text = file.readAsStringSync();
-        if (text.length <= maxChars) return text;
-        return text.substring(text.length - maxChars);
-      } catch (_) {
-        return '';
-      }
-    }
-
-    final buffer = StringBuffer()
-      ..writeln('Nagigram ${AppVersion.display} ${Platform.operatingSystem}')
-      ..writeln('dataDir=${state.dataDir}');
-    for (final name in ['app.log', 'panic.log', 'crash.log']) {
-      final body = tail(File('${logsDir.path}${sep}$name'), 8000).trim();
-      if (body.isNotEmpty) {
-        buffer
-          ..writeln('--- $name ---')
-          ..writeln(body);
-      }
-    }
-    final text = buffer.toString().trim();
-    if (text.isEmpty) {
-      _snack('暂无运行日志');
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    _snack('已复制运行日志，请粘贴发送给开发者');
   }
 
   Future<void> _openRepo() async {
@@ -441,13 +405,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       UpdateSettingsRow(
                         checker: state.updates,
                         onTap: () => _handleUpdateTap(state.updates),
-                      ),
-                      SettingsRow(
-                        icon: Icons.bug_report_outlined,
-                        title: '复制运行日志',
-                        trailingText: '诊断用',
-                        showChevron: true,
-                        onTap: () => _copyRunLogs(state),
                       ),
                       SettingsRow(
                         icon: Icons.code_rounded,
