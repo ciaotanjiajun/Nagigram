@@ -104,6 +104,7 @@ class TgChat {
     this.photoPath = '',
     this.isMember = true,
     this.canPost = true,
+    this.isForum = false,
     Map<String, dynamic>? notificationSettings,
   }) : notificationSettings = notificationSettings ?? <String, dynamic>{};
 
@@ -128,6 +129,9 @@ class TgChat {
 
   /// 当前账号是否有发言权限；广播频道普通成员只能阅读。
   bool canPost;
+
+  /// 是否为论坛话题群组：会话内以话题列表组织消息。
+  bool isForum;
   Map<String, dynamic> notificationSettings;
 
   /// 会话头像（chatPhotoInfo 的 small/big 文件）与下载后的本地路径。
@@ -271,6 +275,7 @@ class TgChat {
       photoFileId: photoFileIdFrom(raw['photo']),
       isMember: raw['is_member'] is bool ? raw['is_member'] as bool : true,
       canPost: raw['can_post'] is bool ? raw['can_post'] as bool : true,
+      isForum: raw['is_forum'] == true,
       notificationSettings: notificationSettings,
     );
   }

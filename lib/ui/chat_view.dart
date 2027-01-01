@@ -832,6 +832,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           final cellWidth =
               (constraints.maxWidth - spacing * (columns - 1)) / columns;
           final cellHeight = cellWidth / ratio;
+          // 缩略图按显示尺寸与屏幕像素比重采样，避免把原始大图整张解码进内存。
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          final cacheWidth = (cellWidth * dpr).clamp(96.0, 640.0).round();
           return Wrap(
             spacing: spacing,
             runSpacing: spacing,
@@ -840,7 +843,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 SizedBox(
                   width: cellWidth,
                   height: cellHeight,
-                  child: _albumTile(message),
+                  child: _albumTile(message, cacheWidth: cacheWidth),
                 ),
             ],
           );
@@ -849,7 +852,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
-  Widget _albumTile(TgMessage message) {
+  Widget _albumTile(TgMessage message, {int cacheWidth = 360}) {
     final scheme = Theme.of(context).colorScheme;
     final isVideo = message.isVideo;
     if (isVideo &&
@@ -868,6 +871,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             Image.file(
               File(message.videoThumbPath),
               fit: BoxFit.cover,
+              cacheWidth: cacheWidth,
+              filterQuality: FilterQuality.low,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => ColoredBox(
                 color: scheme.primary.withValues(alpha: 0.16),
@@ -940,6 +945,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           ? Image.file(
               File(message.photoPath),
               fit: BoxFit.cover,
+              cacheWidth: cacheWidth,
+              filterQuality: FilterQuality.low,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => ColoredBox(
                 color: scheme.primary.withValues(alpha: 0.14),
@@ -3162,7 +3169,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         else if (!_selectionMode && chat.isChannel && !chat.canPost)
           _buildReadOnlyChannelBar()
         else if (!_selectionMode)
-          Container(
+          _ChatKeyboardInset(
+            enabled: widget.onBack != null,
+            child: Container(
             padding: compactLandscape
                 ? const EdgeInsets.fromLTRB(12, 6, 12, 8)
                 : const EdgeInsets.fromLTRB(16, 12, 16, 14),
@@ -3330,7 +3339,26 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               ),
             ),
           ),
+          ),
       ],
+    );
+  }
+}
+
+/// 只在输入栏处订阅软键盘高度：键盘弹出时仅输入栏平移，避免整页与消息列表每帧重建。
+class _ChatKeyboardInset extends StatelessWidget {
+  const _ChatKeyboardInset({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottom),
+      child: child,
     );
   }
 }
@@ -3362,10 +3390,17 @@ class _InlineKeyboardView extends StatelessWidget {
         : scheme.onSurfaceVariant.withValues(alpha: 0.55);
     Widget? leading;
     if (busy) {
-      leading = SizedBox(
-        width: 14,
-        height: 14,
-        child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+      leading = Padding(
+        padding: const EdgeInsets.only(top: 1.5),
+        child: SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            strokeCap: StrokeCap.round,
+            color: fg,
+          ),
+        ),
       );
     } else if (button.kind == TgInlineButtonKind.copyText) {
       leading = Icon(Icons.copy_rounded, size: 14, color: fg);
@@ -3940,6 +3975,10 @@ class _MessageBubble extends StatelessWidget {
             file,
             width: 120,
             height: 120,
+            cacheWidth: (120 * MediaQuery.devicePixelRatioOf(context))
+                .clamp(120.0, 480.0)
+                .round(),
+            filterQuality: FilterQuality.low,
             fit: BoxFit.contain,
             errorBuilder: (context, error, stack) =>
                 _stickerPlaceholder(context, '贴纸加载失败', onRetry: onRetrySticker),
@@ -4476,6 +4515,10 @@ class _MessageBubble extends StatelessWidget {
                         Image.file(
                           File(message.videoThumbPath),
                           fit: BoxFit.cover,
+                          cacheWidth: (92 * MediaQuery.devicePixelRatioOf(context))
+                              .clamp(96.0, 460.0)
+                              .round(),
+                          filterQuality: FilterQuality.low,
                           gaplessPlayback: true,
                           errorBuilder: (_, __, ___) => ColoredBox(
                             color: scheme.primary.withValues(alpha: 0.16),
@@ -4600,6 +4643,10 @@ class _MessageBubble extends StatelessWidget {
                 child: Image.file(
                   file,
                   width: 320,
+                  cacheWidth: (320 * MediaQuery.devicePixelRatioOf(context))
+                      .clamp(240.0, 1080.0)
+                      .round(),
+                  filterQuality: FilterQuality.low,
                   fit: BoxFit.cover,
                   errorBuilder: (context, error, stack) => _photoPlaceholder(
                     context,

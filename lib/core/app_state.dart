@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'builtin_api.dart';
 import 'app_version.dart';
 import 'desktop_host.dart';
+import 'digest.dart';
 import 'device_identity.dart';
 import 'link_text.dart';
 import 'link_translation.dart';
@@ -701,6 +702,50 @@ class AppState extends ChangeNotifier {
 
   void setBoolSetting(String key, bool value) =>
       setSetting(key, value ? 'true' : 'false');
+
+  // ─────────────── 应用锁 ───────────────
+
+  int _lockTick = 0;
+  int get lockTick => _lockTick;
+
+  bool get appLockEnabled => (config['app_lock_hash'] ?? '').isNotEmpty;
+  bool get appLockBiometric => config['app_lock_biometric'] == 'true';
+  int get appLockPinLength {
+    final v = int.tryParse(config['app_lock_length'] ?? '');
+    return (v != null && v >= 4 && v <= 8) ? v : 4;
+  }
+
+  /// 0 表示切换到后台后立即锁定；其他数值为分钟后锁定。
+  int get appLockTimeoutSeconds {
+    final v = int.tryParse(config['app_lock_timeout'] ?? '');
+    return (v != null && v >= 0) ? v : 0;
+  }
+
+  String _lockHashOf(String pin) => sha256Hex('nagigram-lock:$pin');
+
+  void setAppLockPin(String pin) {
+    setSetting('app_lock_hash', _lockHashOf(pin));
+    setSetting('app_lock_length', '${pin.length}');
+  }
+
+  bool verifyAppLockPin(String pin) =>
+      appLockEnabled && _lockHashOf(pin) == (config['app_lock_hash'] ?? '');
+
+  void clearAppLock() {
+    setSetting('app_lock_hash', '');
+    setSetting('app_lock_biometric', 'false');
+  }
+
+  void setAppLockBiometric(bool value) =>
+      setBoolSetting('app_lock_biometric', value);
+
+  void setAppLockTimeoutSeconds(int seconds) =>
+      setSetting('app_lock_timeout', '${seconds < 0 ? 0 : seconds}');
+
+  void requestLockNow() {
+    _lockTick++;
+    notifyListeners();
+  }
 
   // ─────────────── features ───────────────
 

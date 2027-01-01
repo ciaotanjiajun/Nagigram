@@ -9,6 +9,7 @@ import '../core/td_account.dart';
 import 'call_page.dart';
 import 'chat_management_page.dart';
 import 'touch_feedback.dart';
+import 'forum_pages.dart';
 import 'widgets.dart';
 
 /// 会话资料页：展示私聊资料，或群组 · 频道的简介 · 邀请链接 · 成员列表与管理入口。
@@ -489,6 +490,25 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                     if (chat != null && !info.isSelf) ...[
                       const SizedBox(height: 12),
                       _buildNotificationCard(chat),
+                    ],
+                    if (chat?.isForum == true) ...[
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 46,
+                        child: FilledButton.tonalIcon(
+                          onPressed: TouchFeedback.onTap(() {
+                            Navigator.of(context).push(MaterialPageRoute(
+                              builder: (_) => ForumTopicsPage(
+                                account: widget.account,
+                                chatId: widget.chatId,
+                                title: info.title.isNotEmpty ? info.title : (chat?.title ?? '群组'),
+                              ),
+                            ));
+                          }),
+                          icon: const Icon(Icons.forum_rounded),
+                          label: const Text('浏览话题'),
+                        ),
+                      ),
                     ],
                     const SizedBox(height: 14),
                     if (!info.isChannel && chat?.isPrivate == true) ...[

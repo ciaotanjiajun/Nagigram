@@ -9,18 +9,16 @@ import '../core/td_account.dart';
 import '../core/telegram_link_service.dart';
 import '../core/update_checker.dart';
 import 'account_switcher.dart';
-import 'blocked_users_page.dart';
 import 'brand_mark.dart';
 import 'cloud_page.dart';
 import 'device_sessions_page.dart';
 import 'management_pages.dart';
-import 'privacy_page.dart';
+import 'privacy_security_page.dart';
 import 'profile_edit_page.dart';
 import 'settings_sections.dart';
 import 'settings_widgets.dart';
 import 'touch_feedback.dart';
 import 'translator_labels.dart';
-import 'two_factor_page.dart';
 import 'update_row.dart';
 import 'widgets.dart';
 
@@ -56,13 +54,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  String _autoDeleteLabel(AppState state) {
-    final seconds =
-        int.tryParse(state.config['auto_delete_seconds'] ?? '0') ?? 0;
-    if (seconds <= 0) return '关闭';
-    final days = seconds ~/ 86400;
-    return '$days 天';
-  }
 
   String _connLabel(String s) {
     switch (s) {
@@ -198,7 +189,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         title: '个人资料',
                         showChevron: true,
                         onTap: () =>
-                            _openSection(ProfileEditPage(account: acc)),
+                            _openSection(ProfileEditPage(state: state, account: acc)),
                       ),
                     ],
                   ),
@@ -289,32 +280,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     title: '消息与隐私',
                     children: [
                       SettingsRow(
-                        icon: Icons.verified_user_outlined,
-                        title: '两步验证',
-                        showChevron: true,
-                        onTap: () => _openSection(TwoFactorPage(account: acc)),
-                      ),
-                      SettingsRow(
-                        icon: Icons.block_outlined,
-                        title: '黑名单',
-                        showChevron: true,
-                        onTap: () => _openSection(BlockedUsersPage(account: acc)),
-                      ),
-                      SettingsRow(
-                        icon: Icons.auto_delete_outlined,
-                        title: '自动删除消息',
-                        trailingText: _autoDeleteLabel(state),
-                        showChevron: true,
-                        onTap: () => _openSection(
-                          AutoDeleteSettingsPage(state: state, account: acc),
-                        ),
-                      ),
-                      SettingsRow(
                         icon: Icons.privacy_tip_rounded,
                         title: '隐私与安全',
+                        subtitle: '隐私检测 · 锁定码 · 两步验证 · 通行密钥 · 自动删除消息 · 登录邮箱',
                         showChevron: true,
                         onTap: () => _openSection(
-                          PrivacyPage(state: state, account: acc),
+                          PrivacySecurityPage(state: state, account: acc),
                         ),
                       ),
                       SettingsRow(

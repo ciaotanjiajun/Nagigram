@@ -41,6 +41,7 @@ Map<String, dynamic> _encodeChat(TgChat c) => <String, dynamic>{
   'last_message_id': c.lastMessageId,
   'photo_file_id': c.photoFileId,
   'photo_path': c.photoPath,
+  'is_forum': c.isForum,
   'notification_settings': c.notificationSettings,
 };
 
@@ -73,6 +74,7 @@ TgChat? _decodeChat(dynamic raw) {
           ? (m['photo_file_id'] as num).toInt()
           : 0,
       photoPath: (m['photo_path'] as String?) ?? '',
+      isForum: m['is_forum'] == true,
       notificationSettings: settings is Map
           ? Map<String, dynamic>.from(settings)
           : null,

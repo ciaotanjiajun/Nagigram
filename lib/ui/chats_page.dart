@@ -10,6 +10,7 @@ import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'adaptive_layout.dart';
 import 'chat_view.dart';
+import 'story_pages.dart';
 import 'message_menu.dart';
 import 'touch_feedback.dart';
 import 'widgets.dart';
@@ -163,6 +164,10 @@ class _ChatsPageState extends State<ChatsPage> {
   void initState() {
     super.initState();
     _listCtrl.addListener(_rememberListOffset);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(widget.state.account?.loadStories());
+    });
   }
 
   @override
@@ -882,6 +887,8 @@ class _ChatsPageState extends State<ChatsPage> {
             ),
           ),
           const SizedBox(height: 8),
+          if (_query.trim().isEmpty)
+            StoriesStrip(account: acc),
         ],
         const Divider(),
         if (!_archiveOpen && acc.archivedChatCount > 0) ...[

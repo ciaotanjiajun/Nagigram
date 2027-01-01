@@ -78,19 +78,53 @@ class TgMyProfile {
     required this.firstName,
     required this.lastName,
     this.username = '',
+    this.editableUsername = '',
     this.phone = '',
     this.bio = '',
     this.photoPath = '',
+    this.birthdayDay = 0,
+    this.birthdayMonth = 0,
+    this.birthdayYear = 0,
+    this.colorId = -1,
   });
 
   final String firstName;
   final String lastName;
   final String username;
+  final String editableUsername;
   final String phone;
   final String bio;
   final String photoPath;
+  final int birthdayDay;
+  final int birthdayMonth;
+  final int birthdayYear;
+  final int colorId;
 
   String get displayName => '$firstName $lastName'.trim();
+
+  bool get hasBirthday => birthdayDay > 0 && birthdayMonth > 0;
+
+  String get birthdayLabel {
+    if (!hasBirthday) return '';
+    final year = birthdayYear > 0 ? '$birthdayYear年' : '';
+    return '$year$birthdayMonth月$birthdayDay日';
+  }
+}
+
+class TgPasskey {
+  const TgPasskey({
+    required this.id,
+    required this.name,
+    this.date = 0,
+    this.lastUsageDate = 0,
+  });
+
+  final String id;
+  final String name;
+  final int date;
+  final int lastUsageDate;
+
+  String get displayName => name.trim().isEmpty ? '未命名通行密钥' : name.trim();
 }
 
 String tdUserDisplayName(Map<dynamic, dynamic> raw) {
@@ -232,6 +266,7 @@ class TgPasswordState {
     this.hasSecureValues = false,
     this.hint = '',
     this.emailPattern = '',
+    this.loginEmailPattern = '',
     this.pendingResetDate = 0,
   });
 
@@ -240,6 +275,7 @@ class TgPasswordState {
   final bool hasSecureValues;
   final String hint;
   final String emailPattern;
+  final String loginEmailPattern;
   final int pendingResetDate;
 }
 

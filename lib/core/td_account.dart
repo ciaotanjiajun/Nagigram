@@ -18,6 +18,8 @@ import 'media_send.dart';
 import 'message_search.dart';
 import 'models.dart';
 import 'profile_models.dart';
+import 'story_models.dart';
+import 'forum_models.dart';
 import 'rust_core.dart';
 import 'storage_stats.dart';
 import 'telegram_link.dart';
@@ -243,6 +245,13 @@ class TdAccount extends ChangeNotifier {
   final Set<int> _demoBlockedUserIds = <int>{};
   String _demoPassword = '';
   String _demoPasswordHint = '';
+  String _demoLoginEmailPattern = '';
+  String _demoEditableUsername = 'rinagi';
+  int _demoBirthdayDay = 0;
+  int _demoBirthdayMonth = 0;
+  int _demoBirthdayYear = 0;
+  int _demoColorId = 0;
+  int _demoStorySeq = 100;
   final Map<int, int> _demoSlowModes = <int, int>{};
   final Map<int, bool> _demoSignatures = <int, bool>{};
   final Map<int, int> _demoHistoryTtl = <int, int>{};
@@ -263,6 +272,13 @@ class TdAccount extends ChangeNotifier {
   final Map<int, Future<String?>> _stickerThumbFutures = {};
   final Map<int, String> userNames = {};
   final Map<int, TgUserInfo> users = {};
+  /// 动态 Stories：顶部动态栏与查看页共享的内存缓存。
+  final List<TgStoryPeer> storyPeers = <TgStoryPeer>[];
+  bool storiesLoaded = false;
+  bool storiesLoading = false;
+  String storiesError = '';
+  final Map<int, String> _storyFilePaths = <int, String>{};
+  final Map<int, Future<String>> _storyDownloadFutures = <int, Future<String>>{};
   final Map<int, Set<TgMessage>> _videoMessages = {};
   final Map<int, Future<String?>> _videoStartFutures = {};
   final Map<int, List<Completer<String>>> _videoPathWaiters = {};
@@ -2664,46 +2680,184 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
-  /// 读取当前登录账号的个人资料。
+  /// 读取当前登录账号的个人资料：昵称 · 用户名 · 手机号 · 简介 · 生日 · 颜色。
   Future<TgMyProfile?> fetchMyProfile() async {
     if (demo) {
       return TgMyProfile(
         firstName: meName,
         lastName: '',
-        username: '@rinagi',
+        username: _demoEditableUsername.isEmpty ? '' : '@$_demoEditableUsername',
+        editableUsername: _demoEditableUsername,
         phone: mePhone,
         bio: _demoBio,
         photoPath: mePhotoPath,
+        birthdayDay: _demoBirthdayDay,
+        birthdayMonth: _demoBirthdayMonth,
+        birthdayYear: _demoBirthdayYear,
+        colorId: _demoColorId,
       );
     }
     try {
       final me = await invokeChecked(
-        'getMe',
+        'getMyProfile',
         null,
-        const Duration(seconds: 15),
+        const Duration(seconds: 20),
       );
-      final userId = _int(me['id']);
-      var bio = '';
-      if (userId > 0) {
-        try {
-          final full = await invokeChecked('getUserFullInfo', {
-            'user_id': userId,
-          }, const Duration(seconds: 15));
-          bio = tdFormattedText(full['bio']);
-        } catch (_) {}
+      final editable = ((me['editable_username'] as String?) ?? '').trim();
+      final username = editable.isNotEmpty ? '@$editable' : tdUserUsername(me);
+      var day = 0, month = 0, year = 0;
+      final b = me['birthday'];
+      if (b is Map) {
+        day = _int(b['day']);
+        month = _int(b['month']);
+        year = _int(b['year']);
       }
       return TgMyProfile(
         firstName: ((me['first_name'] as String?) ?? '').trim(),
         lastName: ((me['last_name'] as String?) ?? '').trim(),
-        username: tdUserUsername(me),
+        username: username,
+        editableUsername: editable,
         phone: ((me['phone_number'] as String?) ?? '').trim(),
-        bio: bio,
+        bio: tdFormattedText(me['bio']),
         photoPath: mePhotoPath,
+        birthdayDay: day,
+        birthdayMonth: month,
+        birthdayYear: year,
+        colorId: _int(me['color_id']),
       );
     } catch (e) {
       lastError = e.toString().replaceFirst('Exception: ', '');
       return null;
     }
+  }
+
+  Future<bool> updateUsername(String username) async {
+    final name = username.trim().replaceFirst(RegExp('^@'), '');
+    if (name.isNotEmpty &&
+        (name.length < 5 ||
+            name.length > 32 ||
+            !RegExp(r'^[A-Za-z0-9_]+$').hasMatch(name))) {
+      lastError = '用户名需要 5 到 32 位字母、数字或下划线';
+      return false;
+    }
+    if (demo) {
+      _demoEditableUsername = name;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('updateUsername', {
+        'username': name,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = _friendlyProfileError(e);
+      return false;
+    }
+  }
+
+  Future<bool> updateBirthday({
+    required int day,
+    required int month,
+    int year = 0,
+  }) async {
+    if (demo) {
+      _demoBirthdayDay = day;
+      _demoBirthdayMonth = month;
+      _demoBirthdayYear = year;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('updateBirthday', {
+        'day': day,
+        'month': month,
+        'year': year,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> updateProfileColor(int colorId) async {
+    if (demo) {
+      _demoColorId = colorId;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('updateProfileColor', {
+        'color_id': colorId,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  /// 更换手机号第一步：发送验证码，返回 phone_code_hash 与验证码长度。
+  Future<Map<String, dynamic>?> sendChangePhoneCode(String phone) async {
+    final normalized = normalizeContactPhone(phone);
+    if (normalized.isEmpty || normalized.replaceAll('+', '').length < 6) {
+      lastError = '请输入包含国家区号的完整手机号';
+      return null;
+    }
+    if (demo) {
+      return {'phone_code_hash': 'demo_hash', 'code_length': 5};
+    }
+    try {
+      final res = await invokeChecked('sendChangePhoneCode', {
+        'phone_number': normalized,
+      }, const Duration(seconds: 30));
+      return Map<String, dynamic>.from(res);
+    } catch (e) {
+      lastError = _friendlyProfileError(e);
+      return null;
+    }
+  }
+
+  Future<bool> changePhone({
+    required String phone,
+    required String phoneCodeHash,
+    required String code,
+  }) async {
+    if (demo) {
+      mePhone = normalizeContactPhone(phone);
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('changePhone', {
+        'phone_number': normalizeContactPhone(phone),
+        'phone_code_hash': phoneCodeHash,
+        'code': code.trim(),
+      }, const Duration(seconds: 30));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = _friendlyProfileError(e);
+      return false;
+    }
+  }
+
+  String _friendlyProfileError(Object e) {
+    final raw = e.toString().replaceFirst('Exception: ', '');
+    if (raw.contains('USERNAME_OCCUPIED') ||
+        raw.contains('USERNAME_PURCHASE_AVAILABLE') ||
+        raw.contains('USERNAME_INVALID')) {
+      return '该用户名已被占用或不可用';
+    }
+    if (raw.contains('PHONE_NUMBER_INVALID')) return '手机号格式不正确';
+    if (raw.contains('PHONE_NUMBER_OCCUPIED')) return '该手机号已被其他账号使用';
+    if (raw.contains('PHONE_CODE_INVALID')) return '验证码不正确';
+    if (raw.contains('PHONE_CODE_EXPIRED')) return '验证码已过期，请重新获取';
+    return raw;
   }
 
   /// 修改自己账号的昵称与简介。
@@ -6799,21 +6953,746 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  // ─────────────── 登录邮箱 · 通行密钥 ───────────────
+
+  Future<Map<String, dynamic>?> sendLoginEmailCode(String email) async {
+    final value = email.trim();
+    if (!value.contains('@') || !value.contains('.')) {
+      lastError = '请输入有效的邮箱地址';
+      return null;
+    }
+    if (demo) {
+      final parts = value.split('@');
+      final local = parts.first;
+      final domain = parts.length > 1 ? parts.last : 'example.com';
+      final pattern = '${local.isEmpty ? 'x' : local[0]}***@$domain';
+      return {'email_pattern': pattern, 'length': 6};
+    }
+    try {
+      final res = await invokeChecked('sendLoginEmailCode', {
+        'email': value,
+      }, const Duration(seconds: 30));
+      return Map<String, dynamic>.from(res);
+    } catch (e) {
+      lastError = _friendlyEmailError(e);
+      return null;
+    }
+  }
+
+  Future<bool> verifyLoginEmailCode(String code) async {
+    if (code.trim().isEmpty) {
+      lastError = '请输入邮箱验证码';
+      return false;
+    }
+    if (demo) {
+      _demoLoginEmailPattern = _demoLoginEmailPattern.isEmpty
+          ? 'r***@example.com'
+          : _demoLoginEmailPattern;
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('verifyLoginEmailCode', {
+        'code': code.trim(),
+      }, const Duration(seconds: 30));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = _friendlyEmailError(e);
+      return false;
+    }
+  }
+
+  String _friendlyEmailError(Object e) {
+    final raw = e.toString().replaceFirst('Exception: ', '');
+    if (raw.contains('EMAIL_INVALID')) return '邮箱地址无效';
+    if (raw.contains('EMAIL_CODE_INVALID')) return '邮箱验证码不正确';
+    if (raw.contains('EMAIL_CODE_EXPIRED')) return '邮箱验证码已过期，请重新获取';
+    if (raw.contains('PASSWORD_REQUIRED') || raw.contains('SESSION_PASSWORD_NEEDED')) {
+      return '请先在两步验证中设置密码后再修改登录邮箱';
+    }
+    return raw;
+  }
+
+  Future<List<TgPasskey>> fetchPasskeys() async {
+    if (demo) return const [];
+    try {
+      final res = await invokeChecked('getPasskeys', const {}, const Duration(seconds: 20));
+      final list = res['passkeys'];
+      final out = <TgPasskey>[];
+      if (list is List) {
+        for (final raw in list) {
+          if (raw is Map) {
+            out.add(TgPasskey(
+              id: (raw['id'] ?? '').toString(),
+              name: (raw['name'] ?? '').toString(),
+              date: _int(raw['date']),
+              lastUsageDate: _int(raw['last_usage_date']),
+            ));
+          }
+        }
+      }
+      return out;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return const [];
+    }
+  }
+
+  Future<bool> deletePasskey(String id) async {
+    if (demo) return true;
+    try {
+      await invokeChecked('deletePasskey', {
+        'passkey_id': id,
+      }, const Duration(seconds: 20));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  // ─────────────── 动态 Stories ───────────────
+
+  void _preserveStoryState(TgStoryPeer fresh, Iterable<TgStoryPeer> oldPeers) {
+    for (final old in oldPeers) {
+      if (old.chatId != fresh.chatId) continue;
+      if (fresh.photoPath.isEmpty && old.photoPath.isNotEmpty) {
+        fresh.photoPath = old.photoPath;
+      }
+      for (final story in fresh.stories) {
+        for (final prev in old.stories) {
+          if (prev.id != story.id) continue;
+          if (story.localPath.isEmpty) story.localPath = prev.localPath;
+          if (story.thumbLocalPath.isEmpty) story.thumbLocalPath = prev.thumbLocalPath;
+          if (story.sentReaction.isEmpty) story.sentReaction = prev.sentReaction;
+        }
+      }
+    }
+  }
+
+  void _ensureSelfStoryPeer() {
+    if (storyPeers.any((p) => p.isSelf)) return;
+    final self = TgStoryPeer(
+      chatId: meId > 0 ? meId : 1,
+      title: meName.isEmpty ? '我的动态' : meName,
+      username: _demoEditableUsername,
+      photoFileId: mePhotoFileId,
+      photoPath: mePhotoPath,
+      isSelf: true,
+    );
+    storyPeers.insert(0, self);
+  }
+
+  Future<void> loadStories({bool force = false}) async {
+    if (storiesLoading) return;
+    if (storiesLoaded && !force) return;
+    if (demo) {
+      final selfId = meId > 0 ? meId : 1;
+      final existing = storyPeers.where((p) => p.isSelf).toList();
+      if (existing.isEmpty) {
+        storyPeers
+          ..clear()
+          ..add(TgStoryPeer(
+            chatId: selfId,
+            title: meName.isEmpty ? '我的动态' : meName,
+            username: _demoEditableUsername,
+            photoFileId: mePhotoFileId,
+            photoPath: mePhotoPath,
+            isSelf: true,
+          ));
+      }
+      storiesLoaded = true;
+      storiesError = '';
+      notifyListeners();
+      return;
+    }
+    storiesLoading = true;
+    storiesError = '';
+    notifyListeners();
+    try {
+      final res = await invokeChecked('getAllStories', const {}, const Duration(seconds: 30));
+      final rawPeers = res['peers'];
+      final oldPeers = List<TgStoryPeer>.from(storyPeers);
+      final fresh = <TgStoryPeer>[];
+      if (rawPeers is List) {
+        for (final raw in rawPeers) {
+          if (raw is Map) {
+            final peer = TgStoryPeer.fromJson(Map<String, dynamic>.from(raw));
+            if (peer.chatId == 0) continue;
+            _preserveStoryState(peer, oldPeers);
+            fresh.add(peer);
+          }
+        }
+      }
+      storyPeers
+        ..clear()
+        ..addAll(fresh);
+      storiesLoaded = true;
+      _ensureSelfStoryPeer();
+    } catch (e) {
+      storiesError = e.toString().replaceFirst('Exception: ', '');
+    } finally {
+      storiesLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshStories() => loadStories(force: true);
+
+  Future<void> loadPeerStories(int chatId) async {
+    if (demo || chatId == 0) return;
+    try {
+      final res = await invokeChecked('getPeerStories', {
+        'chat_id': chatId,
+      }, const Duration(seconds: 25));
+      final fresh = TgStoryPeer.fromJson(Map<String, dynamic>.from(res));
+      _preserveStoryState(fresh, storyPeers);
+      final idx = storyPeers.indexWhere((p) => p.chatId == chatId);
+      if (idx >= 0) {
+        storyPeers[idx] = fresh;
+      } else if (fresh.hasStories) {
+        storyPeers.add(fresh);
+      }
+      notifyListeners();
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+    }
+  }
+
+  Future<String> _downloadStoryFile(int fileId) async {
+    if (fileId == 0) return '';
+    final cached = _storyFilePaths[fileId];
+    if (cached != null && File(cached).existsSync()) return cached;
+    final running = _storyDownloadFutures[fileId];
+    if (running != null) return running;
+    final future = () async {
+      if (demo) return '';
+      final res = await invokeChecked('downloadFile', {
+        'file_id': fileId,
+        'priority': downloadPriority,
+        'offset': 0,
+        'limit': 0,
+        'synchronous': true,
+      }, const Duration(seconds: 120));
+      final local = res['local'];
+      final path = (local is Map) ? ((local['path'] as String?) ?? '') : '';
+      final done = local is Map && local['is_downloading_completed'] == true;
+      if (done && path.isNotEmpty && File(path).existsSync()) {
+        _storyFilePaths[fileId] = path;
+        return path;
+      }
+      return '';
+    }();
+    _storyDownloadFutures[fileId] = future;
+    try {
+      return await future;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return '';
+    } finally {
+      _storyDownloadFutures.remove(fileId);
+    }
+  }
+
+  /// 下载动态主图；视频动态则下载封面缩略图。完成后把本地路径写到 story 并通知界面。
+  Future<void> ensureStoryMedia(TgStory story) async {
+    if (story.mediaLoading) return;
+    if (story.isVideo) {
+      if (story.thumbLocalPath.isNotEmpty && File(story.thumbLocalPath).existsSync()) return;
+    } else {
+      if (story.localPath.isNotEmpty && File(story.localPath).existsSync()) return;
+    }
+    if (demo) return;
+    story.mediaLoading = true;
+    story.mediaError = '';
+    notifyListeners();
+    try {
+      if (story.isVideo) {
+        final fid = story.thumbnailFileId != 0 ? story.thumbnailFileId : story.fileId;
+        final path = await _downloadStoryFile(fid);
+        if (path.isNotEmpty) {
+          story.thumbLocalPath = path;
+        } else {
+          story.mediaError = '动态封面加载失败';
+        }
+      } else {
+        final path = await _downloadStoryFile(story.fileId);
+        if (path.isNotEmpty) {
+          story.localPath = path;
+        } else {
+          story.mediaError = '动态图片加载失败';
+        }
+      }
+    } finally {
+      story.mediaLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// 下载视频动态的完整视频文件，供系统播放器打开。
+  Future<String> downloadStoryVideo(TgStory story) async {
+    if (story.localPath.isNotEmpty && File(story.localPath).existsSync()) return story.localPath;
+    if (story.mediaLoading) return '';
+    story.mediaLoading = true;
+    story.mediaError = '';
+    notifyListeners();
+    try {
+      final path = await _downloadStoryFile(story.fileId);
+      if (path.isNotEmpty) {
+        story.localPath = path;
+      } else {
+        story.mediaError = '动态视频加载失败';
+      }
+      return path;
+    } finally {
+      story.mediaLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> ensureStoryAvatar(TgStoryPeer peer) async {
+    if (peer.photoFileId <= 0) return;
+    if (peer.photoPath.isNotEmpty && File(peer.photoPath).existsSync()) return;
+    if (peer.photoLoading) return;
+    peer.photoLoading = true;
+    notifyListeners();
+    try {
+      final path = await _downloadStoryFile(peer.photoFileId);
+      if (path.isNotEmpty) peer.photoPath = path;
+    } finally {
+      peer.photoLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> sendStory({
+    required String path,
+    required String mediaType,
+    String caption = '',
+    String privacy = 'public',
+    int duration = 0,
+    int width = 0,
+    int height = 0,
+    String mime = '',
+  }) async {
+    if (path.isEmpty) {
+      lastError = '请选择要发布的照片或视频';
+      return false;
+    }
+    if (demo) {
+      _ensureSelfStoryPeer();
+      final self = storyPeers.firstWhere((p) => p.isSelf);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      self.stories.insert(
+        0,
+        TgStory(
+          id: ++_demoStorySeq,
+          date: now,
+          expireDate: now + 86400,
+          out: true,
+          caption: caption.trim(),
+          kind: mediaType == 'video' ? 'video' : 'photo',
+          width: width,
+          height: height,
+          duration: duration,
+          privacy: privacy,
+          localPath: mediaType == 'video' ? '' : path,
+          thumbLocalPath: mediaType == 'video' ? path : '',
+        ),
+      );
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('sendStory', {
+        'path': path,
+        'media_type': mediaType,
+        'caption': caption.trim(),
+        'privacy': privacy,
+        'duration': duration,
+        'width': width,
+        'height': height,
+        'mime': mime,
+      }, const Duration(seconds: 120));
+      await loadStories(force: true);
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> deleteStory(int chatId, int storyId) async {
+    if (demo) {
+      for (final peer in storyPeers) {
+        peer.stories.removeWhere((s) => s.id == storyId);
+      }
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('deleteStory', {
+        'chat_id': chatId,
+        'story_id': storyId,
+      }, const Duration(seconds: 25));
+      for (final peer in storyPeers) {
+        if (peer.chatId == chatId) peer.stories.removeWhere((s) => s.id == storyId);
+      }
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> toggleStoryPinned(int chatId, int storyId, bool pinned) async {
+    if (demo) {
+      for (final peer in storyPeers) {
+        if (peer.chatId != chatId) continue;
+        for (final s in peer.stories) {
+          if (s.id == storyId) s.pinned = pinned;
+        }
+      }
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('toggleStoryPinned', {
+        'chat_id': chatId,
+        'story_id': storyId,
+        'pinned': pinned,
+      }, const Duration(seconds: 25));
+      for (final peer in storyPeers) {
+        if (peer.chatId != chatId) continue;
+        for (final s in peer.stories) {
+          if (s.id == storyId) s.pinned = pinned;
+        }
+      }
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<void> markStoriesRead(int chatId, int maxId) async {
+    if (chatId == 0 || maxId <= 0) return;
+    for (final peer in storyPeers) {
+      if (peer.chatId == chatId && !peer.isSelf) {
+        if (maxId > peer.maxReadId) peer.maxReadId = maxId;
+      }
+    }
+    notifyListeners();
+    if (demo) return;
+    try {
+      await invokeChecked('readStories', {
+        'chat_id': chatId,
+        'max_id': maxId,
+      }, const Duration(seconds: 20));
+    } catch (_) {
+      // 已读上报失败不影响浏览动态。
+    }
+  }
+
+  Future<bool> reactStory(int chatId, int storyId, String reaction) async {
+    if (demo) {
+      for (final peer in storyPeers) {
+        for (final s in peer.stories) {
+          if (s.id == storyId) {
+            final was = s.sentReaction;
+            s.sentReaction = reaction;
+            if (was.isEmpty && reaction.isNotEmpty) s.reactionsCount++;
+            if (was.isNotEmpty && reaction.isEmpty && s.reactionsCount > 0) s.reactionsCount--;
+          }
+        }
+      }
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('reactStory', {
+        'chat_id': chatId,
+        'story_id': storyId,
+        'reaction': reaction,
+      }, const Duration(seconds: 25));
+      for (final peer in storyPeers) {
+        if (peer.chatId != chatId) continue;
+        for (final s in peer.stories) {
+          if (s.id != storyId) continue;
+          final was = s.sentReaction;
+          s.sentReaction = reaction;
+          if (was.isEmpty && reaction.isNotEmpty) s.reactionsCount++;
+          if (was.isNotEmpty && reaction.isEmpty && s.reactionsCount > 0) s.reactionsCount--;
+        }
+      }
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> hideStoryPeer(int chatId, {bool hidden = true}) async {
+    if (demo) {
+      storyPeers.removeWhere((p) => p.chatId == chatId);
+      notifyListeners();
+      return true;
+    }
+    try {
+      await invokeChecked('hideStoryPeer', {
+        'chat_id': chatId,
+        'hidden': hidden,
+      }, const Duration(seconds: 25));
+      if (hidden) storyPeers.removeWhere((p) => p.chatId == chatId);
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> replyStory(int chatId, int storyId, String text) async {
+    if (text.trim().isEmpty) return false;
+    if (demo) return true;
+    try {
+      await invokeChecked('replyStory', {
+        'chat_id': chatId,
+        'story_id': storyId,
+        'text': text.trim(),
+      }, const Duration(seconds: 40));
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<TgStoryViewsPage?> fetchStoryViews(
+    int chatId,
+    int storyId, {
+    String offset = '',
+    int limit = 50,
+  }) async {
+    if (demo) return const TgStoryViewsPage();
+    try {
+      final res = await invokeChecked('getStoryViewsList', {
+        'chat_id': chatId,
+        'story_id': storyId,
+        'offset': offset,
+        'limit': limit,
+      }, const Duration(seconds: 30));
+      return TgStoryViewsPage.fromJson(Map<String, dynamic>.from(res));
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<String?> exportStoryLink(int chatId, int storyId) async {
+    if (demo) return 'https://t.me/story/$storyId';
+    try {
+      final res = await invokeChecked('exportStoryLink', {
+        'chat_id': chatId,
+        'story_id': storyId,
+      }, const Duration(seconds: 20));
+      return ((res['link'] as String?) ?? '').trim();
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
+  Future<List<TgStory>> _fetchStoryList(String method, int chatId) async {
+    if (demo) {
+      for (final peer in storyPeers) {
+        if (peer.chatId == chatId) {
+          return List<TgStory>.from(peer.stories);
+        }
+      }
+      return const [];
+    }
+    try {
+      final res = await invokeChecked(method, {
+        'chat_id': chatId,
+        'offset_id': 0,
+        'limit': 50,
+      }, const Duration(seconds: 30));
+      final list = res['stories'];
+      final out = <TgStory>[];
+      if (list is List) {
+        for (final raw in list) {
+          if (raw is Map) out.add(TgStory.fromJson(Map<String, dynamic>.from(raw)));
+        }
+      }
+      return out;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return const [];
+    }
+  }
+
+  Future<List<TgStory>> fetchPinnedStories(int chatId) =>
+      _fetchStoryList('getPinnedStories', chatId);
+
+  Future<List<TgStory>> fetchArchivedStories(int chatId) =>
+      _fetchStoryList('getStoriesArchive', chatId);
+
+  // ─────────────── 论坛话题 Forum Topics ───────────────
+
+  Future<TgForumTopicsPage> fetchForumTopics({
+    required int chatId,
+    String query = '',
+    int offsetDate = 0,
+    int offsetId = 0,
+    int offsetTopic = 0,
+    int limit = 40,
+  }) async {
+    if (demo) return const TgForumTopicsPage();
+    final res = await invokeChecked('getForumTopics', {
+      'chat_id': chatId,
+      'query': query,
+      'offset_date': offsetDate,
+      'offset_id': offsetId,
+      'offset_topic': offsetTopic,
+      'limit': limit,
+    }, const Duration(seconds: 35));
+    return TgForumTopicsPage.fromJson(Map<String, dynamic>.from(res));
+  }
+
+  Future<bool> createForumTopic(int chatId, String title) async {
+    if (demo) return true;
+    try {
+      await invokeChecked('createForumTopic', {
+        'chat_id': chatId,
+        'title': title.trim(),
+      }, const Duration(seconds: 30));
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> toggleForumTopicPinned(int chatId, int topicId, bool pinned) async {
+    if (demo) return true;
+    try {
+      await invokeChecked('toggleForumTopicPinned', {
+        'chat_id': chatId,
+        'topic_id': topicId,
+        'pinned': pinned,
+      }, const Duration(seconds: 25));
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<bool> setForumTopicClosed(int chatId, int topicId, bool closed) async {
+    if (demo) return true;
+    try {
+      await invokeChecked('setForumTopicClosed', {
+        'chat_id': chatId,
+        'topic_id': topicId,
+        'closed': closed,
+      }, const Duration(seconds: 25));
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
+  Future<List<TgMessage>> fetchForumTopicMessages({
+    required int chatId,
+    required int topicId,
+    int fromMessageId = 0,
+    int limit = 50,
+  }) async {
+    if (demo) return const [];
+    final res = await invokeChecked('getChatHistory', {
+      'chat_id': chatId,
+      'from_message_id': fromMessageId,
+      'offset': 0,
+      'limit': limit,
+      'only_local': false,
+      'thread_id': topicId,
+    }, const Duration(seconds: 45));
+    final rawList = res['messages'];
+    final out = <TgMessage>[];
+    if (rawList is List) {
+      for (final raw in rawList) {
+        if (raw is Map) {
+          final m = TgMessage.fromRaw(Map<String, dynamic>.from(raw));
+          if (m.id > 0) out.add(m);
+        }
+      }
+    }
+    out.sort((a, b) => a.id.compareTo(b.id));
+    return out;
+  }
+
+  Future<TgMessage?> sendForumTopicText(int chatId, int topicId, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    if (demo) {
+      return TgMessage(
+        id: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        chatId: chatId,
+        isOutgoing: true,
+        date: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        text: trimmed,
+      );
+    }
+    try {
+      final resp = await invokeChecked('sendMessage', {
+        'chat_id': chatId,
+        'thread_id': topicId,
+        'input_message_content': {
+          '@type': 'inputMessageText',
+          'text': {
+            '@type': 'formattedText',
+            'text': trimmed,
+            'entities': const [],
+          },
+        },
+      }, const Duration(seconds: 50));
+      if (resp['@type'] == 'message') {
+        return TgMessage.fromRaw(Map<String, dynamic>.from(resp));
+      }
+      return null;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return null;
+    }
+  }
+
   // ─────────────── privacy check ───────────────
 
   static const privacyDefs = <List<String>>[
     ['userPrivacySettingShowPhoneNumber', '手机号可见性', '谁能看到你的手机号'],
     ['userPrivacySettingShowStatus', '最后上线时间', '谁能看到你的在线状态'],
     ['userPrivacySettingShowProfilePhoto', '头像可见性', '谁能看到你的头像'],
+    ['userPrivacySettingShowBio', '个人简介可见性', '谁能看到你的个人简介'],
+    ['userPrivacySettingShowBirthday', '生日可见性', '谁能看到你的出生日期'],
+    ['userPrivacySettingShowLinkInForwardedMessages', '转发消息中的链接', '转发消息时是否保留用户名链接'],
+    ['userPrivacySettingAllowVoiceMessages', '语音消息', '谁可以给你发送语音消息'],
     ['userPrivacySettingAllowCalls', '语音与视频通话', '谁可以给你打 Telegram 电话'],
     ['userPrivacySettingAllowFindingByPhoneNumber', '通过手机号找到我', '别人能否凭手机号搜到你'],
+    ['userPrivacySettingAllowChatInvites', '群组与频道邀请', '谁可以把你拉进群组或频道'],
   ];
 
   Future<List<PrivacyCheckItem>> fetchPrivacyChecks() async {
     final out = <PrivacyCheckItem>[];
     for (final d in privacyDefs) {
       if (demo) {
-        const demoStates = ['所有人', '联系人', '所有人', '联系人', '不允许'];
+        const demoStates = ['所有人', '联系人', '所有人', '联系人', '我的联系人', '所有人', '所有人', '联系人', '不允许', '我的联系人'];
         final idx = privacyDefs.indexOf(d);
         final label = idx >= 0 && idx < demoStates.length
             ? demoStates[idx]
@@ -6984,6 +7863,7 @@ class TdAccount extends ChangeNotifier {
       return TgPasswordState(
         hasPassword: _demoPassword.isNotEmpty,
         hint: _demoPasswordHint,
+        loginEmailPattern: _demoLoginEmailPattern,
       );
     }
     try {
@@ -6998,6 +7878,8 @@ class TdAccount extends ChangeNotifier {
         hasSecureValues: raw['has_secure_values'] == true,
         hint: ((raw['hint'] as String?) ?? '').trim(),
         emailPattern: ((raw['email_unconfirmed_pattern'] as String?) ?? '')
+            .trim(),
+        loginEmailPattern: ((raw['login_email_pattern'] as String?) ?? '')
             .trim(),
         pendingResetDate: _int(raw['pending_reset_date']),
       );

@@ -553,6 +553,8 @@ class _HomePageState extends State<HomePage>
             if (narrow) {
               final chatOpen = _navIndex == 0 && _selectedChatId != null;
               return Scaffold(
+                // 聊天页自己按键盘高度只平移输入栏，避免 Scaffold 每帧压缩整个消息列表。
+                resizeToAvoidBottomInset: !chatOpen,
                 body: SafeArea(
                   bottom: chatOpen,
                   child: Column(
