@@ -494,9 +494,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           m.stickerError == null) {
         unawaited(widget.account.downloadSticker(m));
       }
-      if (m.isVideo && m.videoThumbFileId != 0 && m.videoThumbPath.isEmpty) {
-        unawaited(widget.account.downloadVideoThumb(m));
-      }
     }
     if (widget.state.autoTranslate) {
       var started = 0;
@@ -841,11 +838,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   Widget _albumTile(TgMessage message) {
     final scheme = Theme.of(context).colorScheme;
     final isVideo = message.isVideo;
+    if (isVideo &&
+        message.videoThumbFileId != 0 &&
+        message.videoThumbPath.isEmpty &&
+        !message.videoThumbRequested) {
+      unawaited(widget.account.downloadVideoThumb(message));
+    }
     Widget media;
     if (isVideo) {
-      final thumbReady =
-          message.videoThumbPath.isNotEmpty &&
-          File(message.videoThumbPath).existsSync();
+      final thumbReady = message.videoThumbPath.isNotEmpty;
       media = Stack(
         fit: StackFit.expand,
         children: [
@@ -4177,15 +4178,27 @@ class _MessageBubble extends StatelessWidget {
   }
 
   Widget _videoView(BuildContext context) {
+    final account = state.account;
+    if (account == null) return const SizedBox.shrink();
+    if (message.videoThumbFileId != 0 &&
+        message.videoThumbPath.isEmpty &&
+        !message.videoThumbRequested) {
+      unawaited(account.downloadVideoThumb(message));
+    }
+    return ValueListenableBuilder<int>(
+      valueListenable: account.videoProgressTick,
+      builder: (context, _, _) => _videoCard(context),
+    );
+  }
+
+  Widget _videoCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final fg = message.isOutgoing
         ? scheme.onPrimaryContainer
         : scheme.onSurface;
     final downloaded =
         message.videoPath.isNotEmpty && File(message.videoPath).existsSync();
-    final thumbReady =
-        message.videoThumbPath.isNotEmpty &&
-        File(message.videoThumbPath).existsSync();
+    final thumbReady = message.videoThumbPath.isNotEmpty;
     final name = message.videoName.trim().isEmpty
         ? '视频'
         : message.videoName.trim();

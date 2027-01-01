@@ -711,7 +711,8 @@ fn content_from_message(msg: &TlObject) -> Json {
                         ]);
                     }
                     if let Some(video) = doc_attr(doc, "documentAttributeVideo") {
-                        let duration = video.get_i32("duration");
+                        // TL 定义 duration 为 double（秒），按整数读取会得到 0，导致界面显示 0:00。
+                        let duration = tl_double(video, "duration").round() as i32;
                         if video.get_bool("round_message") {
                             return Json::obj(vec![
                                 ("@type", "messageVideoNote".into()),

@@ -2,8 +2,8 @@
 ; 版本号口径：CalVer 日期版 / 序号版（见 src\lib\core\app_version.dart）
 ; 日期版只有日期（2026.12.26）；序号版在日期后加 .N（N = 当天第 N 版，如 2026.12.26.1）。
 #define AppVersion "2027.01.01"
-#define AppFull "2027.01.01.8"
-#define AppVer4 "2027.01.01.8"
+#define AppFull "2027.01.01.9"
+#define AppVer4 "2027.01.01.9"
 #define AppExeName "Nagigram.exe"
 #define SrcDir "D:\Nagigram\程序"
 

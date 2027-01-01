@@ -268,6 +268,10 @@ class TdAccount extends ChangeNotifier {
   final Map<int, List<Completer<String>>> _videoPathWaiters = {};
   final Map<int, int> _videoStreamOffsets = {};
   final Set<int> _videoPrepared = {};
+
+  /// 视频下载进度单独通知可见视频卡片，避免高频进度事件触发整个应用重建。
+  final ValueNotifier<int> videoProgressTick = ValueNotifier<int>(0);
+  DateTime _lastVideoProgressTickAt = DateTime.fromMillisecondsSinceEpoch(0);
   final Set<int> _historyLoading = {};
   final Set<int> _latestSyncBusy = <int>{};
 
@@ -3931,6 +3935,16 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  void _notifyVideoProgress() {
+    final now = DateTime.now();
+    if (now.difference(_lastVideoProgressTickAt) <
+        const Duration(milliseconds: 150)) {
+      return;
+    }
+    _lastVideoProgressTickAt = now;
+    if (!_disposed) videoProgressTick.value++;
+  }
+
   void _applyFileUpdate(Map<String, dynamic> file) {
     final id = _int(file['id']);
     if (id <= 0) return;
@@ -3970,6 +3984,7 @@ class TdAccount extends ChangeNotifier {
     if (path.isNotEmpty) _completeVideoPathWaiters(id, path);
     if (targets == null || targets.isEmpty) return;
     var changed = false;
+    var progressChanged = false;
     for (final m in targets.toList()) {
       if (path.isNotEmpty && path != m.videoLocalPath) {
         m.videoLocalPath = path;
@@ -3981,7 +3996,7 @@ class TdAccount extends ChangeNotifier {
       }
       if (available > m.videoDownloadedBytes) {
         m.videoDownloadedBytes = available;
-        changed = true;
+        progressChanged = true;
       }
       if (completed) {
         if (path.isNotEmpty && m.videoPath != path) {
@@ -4003,7 +4018,11 @@ class TdAccount extends ChangeNotifier {
         changed = true;
       }
     }
-    if (changed && !_disposed) notifyListeners();
+    if (changed) {
+      if (!_disposed) notifyListeners();
+    } else if (progressChanged) {
+      _notifyVideoProgress();
+    }
   }
 
   /// 下载视频消息到本地并写回 [TgMessage.videoPath]；用于非 Android 平台或收藏/网盘完整下载。
