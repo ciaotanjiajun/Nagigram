@@ -85,6 +85,36 @@ void main() {
     });
   });
 
+  group('parseTelegramLoginLink', () {
+    test('识别电脑端登录二维码链接并统一为 tg://login', () {
+      expect(
+        parseTelegramLoginLink('tg://login?token=AQGv5C9abc_D-123'),
+        'tg://login?token=AQGv5C9abc_D-123',
+      );
+      expect(
+        parseTelegramLoginLink('tg:login?token=abc123'),
+        'tg://login?token=abc123',
+      );
+      expect(
+        parseTelegramLoginLink('https://t.me/login?token=xyz%3D'),
+        'tg://login?token=xyz%3D',
+      );
+      expect(
+        parseTelegramLoginLink('  https://telegram.me/login?token=abc  '),
+        'tg://login?token=abc',
+      );
+    });
+
+    test('拒绝缺少令牌的登录链接与普通聊天链接', () {
+      expect(parseTelegramLoginLink('tg://login'), isNull);
+      expect(parseTelegramLoginLink('tg://login?token='), isNull);
+      expect(parseTelegramLoginLink('https://t.me/login'), isNull);
+      expect(parseTelegramLoginLink('https://example.com/login?token=abc'), isNull);
+      expect(parseTelegramLoginLink('https://t.me/saltplayerupdate'), isNull);
+      expect(parseTelegramLoginLink('tg://resolve?domain=saltplayerupdate'), isNull);
+    });
+  });
+
   test('内联键盘回调按钮保留 base64 数据，机器人编辑消息后可替换或移除键盘', () {
     final m = TgMessage.fromRaw({
       'id': 21,

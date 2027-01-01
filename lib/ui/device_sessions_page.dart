@@ -5,6 +5,7 @@ import '../core/app_version.dart';
 import '../core/device_identity.dart';
 import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
+import '../core/telegram_link.dart';
 import 'touch_feedback.dart';
 
 class DeviceSessionsPage extends StatefulWidget {
@@ -169,9 +170,8 @@ class _DeviceSessionsPageState extends State<DeviceSessionsPage> {
       link = await _askLink();
     }
     if (link == null || link.trim().isEmpty || !mounted) return;
-    var normalized = link.trim();
-    if (!normalized.startsWith('tg://') &&
-        !normalized.startsWith('https://t.me/login')) {
+    final normalized = parseTelegramLoginLink(link);
+    if (normalized == null) {
       _snack('这不是有效的 Telegram 登录二维码链接');
       return;
     }

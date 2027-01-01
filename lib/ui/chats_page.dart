@@ -6,6 +6,7 @@ import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/qr_scanner.dart';
 import '../core/td_account.dart';
+import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'adaptive_layout.dart';
 import 'chat_view.dart';
@@ -497,15 +498,57 @@ class _ChatsPageState extends State<ChatsPage> {
     );
   }
 
-  Future<void> _scanQr() async {
+  Future<void> _scanQr(TdAccount acc) async {
     if (!QrScanner.cameraSupported) {
       _snack('当前平台不支持相机扫码');
       return;
     }
     final text = await QrScanner.scan();
-    if (text == null || text.isEmpty) return;
+    if (text == null || text.isEmpty || !mounted) return;
+    final loginLink = parseTelegramLoginLink(text);
+    if (loginLink != null) {
+      await _confirmDesktopLogin(acc, loginLink);
+      return;
+    }
     final handled = await TelegramLinks.instance.open(text);
     if (!handled && mounted) _snack('未识别到 Telegram 链接');
+  }
+
+  Future<void> _confirmDesktopLogin(TdAccount acc, String link) async {
+    if (acc.demo) {
+      _snack('演示模式不支持关联桌面设备');
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认登录电脑端'),
+        content: const Text('扫描到电脑端登录二维码，确认后这台电脑将登录你的 Telegram 账号。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认登录'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await acc.invokeChecked(
+        'confirmQrCodeAuthentication',
+        {'link': link},
+        const Duration(seconds: 25),
+      );
+      if (mounted) _snack('已确认登录电脑端');
+    } catch (e) {
+      if (mounted) {
+        _snack('确认登录失败：${e.toString().replaceFirst('Exception: ', '')}');
+      }
+    }
   }
 
   Future<void> _showQuickMenu(BuildContext anchorContext, TdAccount acc) async {
@@ -588,7 +631,7 @@ class _ChatsPageState extends State<ChatsPage> {
         await _editChatList(acc);
         break;
       case 'scan':
-        await _scanQr();
+        await _scanQr(acc);
         break;
     }
   }

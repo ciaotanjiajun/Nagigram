@@ -105,6 +105,52 @@ String? _validUsername(String? raw) {
   return _usernamePattern.hasMatch(name) ? name : null;
 }
 
+/// 解析电脑端登录二维码链接：`tg://login?token=...`、`tg:login?token=...`
+/// 与 `https://t.me/login?token=...`。是登录链接时返回规范化的
+/// `tg://login?token=...`，否则返回 null。
+String? parseTelegramLoginLink(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  final uri = Uri.tryParse(text);
+  if (uri == null) return null;
+  final scheme = uri.scheme.toLowerCase();
+  String action = '';
+  if (scheme == 'tg') {
+    action = uri.host.trim().toLowerCase();
+    if (action.isEmpty) {
+      for (final segment in uri.pathSegments) {
+        if (segment.isNotEmpty) {
+          action = segment.toLowerCase();
+          break;
+        }
+      }
+    }
+  } else if (scheme == 'http' || scheme == 'https') {
+    final host = uri.host.toLowerCase();
+    if (!_telegramHosts.contains(host)) return null;
+    for (final segment in uri.pathSegments) {
+      if (segment.isNotEmpty) {
+        action = segment.toLowerCase();
+        break;
+      }
+    }
+  } else {
+    return null;
+  }
+  if (action != 'login') return null;
+  String? token;
+  for (final pair in uri.query.split('&')) {
+    final index = pair.indexOf('=');
+    if (index <= 0) continue;
+    if (pair.substring(0, index) == 'token') {
+      token = pair.substring(index + 1);
+      break;
+    }
+  }
+  if (token == null || token.isEmpty) return null;
+  return 'tg://login?token=$token';
+}
+
 /// 解析 t.me、telegram.me 与 tg:// 链接；不是 Telegram 站内链接时返回 null。
 TelegramLinkTarget? parseTelegramLinkTarget(String raw) {
   var text = raw.trim();
