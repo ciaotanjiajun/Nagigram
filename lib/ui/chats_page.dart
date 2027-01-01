@@ -10,6 +10,7 @@ import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'adaptive_layout.dart';
 import 'chat_view.dart';
+import 'message_menu.dart';
 import 'touch_feedback.dart';
 import 'widgets.dart';
 
@@ -226,7 +227,11 @@ class _ChatsPageState extends State<ChatsPage> {
     widget.onSelect(id);
   }
 
-  Future<void> _showChatActions(TdAccount acc, TgChat chat) async {
+  Future<void> _showChatActions(
+    TdAccount acc,
+    TgChat chat, {
+    Offset? globalPosition,
+  }) async {
     final read = chat.hasUnread;
     final actions = <(String, String, IconData)>[
       (
@@ -236,7 +241,7 @@ class _ChatsPageState extends State<ChatsPage> {
       ),
       (
         'mute',
-        chat.isMuted ? '取消静音' : '静音',
+        chat.isMuted ? '关闭免打扰' : '开启免打扰',
         chat.isMuted
             ? Icons.notifications_active_outlined
             : Icons.notifications_off_outlined,
@@ -253,56 +258,85 @@ class _ChatsPageState extends State<ChatsPage> {
       ),
       ('delete', '删除会话', Icons.delete_outline_rounded),
     ];
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        final scheme = Theme.of(ctx).colorScheme;
-        return SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: CircleAvatarName(
-                  name: chat.title,
-                  size: 40,
-                  imagePath: chat.photoPath,
-                ),
-                title: Text(
-                  chat.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
-                ),
-              ),
-              const Divider(height: 1),
-              for (final item in actions)
+    String? action;
+    if (globalPosition != null) {
+      // 桌面端鼠标右键：贴着指针弹出操作菜单，越界自动翻到左侧或上方。
+      FocusScope.of(context).unfocus();
+      final overlayBox =
+          Overlay.of(context).context.findRenderObject() as RenderBox?;
+      final overlaySize = overlayBox?.size ?? MediaQuery.sizeOf(context);
+      final point = overlayBox?.globalToLocal(globalPosition) ?? globalPosition;
+      action = await showMessageActionMenu(
+        context: context,
+        overlaySize: overlaySize,
+        position: placeMessageMenu(
+          overlaySize: overlaySize,
+          anchor: point,
+          itemCount: actions.length,
+          alignToPointer: true,
+        ),
+        items: [
+          for (final item in actions)
+            MessageActionItem(
+              value: item.$1,
+              label: item.$2,
+              icon: item.$3,
+              destructive: item.$1 == 'delete',
+            ),
+        ],
+      );
+    } else {
+      action = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 ListTile(
-                  leading: Icon(
-                    item.$3,
-                    color: item.$1 == 'delete'
-                        ? scheme.error
-                        : scheme.onSurfaceVariant,
+                  leading: CircleAvatarName(
+                    name: chat.title,
+                    size: 40,
+                    imagePath: chat.photoPath,
                   ),
                   title: Text(
-                    item.$2,
-                    style: TextStyle(
-                      color: item.$1 == 'delete' ? scheme.error : null,
-                    ),
-                  ),
-                  onTap: TouchFeedback.onTap(
-                    () => Navigator.pop(ctx, item.$1),
-                    haptic: item.$1 == 'delete'
-                        ? TouchHaptic.heavy
-                        : TouchHaptic.selection,
+                    chat.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
-            ],
-          ),
-        );
-      },
-    );
+                const Divider(height: 1),
+                for (final item in actions)
+                  ListTile(
+                    leading: Icon(
+                      item.$3,
+                      color: item.$1 == 'delete'
+                          ? scheme.error
+                          : scheme.onSurfaceVariant,
+                    ),
+                    title: Text(
+                      item.$2,
+                      style: TextStyle(
+                        color: item.$1 == 'delete' ? scheme.error : null,
+                      ),
+                    ),
+                    onTap: TouchFeedback.onTap(
+                      () => Navigator.pop(ctx, item.$1),
+                      haptic: item.$1 == 'delete'
+                          ? TouchHaptic.heavy
+                          : TouchHaptic.selection,
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    }
     if (!mounted || action == null) return;
     try {
       switch (action) {
@@ -538,11 +572,9 @@ class _ChatsPageState extends State<ChatsPage> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await acc.invokeChecked(
-        'confirmQrCodeAuthentication',
-        {'link': link},
-        const Duration(seconds: 25),
-      );
+      await acc.invokeChecked('confirmQrCodeAuthentication', {
+        'link': link,
+      }, const Duration(seconds: 25));
       if (mounted) _snack('已确认登录电脑端');
     } catch (e) {
       if (mounted) {
@@ -940,6 +972,8 @@ class _ChatsPageState extends State<ChatsPage> {
                         widget.onSelect(chat.id);
                       },
                       onLongPress: () => _showChatActions(acc, chat),
+                      onSecondaryTapDown: (position) =>
+                          _showChatActions(acc, chat, globalPosition: position),
                     );
                   },
                 ),
@@ -956,6 +990,7 @@ class _ChatTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.onLongPress,
+    required this.onSecondaryTapDown,
   });
 
   final TgChat chat;
@@ -963,6 +998,7 @@ class _ChatTile extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+  final ValueChanged<Offset> onSecondaryTapDown;
 
   @override
   Widget build(BuildContext context) {
@@ -979,110 +1015,115 @@ class _ChatTile extends StatelessWidget {
               ? '群组 · 暂无消息'
               : '暂无消息')
         : chat.lastText;
-    return Material(
-      color: selected
-          ? scheme.secondaryContainer.withValues(alpha: 0.55)
-          : Colors.transparent,
-      child: InkWell(
-        enableFeedback: false,
-        onTap: TouchFeedback.onTap(onTap),
-        onLongPress: () {
-          unawaited(TouchFeedback.heavy());
-          onLongPress();
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Row(
-            children: [
-              CircleAvatarName(
-                name: chat.title,
-                size: 48,
-                imagePath: chat.photoPath,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            chat.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (chat.isMuted)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 4),
-                            child: Icon(
-                              Icons.notifications_off_outlined,
-                              size: 15,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        const SizedBox(width: 6),
-                        Text(
-                          formatChatListTime(chat.lastDate),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            preview,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                        if (chat.hasUnread)
-                          Container(
-                            margin: const EdgeInsets.only(left: 8),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            constraints: const BoxConstraints(minWidth: 20),
-                            decoration: BoxDecoration(
-                              color: scheme.primary,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapDown: (details) =>
+          onSecondaryTapDown(details.globalPosition),
+      child: Material(
+        color: selected
+            ? scheme.secondaryContainer.withValues(alpha: 0.55)
+            : Colors.transparent,
+        child: InkWell(
+          enableFeedback: false,
+          onTap: TouchFeedback.onTap(onTap),
+          onLongPress: () {
+            unawaited(TouchFeedback.heavy());
+            onLongPress();
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              children: [
+                CircleAvatarName(
+                  name: chat.title,
+                  size: 48,
+                  imagePath: chat.photoPath,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
                             child: Text(
-                              chat.unreadCount > 99
-                                  ? '99+'
-                                  : chat.unreadCount > 0
-                                  ? '${chat.unreadCount}'
-                                  : '•',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: scheme.onPrimary,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                height: 1.3,
+                              chat.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
-                      ],
-                    ),
-                  ],
+                          if (chat.isMuted)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: Icon(
+                                Icons.notifications_off_outlined,
+                                size: 15,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          const SizedBox(width: 6),
+                          Text(
+                            formatChatListTime(chat.lastDate),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              preview,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                          if (chat.hasUnread)
+                            Container(
+                              margin: const EdgeInsets.only(left: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              constraints: const BoxConstraints(minWidth: 20),
+                              decoration: BoxDecoration(
+                                color: scheme.primary,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                chat.unreadCount > 99
+                                    ? '99+'
+                                    : chat.unreadCount > 0
+                                    ? '${chat.unreadCount}'
+                                    : '•',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: scheme.onPrimary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

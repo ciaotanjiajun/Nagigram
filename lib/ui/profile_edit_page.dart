@@ -194,14 +194,10 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
                                 ),
                               ),
                               const SizedBox(height: 12),
-                              TextField(
+                              MultilineIconTextField(
                                 controller: _bioCtrl,
-                                maxLines: 4,
-                                minLines: 2,
-                                decoration: const InputDecoration(
-                                  labelText: '简介',
-                                  alignLabelWithHint: true,
-                                ),
+                                labelText: '简介',
+                                icon: Icons.notes_rounded,
                               ),
                             ],
                           ),

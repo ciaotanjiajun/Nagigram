@@ -580,68 +580,169 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final pinned = items.any((m) => m.isPinned);
     final lastDate = items.last.date;
 
-    final bubble = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 420),
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
-        decoration: BoxDecoration(
-          color: outgoing
-              ? scheme.primaryContainer
-              : scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(outgoing ? 16 : 4),
-            bottomRight: Radius.circular(outgoing ? 4 : 16),
+    final bubble = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPressStart: (details) {
+        unawaited(TouchFeedback.heavy());
+        _longPressGlobal = details.globalPosition;
+      },
+      onLongPressEnd: (_) {
+        final pos = _longPressGlobal;
+        _longPressGlobal = null;
+        if (pos != null) _showMessageMenu(menuTarget, globalPosition: pos);
+      },
+      onLongPressCancel: () => _longPressGlobal = null,
+      onSecondaryTapDown: (details) {
+        _showMessageMenu(
+          menuTarget,
+          globalPosition: details.globalPosition,
+          alignToPointer: true,
+        );
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+          decoration: BoxDecoration(
+            color: outgoing
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(16),
+              topRight: const Radius.circular(16),
+              bottomLeft: Radius.circular(outgoing ? 16 : 4),
+              bottomRight: Radius.circular(outgoing ? 4 : 16),
+            ),
+            border: outgoing
+                ? null
+                : Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
           ),
-          border: outgoing
-              ? null
-              : Border.all(
-                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _albumGrid(items),
+              if (captionItem != null && caption.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: LinkifiedText(
+                          captionItem.caption,
+                          links: captionItem.captionLinks,
+                          style: TextStyle(
+                            fontSize: 15,
+                            height: 1.42,
+                            color: fg,
+                          ),
+                          chatId: captionItem.chatId,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: captionItem.translationLoading
+                            ? null
+                            : () => _translate(captionItem!),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            captionItem.translationLoading
+                                ? '翻译中…'
+                                : captionItem.translation == null
+                                ? '翻译'
+                                : '重新翻译',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: fg.withValues(alpha: 0.7),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _albumGrid(items),
-            if (captionItem != null && caption.isNotEmpty) ...[
-              const SizedBox(height: 8),
+                if (captionItem.translation != null &&
+                    captionItem.translation!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: LinkifiedText(
+                      captionItem.translation!,
+                      links: captionItem.translationLinks,
+                      style: TextStyle(
+                        fontSize: 14,
+                        height: 1.42,
+                        color: fg.withValues(alpha: 0.86),
+                      ),
+                      chatId: captionItem.chatId,
+                    ),
+                  ),
+                ],
+                if (captionItem.translationError != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+                    child: Text(
+                      '翻译失败：${captionItem.translationError}',
+                      style: TextStyle(fontSize: 12, color: scheme.error),
+                    ),
+                  ),
+              ],
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: const EdgeInsets.fromLTRB(6, 5, 2, 0),
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
-                      child: LinkifiedText(
-                        captionItem.caption,
-                        links: captionItem.captionLinks,
-                        style: TextStyle(fontSize: 15, height: 1.42, color: fg),
-                        chatId: captionItem.chatId,
+                    Text(
+                      '${items.length} 项',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: fg.withValues(alpha: 0.58),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: captionItem.translationLoading
-                          ? null
-                          : () => _translate(captionItem!),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
+                    const SizedBox(width: 6),
+                    if (pinned)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: Icon(
+                          Icons.push_pin_rounded,
+                          size: 12,
+                          color: fg.withValues(alpha: 0.62),
                         ),
-                        child: Text(
-                          captionItem.translationLoading
-                              ? '翻译中…'
-                              : captionItem.translation == null
-                              ? '翻译'
-                              : '重新翻译',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: fg.withValues(alpha: 0.7),
+                      ),
+                    Text(
+                      formatTimeHm(lastDate),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: fg.withValues(alpha: 0.62),
+                      ),
+                    ),
+                    Builder(
+                      builder: (btnContext) => InkWell(
+                        enableFeedback: false,
+                        onTap: TouchFeedback.onTap(
+                          () => _showMessageMenu(
+                            menuTarget,
+                            anchorContext: btnContext,
+                          ),
+                        ),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.all(3),
+                          child: Icon(
+                            Icons.more_horiz_rounded,
+                            size: 16,
+                            color: fg.withValues(alpha: 0.68),
                           ),
                         ),
                       ),
@@ -649,85 +750,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              if (captionItem.translation != null &&
-                  captionItem.translation!.trim().isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: LinkifiedText(
-                    captionItem.translation!,
-                    links: captionItem.translationLinks,
-                    style: TextStyle(
-                      fontSize: 14,
-                      height: 1.42,
-                      color: fg.withValues(alpha: 0.86),
-                    ),
-                    chatId: captionItem.chatId,
-                  ),
-                ),
-              ],
-              if (captionItem.translationError != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
-                  child: Text(
-                    '翻译失败：${captionItem.translationError}',
-                    style: TextStyle(fontSize: 12, color: scheme.error),
-                  ),
-                ),
             ],
-            Padding(
-              padding: const EdgeInsets.fromLTRB(6, 5, 2, 0),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '${items.length} 项',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: fg.withValues(alpha: 0.58),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (pinned)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 5),
-                      child: Icon(
-                        Icons.push_pin_rounded,
-                        size: 12,
-                        color: fg.withValues(alpha: 0.62),
-                      ),
-                    ),
-                  Text(
-                    formatTimeHm(lastDate),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: fg.withValues(alpha: 0.62),
-                    ),
-                  ),
-                  Builder(
-                    builder: (btnContext) => InkWell(
-                      enableFeedback: false,
-                      onTap: TouchFeedback.onTap(
-                        () => _showMessageMenu(
-                          menuTarget,
-                          anchorContext: btnContext,
-                        ),
-                      ),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Padding(
-                        padding: const EdgeInsets.all(3),
-                        child: Icon(
-                          Icons.more_horiz_rounded,
-                          size: 16,
-                          color: fg.withValues(alpha: 0.68),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -984,6 +1008,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (pos != null) _showMessageMenu(m, globalPosition: pos);
       },
       onLongPressCancel: () => _longPressGlobal = null,
+      onSecondaryTapDown: (details) => _showMessageMenu(
+        m,
+        globalPosition: details.globalPosition,
+        alignToPointer: true,
+      ),
       child: _MessageBubble(
         key: ValueKey(m.id),
         message: m,
@@ -1640,6 +1669,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     TgMessage m, {
     Offset? globalPosition,
     BuildContext? anchorContext,
+    bool alignToPointer = false,
   }) async {
     if (_messageMenuOpen) return;
     _messageMenuOpen = true;
@@ -1721,6 +1751,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           anchor: anchor,
           anchorRect: anchorRect,
           itemCount: entries.length,
+          alignToPointer: alignToPointer,
         ),
         items: entries,
       );

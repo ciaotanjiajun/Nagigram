@@ -253,14 +253,10 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
               ),
             ),
             const SizedBox(height: 12),
-            TextField(
+            MultilineIconTextField(
               controller: descCtrl,
-              maxLines: 4,
-              minLines: 2,
-              decoration: const InputDecoration(
-                labelText: '简介',
-                alignLabelWithHint: true,
-              ),
+              labelText: '简介',
+              icon: Icons.notes_rounded,
             ),
           ],
         ),

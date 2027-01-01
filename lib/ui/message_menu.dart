@@ -18,6 +18,7 @@ const double messageMenuGap = 6;
 /// 计算消息操作菜单落点：
 /// - 点「…」按钮时以按钮矩形为锚，菜单右对齐并优先放在按钮上方；
 /// - 长按消息时以按压点为锚，菜单水平居中并优先放在手指上方；
+/// - 鼠标右键时以指针为菜单左上角，越界后翻到指针左侧或上方；
 /// 空间不够时翻到下方，最后夹在安全边距内。
 RelativeRect placeMessageMenu({
   required Size overlaySize,
@@ -26,6 +27,7 @@ RelativeRect placeMessageMenu({
   required int itemCount,
   double width = messageMenuWidth,
   double margin = 8,
+  bool alignToPointer = false,
 }) {
   final height = messageMenuHeight(itemCount);
   double left;
@@ -36,6 +38,15 @@ RelativeRect placeMessageMenu({
       top = anchorRect.top - height - messageMenuGap;
     } else {
       top = anchorRect.bottom + messageMenuGap;
+    }
+  } else if (alignToPointer && anchor != null) {
+    left = anchor.dx;
+    top = anchor.dy;
+    if (left + width + margin > overlaySize.width) {
+      left = anchor.dx - width;
+    }
+    if (top + height + margin > overlaySize.height) {
+      top = anchor.dy - height;
     }
   } else {
     final point =

@@ -431,6 +431,73 @@ class _HorizontalSwipeListenerState extends State<HorizontalSwipeListener> {
   }
 }
 
+/// 带左侧图标的多行输入框：图标与首行文字同高对齐，不再按整个多行输入框高度居中。
+class MultilineIconTextField extends StatelessWidget {
+  const MultilineIconTextField({
+    super.key,
+    required this.controller,
+    required this.labelText,
+    required this.icon,
+    this.minLines = 2,
+    this.maxLines = 4,
+    this.autofocus = false,
+  });
+
+  final TextEditingController controller;
+  final String labelText;
+  final IconData icon;
+  final int minLines;
+  final int maxLines;
+  final bool autofocus;
+
+  /// 与 InputDecoration 的 prefixIcon 保持相同的横向占位：48 图标区 + 4 间距。
+  static const double _contentStart = 52;
+  static const double _iconStart = 12;
+  static const double _contentTop = 14;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    // 图标与输入框首行文字中心对齐：首行顶部等于 contentPadding.top。
+    final bodyStyle = theme.textTheme.bodyLarge;
+    final lineHeight =
+        MediaQuery.textScalerOf(context).scale(bodyStyle?.fontSize ?? 16) *
+        (bodyStyle?.height ?? 1.5);
+    var iconTop = _contentTop;
+    if (lineHeight > 24) {
+      iconTop += (lineHeight - 24) / 2;
+    }
+    return Stack(
+      children: [
+        TextField(
+          controller: controller,
+          minLines: minLines,
+          maxLines: maxLines,
+          autofocus: autofocus,
+          decoration: InputDecoration(
+            labelText: labelText,
+            alignLabelWithHint: true,
+            contentPadding: const EdgeInsetsDirectional.only(
+              start: _contentStart,
+              end: 16,
+              top: _contentTop,
+              bottom: 14,
+            ),
+          ),
+        ),
+        PositionedDirectional(
+          start: _iconStart,
+          top: iconTop,
+          child: IgnorePointer(
+            child: Icon(icon, size: 24, color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// 下一阶段功能的占位页（明确标注未实现，避免误导）。
 class PlaceholderPage extends StatelessWidget {
   const PlaceholderPage({

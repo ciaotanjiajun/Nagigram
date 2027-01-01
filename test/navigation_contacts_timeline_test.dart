@@ -41,6 +41,30 @@ void main() {
       expect(rect.left, 372 - messageMenuWidth);
       expect(rect.top, 600 - messageMenuHeight(6) - messageMenuGap);
     });
+
+    test('鼠标右键菜单以指针为左上角展开', () {
+      final rect = placeMessageMenu(
+        overlaySize: const Size(800, 600),
+        anchor: const Offset(200, 160),
+        itemCount: 5,
+        alignToPointer: true,
+      );
+      expect(rect.left, 200);
+      expect(rect.top, 160);
+    });
+
+    test('鼠标右键靠近右下角时翻到指针左上方并留在屏幕内', () {
+      final rect = placeMessageMenu(
+        overlaySize: const Size(400, 400),
+        anchor: const Offset(390, 390),
+        itemCount: 5,
+        alignToPointer: true,
+      );
+      expect(rect.left, 390 - messageMenuWidth);
+      expect(rect.top, 390 - messageMenuHeight(5));
+      expect(rect.left + messageMenuWidth, lessThanOrEqualTo(392));
+      expect(rect.top + messageMenuHeight(5), lessThanOrEqualTo(392));
+    });
   });
 
   group('本地文件选择辅助', () {
