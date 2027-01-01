@@ -42,6 +42,18 @@ const double chatJumpToLatestThreshold = 120;
 /// PC 宽屏与手机横屏下聊天内容列的最大宽度；超出后头部 · 消息 · 输入区一起居中。
 const double chatContentMaxWidth = 780;
 
+/// 机器人回调返回的「正在更新…」等临时进度文案不弹底部提示，筛选结果会直接刷新。
+bool shouldShowCallbackAnswerToast(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return false;
+  if (trimmed == '正在更新') return false;
+  if (trimmed.startsWith('正在') &&
+      (trimmed.endsWith('…') || trimmed.endsWith('...'))) {
+    return false;
+  }
+  return true;
+}
+
 /// 倒序消息列表以距底部距离作为滚动偏移，0 即最新消息位置。
 bool chatIsNearBottom(
   double offsetFromBottom, {
@@ -1220,7 +1232,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             await openLinkUrl(url, hashtagChatId: message.chatId);
             if (!mounted) return;
           }
-          if (text.isNotEmpty) {
+          if (text.isNotEmpty && shouldShowCallbackAnswerToast(text)) {
             if (answer.showAlert) {
               await showDialog<void>(
                 context: context,

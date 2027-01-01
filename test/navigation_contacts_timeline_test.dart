@@ -243,4 +243,20 @@ void main() {
       );
     });
   });
+
+  group('机器人回调提示过滤', () {
+    test('忽略正在更新等临时进度提示', () {
+      expect(shouldShowCallbackAnswerToast('正在更新…'), isFalse);
+      expect(shouldShowCallbackAnswerToast('正在更新...'), isFalse);
+      expect(shouldShowCallbackAnswerToast('正在加载...'), isFalse);
+      expect(shouldShowCallbackAnswerToast('正在更新'), isFalse);
+    });
+
+    test('保留有意义的回调提示', () {
+      expect(shouldShowCallbackAnswerToast('已复制'), isTrue);
+      expect(shouldShowCallbackAnswerToast('没有更多了'), isTrue);
+      expect(shouldShowCallbackAnswerToast('正在维护，请稍后再试'), isTrue);
+      expect(shouldShowCallbackAnswerToast('   '), isFalse);
+    });
+  });
 }
