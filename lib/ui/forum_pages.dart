@@ -9,11 +9,18 @@ import 'touch_feedback.dart';
 
 /// 论坛话题群组的话题列表页：置顶 · 搜索 · 未读 · 新建话题 · 置顶与关闭管理。
 class ForumTopicsPage extends StatefulWidget {
-  const ForumTopicsPage({super.key, required this.account, required this.chatId, required this.title});
+  const ForumTopicsPage({
+    super.key,
+    required this.account,
+    required this.chatId,
+    required this.title,
+    this.onBack,
+  });
 
   final TdAccount account;
   final int chatId;
   final String title;
+  final VoidCallback? onBack;
 
   @override
   State<ForumTopicsPage> createState() => _ForumTopicsPageState();
@@ -231,6 +238,13 @@ class _ForumTopicsPageState extends State<ForumTopicsPage> {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
+        leading: widget.onBack == null
+            ? null
+            : IconButton(
+                tooltip: '返回会话列表',
+                onPressed: widget.onBack,
+                icon: const Icon(Icons.arrow_back_rounded),
+              ),
         title: _searching
             ? TextField(
                 controller: _searchCtrl,

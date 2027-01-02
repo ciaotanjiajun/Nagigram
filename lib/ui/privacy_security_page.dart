@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/profile_models.dart';
 import '../core/td_account.dart';
-import 'app_lock_page.dart';
 import 'blocked_users_page.dart';
 import 'management_pages.dart';
 import 'privacy_page.dart';
@@ -76,7 +75,6 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final account = widget.account;
-    final scheme = Theme.of(context).colorScheme;
     final password = _password;
     return Scaffold(
       appBar: AppBar(title: const Text('隐私与安全')),
@@ -91,7 +89,6 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
                   SettingsRow(
                     icon: Icons.shield_rounded,
                     title: '隐私检测',
-                    subtitle: '检查哪些隐私设置对外公开',
                     showChevron: true,
                     onTap: () => _open(PrivacyPage(state: state, account: account)),
                   ),
@@ -108,16 +105,9 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
               SettingsGroupCard(
                 children: [
                   SettingsRow(
-                    icon: Icons.lock_rounded,
-                    title: '锁定码与 Face ID',
-                    trailingText: state.appLockEnabled ? '已开启' : '关闭',
-                    showChevron: true,
-                    onTap: () => _open(AppLockPage(state: state)),
-                  ),
-                  SettingsRow(
                     icon: Icons.verified_user_rounded,
                     title: '两步验证',
-                    subtitle: password?.hasPassword == true ? '已设置密码' : '未设置密码',
+                    trailingText: password?.hasPassword == true ? '已开启' : '未开启',
                     showChevron: true,
                     onTap: () => _open(TwoFactorPage(account: account)),
                   ),
@@ -133,7 +123,6 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
                   SettingsRow(
                     icon: Icons.timer_outlined,
                     title: '自动删除消息',
-                    subtitle: '新设备登录后自动清理旧会话',
                     showChevron: true,
                     onTap: () => _open(AutoDeleteSettingsPage(state: state, account: account)),
                   ),
@@ -147,13 +136,6 @@ class _PrivacySecurityPageState extends State<PrivacySecurityPage> {
                     onTap: () => _open(LoginEmailPage(account: account)),
                   ),
                 ],
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 14, 8, 0),
-                child: Text(
-                  '隐私检测会读取当前账号对外公开的设置；登录邮箱用于在新设备登录时接收确认码。',
-                  style: TextStyle(fontSize: 13.5, height: 1.45, color: scheme.onSurfaceVariant),
-                ),
               ),
             ],
           ),
@@ -176,6 +158,7 @@ class PasskeysPage extends StatefulWidget {
 class _PasskeysPageState extends State<PasskeysPage> {
   bool _loading = true;
   bool _busy = false;
+  bool _adding = false;
   String _error = '';
   List<TgPasskey> _passkeys = const [];
 
@@ -195,11 +178,19 @@ class _PasskeysPageState extends State<PasskeysPage> {
     });
   }
 
-  String _formatDate(int ts) {
-    if (ts <= 0) return '';
-    final d = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
-    String two(int v) => v.toString().padLeft(2, '0');
-    return '${d.year}-${two(d.month)}-${two(d.day)}';
+  Future<void> _add() async {
+    if (_adding) return;
+    setState(() => _adding = true);
+    final ok = await widget.account.addPasskey();
+    if (!mounted) return;
+    setState(() => _adding = false);
+    if (ok) {
+      _load();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text((widget.account.lastError ?? '').isEmpty ? '添加通行密钥失败' : (widget.account.lastError ?? ''))),
+      );
+    }
   }
 
   Future<void> _delete(TgPasskey item) async {
@@ -239,15 +230,19 @@ class _PasskeysPageState extends State<PasskeysPage> {
           child: _loading
               ? const Center(child: CircularProgressIndicator())
               : ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 0, 6, 12),
-                      child: Text(
-                        '通行密钥可以在登录时用设备锁屏或指纹替代验证码。当前版本支持查看和移除已注册的通行密钥；新增通行密钥需要系统凭证能力，后续版本补上。',
-                        style: TextStyle(fontSize: 13.5, height: 1.45, color: scheme.onSurfaceVariant),
+                    SizedBox(
+                      height: 46,
+                      child: FilledButton.tonalIcon(
+                        onPressed: _adding ? null : TouchFeedback.onTap(_add),
+                        icon: _adding
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.add_rounded),
+                        label: const Text('添加通行密钥'),
                       ),
                     ),
+                    const SizedBox(height: 12),
                     if (_passkeys.isEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 20),
@@ -270,10 +265,6 @@ class _PasskeysPageState extends State<PasskeysPage> {
                             SettingsRow(
                               icon: Icons.key_rounded,
                               title: item.displayName,
-                              subtitle: [
-                                if (item.date > 0) '添加于 ${_formatDate(item.date)}',
-                                if (item.lastUsageDate > 0) '最近使用 ${_formatDate(item.lastUsageDate)}',
-                              ].join(' · '),
                               trailing: IconButton(
                                 tooltip: '删除',
                                 onPressed: _busy ? null : TouchFeedback.onTap(() => _delete(item)),
@@ -401,11 +392,6 @@ class _LoginEmailPageState extends State<LoginEmailPage> {
                           trailingText: _currentPattern.isEmpty ? '未设置' : _currentPattern,
                         ),
                       ],
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      '设置后，新设备登录时会向该邮箱发送确认码，未拿到邮箱验证码将无法进入账号。',
-                      style: TextStyle(fontSize: 13.5, height: 1.45, color: scheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: 16),
                     TextField(

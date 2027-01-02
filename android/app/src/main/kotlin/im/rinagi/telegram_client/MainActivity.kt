@@ -8,7 +8,6 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
-import android.app.KeyguardManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -45,7 +44,6 @@ class MainActivity : FlutterActivity() {
     private var audioCompleted: Boolean = false
     private var audioError: String? = null
     private var pendingAudioOpen: MethodChannel.Result? = null
-    private var pendingBiometricResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,36 +99,6 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                         result.success(opened)
-                    }
-                    "isBiometricAvailable" -> {
-                        val km = getSystemService(KeyguardManager::class.java)
-                        result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && km?.isDeviceSecure == true)
-                    }
-                    "authenticateBiometric" -> {
-                        if (pendingBiometricResult != null) {
-                            result.error("BUSY", "已有身份验证正在进行", null)
-                            return@setMethodCallHandler
-                        }
-                        val km = getSystemService(KeyguardManager::class.java)
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || km?.isDeviceSecure != true) {
-                            result.success(false)
-                            return@setMethodCallHandler
-                        }
-                        try {
-                            val intent = km.createConfirmDeviceCredentialIntent(
-                                "解锁 Nagigram",
-                                call.argument<String>("reason") ?: "验证身份",
-                            )
-                            if (intent == null) {
-                                result.success(false)
-                            } else {
-                                pendingBiometricResult = result
-                                startActivityForResult(intent, REQUEST_BIOMETRIC)
-                            }
-                        } catch (_: Throwable) {
-                            pendingBiometricResult = null
-                            result.success(false)
-                        }
                     }
                     "nativeLibraryDir" -> result.success(applicationInfo.nativeLibraryDir)
                     "filesDir" -> result.success(filesDir.absolutePath)
@@ -1111,12 +1079,6 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (requestCode == REQUEST_BIOMETRIC) {
-            val pending = pendingBiometricResult
-            pendingBiometricResult = null
-            pending?.success(resultCode == RESULT_OK)
-            return
-        }
         if (requestCode == REQUEST_INSTALL_PERMISSION) {
             val path = pendingInstallPath
             pendingInstallPath = null
@@ -1205,6 +1167,5 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_RECORD_AUDIO_PERMISSION = 9009
         private const val REQUEST_PICK_FILES = 9010
         private const val REQUEST_CALL_PERMISSION = 9011
-        private const val REQUEST_BIOMETRIC = 9012
     }
 }

@@ -12,6 +12,7 @@ import 'media_player_page.dart';
 import 'content_search_page.dart';
 import 'recent_calls_page.dart';
 import 'settings_widgets.dart';
+import 'story_pages.dart';
 import 'timeline_page.dart';
 import 'video_page.dart';
 import 'widgets.dart';
@@ -39,6 +40,38 @@ class DiscoverPage extends StatelessWidget {
       padding: EdgeInsets.zero,
       children: [
         const AppPageHeader(title: '发现'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                padding: const EdgeInsets.only(top: 14, bottom: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Text(
+                        '动态',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: Theme.of(context).colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    StoriesStrip(account: account),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
           child: Center(

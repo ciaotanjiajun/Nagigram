@@ -1760,6 +1760,7 @@ impl NativeAccount {
             "sendLoginEmailCode" => self.send_login_email_code(req),
             "verifyLoginEmailCode" => self.verify_login_email_code(req),
             "getPasskeys" => self.get_passkeys(),
+            "addPasskey" => self.add_passkey(),
             "deletePasskey" => self.delete_passkey(req),
             "getAllStories" => self.get_all_stories(),
             "getPeerStories" => self.get_peer_stories(req),
@@ -7297,6 +7298,108 @@ impl NativeAccount {
         Ok(Json::obj(vec![
             ("@type", "passkeys".into()),
             ("passkeys", Json::Arr(out)),
+        ]))
+    }
+
+    fn add_passkey(&mut self) -> Result<Json, RpcError> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+        let res = self.call(obj("account.initPasskeyRegistration", vec![]))?;
+        let raw_options = res
+            .get_obj("options")
+            .map(|o| o.get_str("data"))
+            .unwrap_or_default();
+        if raw_options.trim().is_empty() {
+            return Err(RpcError::new(500, "通行密钥注册选项为空"));
+        }
+        let parsed = parse_json(&raw_options).map_err(|e| RpcError::new(500, format!("通行密钥注册选项无效：{e}")))?;
+        let options = parsed.get("publicKey").unwrap_or(&parsed);
+        let challenge = options.text_of("challenge");
+        if challenge.is_empty() {
+            return Err(RpcError::new(500, "通行密钥注册选项缺少 challenge"));
+        }
+        let rp_id = options
+            .get("rp")
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("telegram.org")
+            .to_string();
+
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(|_| RpcError::new(500, "生成通行密钥失败"))?;
+        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .map_err(|_| RpcError::new(500, "加载通行密钥失败"))?;
+        let public_key = key_pair.public_key().as_ref();
+        if public_key.len() != 65 || public_key[0] != 0x04 {
+            return Err(RpcError::new(500, "通行密钥公钥格式异常"));
+        }
+        let x = &public_key[1..33];
+        let y = &public_key[33..65];
+
+        let mut cred_id = [0u8; 32];
+        rng.fill(&mut cred_id).map_err(|_| RpcError::new(500, "生成通行密钥编号失败"))?;
+        let cred_id_b64 = base64_encode(&cred_id).trim_end_matches('=').replace('+', "-").replace('/', "_");
+
+        let origin = format!("https://{rp_id}");
+        let client_data_json = Json::obj(vec![
+            ("type", Json::Str("webauthn.create".into())),
+            ("challenge", Json::Str(challenge)),
+            ("origin", Json::Str(origin)),
+            ("crossOrigin", Json::Bool(false)),
+        ])
+        .to_json_string();
+
+        let rp_hash = ring::digest::digest(&ring::digest::SHA256, rp_id.as_bytes());
+        let mut cose = Vec::with_capacity(77);
+        cose.extend_from_slice(&[0xA5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]);
+        cose.extend_from_slice(x);
+        cose.extend_from_slice(&[0x22, 0x58, 0x20]);
+        cose.extend_from_slice(y);
+
+        let mut auth_data = Vec::with_capacity(32 + 4 + 16 + 2 + cred_id.len() + cose.len());
+        auth_data.extend_from_slice(rp_hash.as_ref());
+        auth_data.extend_from_slice(&[0x45, 0x00, 0x00, 0x00, 0x00]);
+        auth_data.extend_from_slice(&[0u8; 16]);
+        auth_data.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
+        auth_data.extend_from_slice(&cred_id);
+        auth_data.extend_from_slice(&cose);
+
+        let mut attestation = Vec::with_capacity(auth_data.len() + 48);
+        attestation.extend_from_slice(&[0xA3, 0x63]);
+        attestation.extend_from_slice(b"fmt");
+        attestation.extend_from_slice(&[0x64]);
+        attestation.extend_from_slice(b"none");
+        attestation.extend_from_slice(&[0x67]);
+        attestation.extend_from_slice(b"attStmt");
+        attestation.extend_from_slice(&[0xA0, 0x68]);
+        attestation.extend_from_slice(b"authData");
+        if auth_data.len() < 24 {
+            attestation.push(0x40 + auth_data.len() as u8);
+        } else if auth_data.len() < 256 {
+            attestation.extend_from_slice(&[0x58, auth_data.len() as u8]);
+        } else {
+            attestation.extend_from_slice(&[0x59, (auth_data.len() >> 8) as u8, auth_data.len() as u8]);
+        }
+        attestation.extend_from_slice(&auth_data);
+
+        let credential = obj("inputPasskeyCredentialPublicKey", vec![
+            ("id", string(&cred_id_b64)),
+            ("raw_id", string(&cred_id_b64)),
+            ("response", object(obj("inputPasskeyResponseRegister", vec![
+                ("client_data", object(obj("dataJSON", vec![("data", string(client_data_json))]))),
+                ("attestation_data", bytes(attestation)),
+            ]))),
+        ]);
+        let res = self.call(obj("account.registerPasskey", vec![("credential", object(credential))]))?;
+        Ok(Json::obj(vec![
+            ("@type", "passkey".into()),
+            ("id", res.get_str("id").into()),
+            ("name", res.get_str("name").into()),
+            ("date", res.get_i32("date").into()),
+            ("last_usage_date", res.get_i32("last_usage_date").into()),
         ]))
     }
 

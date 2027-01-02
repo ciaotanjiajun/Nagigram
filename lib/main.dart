@@ -10,7 +10,6 @@ import 'core/system_accent.dart';
 import 'core/telegram_link_service.dart';
 import 'ui/hashtag_search_page.dart';
 import 'ui/home_page.dart';
-import 'ui/app_lock_page.dart';
 import 'ui/login_page.dart';
 import 'ui/theme.dart';
 
@@ -79,16 +78,12 @@ class TelegramApp extends StatefulWidget {
   State<TelegramApp> createState() => _TelegramAppState();
 }
 
-class _TelegramAppState extends State<TelegramApp> with WidgetsBindingObserver {
+class _TelegramAppState extends State<TelegramApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Timer? _titleTimer;
   Color? _systemSeed;
   bool _accentLoading = false;
   bool _accentLoaded = false;
-  bool _locked = false;
-  int _lockTick = 0;
-  DateTime? _backgroundAt;
-  AppState? _observedState;
 
   void _ensureDynamicAccent(AppState state) {
     if (!state.dynamicColor || _accentLoaded || _accentLoading) return;
@@ -106,13 +101,8 @@ class _TelegramAppState extends State<TelegramApp> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     final state = widget.state;
     if (state == null) return;
-    _observedState = state;
-    _lockTick = state.lockTick;
-    _locked = state.appLockEnabled;
-    state.addListener(_onAppStateChanged);
     // 只有 Windows runner 需要运行时改标题；Linux 的标题由 GTK runner 设置，Android 无窗口标题。
     if (!Platform.isWindows) return;
     var tries = 0;
@@ -125,49 +115,8 @@ class _TelegramAppState extends State<TelegramApp> with WidgetsBindingObserver {
     });
   }
 
-  void _onAppStateChanged() {
-    final state = widget.state;
-    if (state == null || !mounted) return;
-    if (state.lockTick != _lockTick) {
-      _lockTick = state.lockTick;
-      if (state.appLockEnabled && !_locked) {
-        setState(() => _locked = true);
-      }
-      return;
-    }
-    if (!state.appLockEnabled && _locked) {
-      setState(() => _locked = false);
-    } else if (state.appLockEnabled && !_locked && _backgroundAt != null) {
-      // 设置页刚开启锁定码后从后台返回时也立即锁定一次。
-      setState(() => _locked = true);
-    }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
-    final state = widget.state;
-    if (state == null || !state.appLockEnabled) return;
-    if (lifecycle == AppLifecycleState.paused ||
-        lifecycle == AppLifecycleState.hidden) {
-      _backgroundAt ??= DateTime.now();
-    } else if (lifecycle == AppLifecycleState.resumed) {
-      final at = _backgroundAt;
-      _backgroundAt = null;
-      if (at == null) return;
-      final timeout = state.appLockTimeoutSeconds;
-      if (timeout <= 0 ||
-          DateTime.now().difference(at).inSeconds >= timeout) {
-        if (!_locked && mounted) {
-          setState(() => _locked = true);
-        }
-      }
-    }
-  }
-
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _observedState?.removeListener(_onAppStateChanged);
     _titleTimer?.cancel();
     super.dispose();
   }
@@ -244,21 +193,11 @@ class _TelegramAppState extends State<TelegramApp> with WidgetsBindingObserver {
           dynamicColor: state.dynamicColor,
           systemAccent: _systemSeed,
         );
-        final showLock =
-            _locked && state.appLockEnabled && acc != null && acc.authState == 'ready';
         final Widget home = acc != null &&
                 (acc.authState == 'starting' || acc.authState == 'wait_tdlib')
             ? const _StartupSplash()
             : (acc == null || acc.authState != 'ready')
             ? LoginPage(key: ValueKey('login-${state.activeKey}'), state: state)
-            : showLock
-            ? AppLockScreen(
-                key: const ValueKey('app-lock'),
-                state: state,
-                onUnlocked: () {
-                  if (mounted) setState(() => _locked = false);
-                },
-              )
             : HomePage(key: ValueKey('home-${state.activeKey}'), state: state);
         return MaterialApp(
           debugShowCheckedModeBanner: false,

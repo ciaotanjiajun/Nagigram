@@ -10,7 +10,7 @@ import '../core/telegram_link.dart';
 import '../core/telegram_link_service.dart';
 import 'adaptive_layout.dart';
 import 'chat_view.dart';
-import 'story_pages.dart';
+import 'forum_pages.dart';
 import 'message_menu.dart';
 import 'touch_feedback.dart';
 import 'widgets.dart';
@@ -740,6 +740,8 @@ class _ChatsPageState extends State<ChatsPage> {
               ),
             );
           } else {
+            final selectedChat = acc.chats[widget.selectedChatId];
+            final selectedTitle = (selectedChat?.title ?? '').trim();
             child = PopScope(
               key: ValueKey(
                 'chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}',
@@ -748,14 +750,21 @@ class _ChatsPageState extends State<ChatsPage> {
               onPopInvokedWithResult: (didPop, _) {
                 if (!didPop) widget.onSelect(null);
               },
-              child: ChatView(
-                state: widget.state,
-                account: acc,
-                chatId: widget.selectedChatId!,
-                focusMessageId: widget.focusMessageId,
-                onBack: () => widget.onSelect(null),
-                onOpenChat: widget.onSelect,
-              ),
+              child: selectedChat?.isForum == true
+                  ? ForumTopicsPage(
+                      account: acc,
+                      chatId: widget.selectedChatId!,
+                      title: selectedTitle.isEmpty ? '群组' : selectedTitle,
+                      onBack: () => widget.onSelect(null),
+                    )
+                  : ChatView(
+                      state: widget.state,
+                      account: acc,
+                      chatId: widget.selectedChatId!,
+                      focusMessageId: widget.focusMessageId,
+                      onBack: () => widget.onSelect(null),
+                      onOpenChat: widget.onSelect,
+                    ),
             );
           }
           return child;
@@ -787,17 +796,28 @@ class _ChatsPageState extends State<ChatsPage> {
             ),
           );
         } else {
-          rightPane = ChatView(
-            key: ValueKey(
-              'chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}',
-            ),
-            state: widget.state,
-            account: acc,
-            chatId: widget.selectedChatId!,
-            focusMessageId: widget.focusMessageId,
-            onLeftChat: () => widget.onSelect(null),
-            onOpenChat: widget.onSelect,
-          );
+          final selectedChat = acc.chats[widget.selectedChatId];
+          final selectedTitle = (selectedChat?.title ?? '').trim();
+          rightPane = selectedChat?.isForum == true
+              ? ForumTopicsPage(
+                  key: ValueKey(
+                    'forum-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}',
+                  ),
+                  account: acc,
+                  chatId: widget.selectedChatId!,
+                  title: selectedTitle.isEmpty ? '群组' : selectedTitle,
+                )
+              : ChatView(
+                  key: ValueKey(
+                    'chat-page-${widget.selectedChatId}-${widget.focusMessageId ?? 0}',
+                  ),
+                  state: widget.state,
+                  account: acc,
+                  chatId: widget.selectedChatId!,
+                  focusMessageId: widget.focusMessageId,
+                  onLeftChat: () => widget.onSelect(null),
+                  onOpenChat: widget.onSelect,
+                );
         }
 
         return HorizontalSwipeListener(
@@ -887,8 +907,6 @@ class _ChatsPageState extends State<ChatsPage> {
             ),
           ),
           const SizedBox(height: 8),
-          if (_query.trim().isEmpty)
-            StoriesStrip(account: acc),
         ],
         const Divider(),
         if (!_archiveOpen && acc.archivedChatCount > 0) ...[

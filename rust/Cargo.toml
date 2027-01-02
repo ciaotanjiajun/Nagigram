@@ -14,6 +14,7 @@ webrtc = "=0.22.0-alpha.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 async-trait = "0.1"
 bytes = "1"
+ring = "0.17"
 rusty-opus = "1.2.4"
 vp8-encoder = "0.1.3"
 vp8-decoder = "0.1.3"

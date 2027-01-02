@@ -24,7 +24,7 @@ class StoriesStrip extends StatelessWidget {
         final peers = account.storyPeers;
         final scheme = Theme.of(context).colorScheme;
         return SizedBox(
-          height: 106,
+          height: 112,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -96,7 +96,7 @@ class _AddStoryButton extends StatelessWidget {
           }
         }),
         child: SizedBox(
-          width: 66,
+          width: 72,
           child: Column(
             children: [
               Stack(
@@ -115,7 +115,7 @@ class _AddStoryButton extends StatelessWidget {
                       photoPath: account.mePhotoPath,
                       photoFileId: self?.photoFileId ?? 0,
                       title: account.meName.isEmpty ? '我' : account.meName,
-                      size: 58,
+                      size: 64,
                     ),
                   ),
                   if (!hasStory)
@@ -134,12 +134,12 @@ class _AddStoryButton extends StatelessWidget {
                     ),
                 ],
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               Text(
                 '我的动态',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500),
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
               ),
             ],
           ),
@@ -180,7 +180,7 @@ class _PeerStoryButtonState extends State<_PeerStoryButton> {
         borderRadius: BorderRadius.circular(14),
         onTap: TouchFeedback.onTap(widget.onTap),
         child: SizedBox(
-          width: 66,
+          width: 72,
           child: Column(
             children: [
               Container(
@@ -191,16 +191,16 @@ class _PeerStoryButtonState extends State<_PeerStoryButton> {
                   photoPath: widget.peer.photoPath,
                   photoFileId: widget.peer.photoFileId,
                   title: widget.peer.title,
-                  size: 58,
+                  size: 64,
                 ),
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               Text(
                 widget.peer.title.isEmpty ? '动态' : widget.peer.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
                 ),
               ),

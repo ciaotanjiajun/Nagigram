@@ -2287,6 +2287,7 @@ dependencies = [
  "jni",
  "miniz_oxide",
  "nokhwa",
+ "ring",
  "rusty-opus",
  "tokio",
  "vp8-decoder",

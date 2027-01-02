@@ -7039,6 +7039,18 @@ class TdAccount extends ChangeNotifier {
     }
   }
 
+  Future<bool> addPasskey() async {
+    if (demo) return false;
+    try {
+      await invokeChecked('addPasskey', const {}, const Duration(seconds: 45));
+      notifyListeners();
+      return true;
+    } catch (e) {
+      lastError = e.toString().replaceFirst('Exception: ', '');
+      return false;
+    }
+  }
+
   Future<bool> deletePasskey(String id) async {
     if (demo) return true;
     try {

@@ -282,7 +282,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       SettingsRow(
                         icon: Icons.privacy_tip_rounded,
                         title: '隐私与安全',
-                        subtitle: '隐私检测 · 锁定码 · 两步验证 · 通行密钥 · 自动删除消息 · 登录邮箱',
                         showChevron: true,
                         onTap: () => _openSection(
                           PrivacySecurityPage(state: state, account: acc),
